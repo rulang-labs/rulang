@@ -411,7 +411,7 @@ impl MachineCode for Arm64Asm {
         let loop_off = self.pos() as i64;
         let p_done = self.emit_cond_branch(Cond::Eq, X9, true);
         self.emit(0x38606800 | ((X18 as u32) << 16) | ((X17 as u32) << 5) | X19 as u32); // LDRB W19, [X17, X18]
-        self.emit(0x38206800 | ((X17 as u32) << 5) | X19 as u32);    // STRB W19, [X17]
+        self.emit(0x39000000 | ((X17 as u32) << 5) | X19 as u32);    // STRB W19, [X17]
         self.add_imm(X17, X17, 1);
         self.add_imm(X18, X18, 1);
         self.sub_imm(X9, X9, 1);
