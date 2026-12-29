@@ -102,7 +102,7 @@ fn main() {
 | `std::time` | `now_ms` `now_sec` `sleep_ms` `format_utc(ms)` |
 | `std::env` | `get` `set` `cwd` `all` |
 | `std::net` | `http_get(url)` `http_post(url, body)` `tcp_connect(host, port, payload)`（仅 http://） |
-| `std::task` | `spawn(fn名, [参数...])` `join(任务号)` `wait_all()`（结构化并发，退出前自动等待） |
+| `std::task` | `spawn(fn名, [参数...])` `join(任务号)` `wait_all()` `chan()` `send(通道, 值)` `recv(通道)`（结构化并发，退出前自动等待；通道按值快照传递，不共享可变内存） |
 | `std::assert` | `eq(a, b)` `that(cond)` `fail(msg)` |
 | 通用短别名 | `str()` `int()` `bool()` `type_of()` `push()` `pop()` `get()` `set()` `keys()` `has()` `del()` `assert()` `panic()` |
 

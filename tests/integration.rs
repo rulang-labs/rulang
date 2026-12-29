@@ -181,6 +181,70 @@ fn main() {
 }
 
 #[test]
+fn 消息通道值快照与跨任务通信() {
+    let p = temp_file("channels.ru", r#"
+use std::task;
+use std::assert;
+use std::io;
+
+/// 发送列表后继续修改原列表：已发送内容必须是快照
+fn 生产者(ch: int, 前缀: str) -> int {
+    needs { std::task }
+    let xs = [1, 2, 3];
+    task::send(ch, xs);
+    push(xs, 4);
+    task::send(ch, 前缀 + "完成");
+    return 7;
+}
+
+fn 加法生产者(ch: int, 基数: int) -> int {
+    needs { std::task }
+    task::send(ch, 基数 * 10);
+    return 0;
+}
+
+fn main() {
+    needs { std::task, std::io, std::assert }
+    let ch = task::chan();
+    let t = task::spawn("生产者", [ch, "甲"]);
+    let xs = task::recv(ch);
+    assert::eq(xs, [1, 2, 3]);
+    let s = task::recv(ch);
+    assert::eq(s, "甲完成");
+    assert::eq(task::join(t), 7);
+
+    // 多生产者汇聚到同一通道
+    let ch2 = task::chan();
+    let a = task::spawn("加法生产者", [ch2, 2]);
+    let b = task::spawn("加法生产者", [ch2, 3]);
+    let x = task::recv(ch2);
+    let y = task::recv(ch2);
+    task::join(a);
+    task::join(b);
+    assert::eq(int(x) + int(y), 50);
+    println("通道测试通过");
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", p.to_str().unwrap()]);
+    assert!(ok, "通道测试应通过：{}", err);
+    assert!(out.contains("通道测试通过"), "{}", out);
+
+    // 沙箱下未授权 std::task 时拒绝使用通道
+    let p2 = temp_file("channels_sandbox.ru",
+        "use std::task;\nfn main() { needs { std::task } let ch = task::chan(); }");
+    let (ok, _, err) = run_cli(&["run", "--sandbox", p2.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("沙箱未授予 `std::task`"), "{}", err);
+
+    // 非法通道号给出中文诊断
+    let p3 = temp_file("channels_bad.ru",
+        "use std::task;\nfn main() { needs { std::task } task::send(999, 1); }");
+    let (ok, _, err) = run_cli(&["run", p3.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("通道 #999 不存在"), "{}", err);
+}
+
+#[test]
 fn 守护缓存与并行编译() {
     let dir = root().join("examples");
     let (ok, out, err) = run_cli(&["bench", dir.to_str().unwrap(), "--threads", "4"]);

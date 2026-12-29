@@ -61,6 +61,7 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::net::tcp_connect", 3, 3),
     // std::task
     ("std::task::spawn", 2, 2), ("std::task::join", 1, 1), ("std::task::wait_all", 0, 0),
+    ("std::task::chan", 0, 0), ("std::task::send", 2, 2), ("std::task::recv", 1, 1),
     // std::assert
     ("std::assert::eq", 2, 2), ("std::assert::that", 1, 1), ("std::assert::fail", 1, 1),
     // 通用容器操作（放在 std::str 名字空间下亦可直接短用）
@@ -101,6 +102,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("env_get", "std::env::get"), ("env_set", "std::env::set"), ("cwd", "std::env::cwd"),
     ("http_get", "std::net::http_get"), ("http_post", "std::net::http_post"),
     ("task_spawn", "std::task::spawn"), ("task_join", "std::task::join"), ("wait_all", "std::task::wait_all"),
+    ("task_chan", "std::task::chan"), ("task_send", "std::task::send"), ("task_recv", "std::task::recv"),
     ("assert", "std::assert::that"), ("panic", "std::core::panic"),
     ("type_of", "std::core::type_of"), ("str", "std::core::to_str"),
     ("int", "std::core::to_int"), ("bool", "std::core::to_bool"),
@@ -515,6 +517,8 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let vm_allowed = vm.allowed_caps.clone();
             // 子任务继承同一执行步数预算上限（沙箱限流随并发传播）
             let vm_fuel = vm.fuel.map(|_| vm.fuel_limit);
+            // 子任务共享同一通道注册表（消息通道跨任务可见）
+            let vm_channels = vm.channels.clone();
             if !bc.funcs.iter().any(|f| f.name == fname) {
                 return Err(format!("无法启动任务：未定义函数 `{}`", fname));
             }
@@ -522,6 +526,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 let mut child = Vm::new(Vec::new());
                 child.echo_stdout = false;
                 child.allowed_caps = vm_allowed;
+                child.channels = vm_channels;
                 if let Some(limit) = vm_fuel { child.set_fuel(limit); }
                 let fargs: Vec<Value> = fargs.into_iter().map(|v| v.into_value()).collect();
                 let r = child.call_function(&bc, &fname, fargs);
@@ -531,6 +536,19 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         }
         "std::task::join" => vm.join_task(a[0].as_int()? as u64),
         "std::task::wait_all" => { vm.wait_all()?; Ok(Value::Unit) }
+        "std::task::chan" => Ok(Value::Int(vm.new_channel()? as i64)),
+        "std::task::send" => {
+            let id = a[0].as_int()?;
+            if id <= 0 { return Err(format!("无效的通道号 {}", id)); }
+            // 值快照：立即拷贝，发送后修改原容器不影响已发送内容
+            vm.send_channel(id as u64, a[1].to_send())?;
+            Ok(Value::Unit)
+        }
+        "std::task::recv" => {
+            let id = a[0].as_int()?;
+            if id <= 0 { return Err(format!("无效的通道号 {}", id)); }
+            Ok(vm.recv_channel(id as u64)?.into_value())
+        }
 
         // ── std::assert ──
         "std::assert::eq" => {

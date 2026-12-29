@@ -1,12 +1,26 @@
 //! 栈式虚拟机：执行 16B 定长 IR，调用内置标准库宿主函数。
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 
 use crate::bc::{Bytecode, Const};
 use crate::opcode::*;
 use crate::stdlib;
 use crate::value::{SendValue, Value};
+
+/// 消息通道：多生产者（`Sender` 可克隆）单/多消费者（`Receiver` 串行化）。
+/// 跨线程传递的永远是 `SendValue` 快照，不共享可变内存。
+pub struct Channel {
+    tx: mpsc::Sender<SendValue>,
+    rx: Mutex<mpsc::Receiver<SendValue>>,
+}
+
+/// 通道注册表：由父 VM 与全部子任务共享，通道号在进程内唯一。
+pub struct ChannelTable {
+    next_id: u64,
+    map: BTreeMap<u64, Arc<Channel>>,
+}
 
 const MAX_FRAMES: usize = 2048;
 const MAX_STACK: usize = 1 << 20;
@@ -39,6 +53,8 @@ pub struct Vm {
     pub fuel: Option<u64>,
     /// 预算上限，仅用于诊断信息（与 fuel 同步设置）
     pub fuel_limit: u64,
+    /// 消息通道注册表：与子任务共享（结构化并发下的值快照传递）
+    pub channels: Arc<Mutex<ChannelTable>>,
 }
 
 impl Vm {
@@ -56,7 +72,37 @@ impl Vm {
             next_task_id: 1,
             fuel: None,
             fuel_limit: 0,
+            channels: Arc::new(Mutex::new(ChannelTable { next_id: 1, map: BTreeMap::new() })),
         }
+    }
+
+    /// 创建一条新的消息通道，返回通道号（整数句柄）。
+    pub fn new_channel(&self) -> Result<u64, String> {
+        let mut table = self.channels.lock().map_err(|_| "通道表锁损坏".to_string())?;
+        let id = table.next_id;
+        table.next_id += 1;
+        let (tx, rx) = mpsc::channel();
+        table.map.insert(id, Arc::new(Channel { tx, rx: Mutex::new(rx) }));
+        Ok(id)
+    }
+
+    fn channel_of(&self, id: u64) -> Result<Arc<Channel>, String> {
+        if id == 0 { return Err("无效的通道号 0".to_string()); }
+        let table = self.channels.lock().map_err(|_| "通道表锁损坏".to_string())?;
+        table.map.get(&id).cloned().ok_or_else(|| format!("通道 #{} 不存在", id))
+    }
+
+    /// 向通道发送一个值快照（立即拷贝，不共享可变内存）。
+    pub fn send_channel(&self, id: u64, v: SendValue) -> Result<(), String> {
+        let ch = self.channel_of(id)?;
+        ch.tx.send(v).map_err(|_| format!("通道 #{} 已关闭", id))
+    }
+
+    /// 阻塞接收一条消息；无消息时挂起当前任务，直到有生产者发送。
+    pub fn recv_channel(&self, id: u64) -> Result<SendValue, String> {
+        let ch = self.channel_of(id)?;
+        let rx = ch.rx.lock().map_err(|_| format!("通道 #{} 接收端锁损坏", id))?;
+        rx.recv().map_err(|_| format!("通道 #{} 已关闭", id))
     }
 
     /// 设置执行步数预算：最多执行 `limit` 条指令，耗尽后报中文错误。
