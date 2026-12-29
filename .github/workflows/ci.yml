@@ -45,3 +45,20 @@ jobs:
       - name: 语言示例测试
         shell: bash
         run: ./target/debug/ruc test examples std
+
+      - name: ARM64 最小用例诊断
+        shell: bash
+        run: |
+          i=0
+          for src in \
+            'fn main() { println("ok"); }' \
+            'fn main() { println(str(12345)); }' \
+            'fn main() { println("a" + "b"); }' \
+            'fn fib(n: int) -> int { if n <= 1 { return n; } return fib(n - 1) + fib(n - 2); } fn main() { println(str(fib(10))); }'; do
+            i=$((i+1))
+            printf '%s\n' "$src" > /tmp/t$i.ru
+            ./target/debug/ruc build --native --target linux-aarch64 /tmp/t$i.ru -o /tmp/t$i.out
+            chmod +x /tmp/t$i.out
+            echo "=== case $i: $src"
+            /tmp/t$i.out || echo "FAILED case $i with $?"
+          done
