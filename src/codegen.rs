@@ -1,0 +1,459 @@
+//! AST → 16B 定长字节码生成器。
+//!
+//! 确定性约束：
+//! - 常量池按首次出现顺序去重（无随机哈希序）；
+//! - 函数按源码顺序输出；
+//! - 每个函数独立生成，跳转均为函数内 PC，便于函数级缓存与并行编译。
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::{BinOp, Node, NodeId, Program, UnOp};
+use crate::bc::{Bytecode, Const, Func};
+use crate::opcode::*;
+use crate::sema::resolve_callee;
+
+pub fn generate(prog: &Program) -> Bytecode {
+    let mut uses = HashSet::new();
+    let globals: HashMap<String, u32> = HashMap::new();
+    let mut fn_nodes: Vec<NodeId> = Vec::new();
+    let mut global_nodes: Vec<NodeId> = Vec::new();
+
+    for &id in &prog.top {
+        match prog.get(id) {
+            Node::Use { path } => {
+                uses.insert(path.clone());
+                if let Some(short) = path.rsplit("::").next() {
+                    uses.insert(short.to_string());
+                }
+            }
+            Node::Fn { .. } => fn_nodes.push(id),
+            Node::Let { .. } => global_nodes.push(id),
+            _ => {}
+        }
+    }
+
+    let mut g = Gen {
+        prog,
+        uses,
+        globals,
+        consts: Vec::new(),
+        funcs: Vec::new(),
+        scopes: Vec::new(),
+        next_slot: 0,
+        loop_stack: Vec::new(),
+        is_init: false,
+    };
+
+    // 全局初始化代码放进隐藏函数 `$init`，在 main 之前执行。
+    if !global_nodes.is_empty() {
+        g.is_init = true;
+        let mut body = Vec::new();
+        for id in global_nodes {
+            body.push(id);
+        }
+        g.compile_fn("$init", &[], None, &body, &[]);
+        g.is_init = false;
+    }
+    for id in fn_nodes {
+        if let Node::Fn { name, params, ret, body, effects, .. } = g.prog.get(id) {
+            g.compile_fn(name, params, ret.as_deref(), body, effects);
+        }
+    }
+
+    let entry = g.funcs.iter().position(|f| f.name == "main")
+        .or_else(|| g.funcs.iter().position(|f| f.name == "$init"))
+        .unwrap_or(0) as u32;
+
+    Bytecode { consts: g.consts, funcs: g.funcs, entry }
+}
+
+struct LoopCtx {
+    break_patches: Vec<u32>,
+    continue_patches: Vec<u32>,
+}
+
+struct Gen<'a> {
+    prog: &'a Program,
+    uses: HashSet<String>,
+    globals: HashMap<String, u32>,
+    consts: Vec<Const>,
+    funcs: Vec<Func>,
+    scopes: Vec<HashMap<String, u16>>,
+    next_slot: u16,
+    loop_stack: Vec<LoopCtx>,
+    is_init: bool,
+}
+
+impl<'a> Gen<'a> {
+    fn intern(&mut self, c: Const) -> u32 {
+        if let Some(i) = self.consts.iter().position(|x| *x == c) {
+            return i as u32;
+        }
+        let i = self.consts.len() as u32;
+        self.consts.push(c);
+        i
+    }
+
+    fn intern_str(&mut self, s: &str) -> u32 {
+        self.intern(Const::Str(s.to_string()))
+    }
+
+    fn intern_int(&mut self, v: i64) -> u32 {
+        self.intern(Const::Int(v))
+    }
+
+    fn compile_fn(
+        &mut self,
+        name: &str,
+        params: &[(String, String)],
+        _ret: Option<&str>,
+        body: &[NodeId],
+        effects: &[String],
+    ) {
+        let name_idx = self.intern_str(name);
+        // 副作用名字先入常量池，保证 encode() 确定性
+        let mut eff_names = Vec::new();
+        for e in effects {
+            eff_names.push(e.clone());
+            self.intern_str(e);
+        }
+        self.scopes.clear();
+        self.next_slot = 0;
+        self.loop_stack.clear();
+        let mut scope = HashMap::new();
+        for (p, _) in params {
+            scope.insert(p.clone(), self.next_slot);
+            self.next_slot += 1;
+        }
+        self.scopes.push(scope);
+
+        let mut code: Vec<Instr> = Vec::new();
+        for &sid in body {
+            self.emit_stmt(sid, &mut code);
+        }
+        code.push(Instr::new(OP_PUSH_UNIT, 0, 0, 0));
+        code.push(Instr::new(OP_RET, 0, 0, 0));
+
+        self.funcs.push(Func {
+            name: name.to_string(),
+            name_const_idx: name_idx,
+            param_count: params.len() as u16,
+            local_count: self.next_slot,
+            code,
+            effects: eff_names,
+        });
+        self.scopes.clear();
+    }
+
+    fn declare_local(&mut self, name: &str) -> u16 {
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        if let Some(s) = self.scopes.last_mut() {
+            s.insert(name.to_string(), slot);
+        }
+        slot
+    }
+
+    fn find_local(&self, name: &str) -> Option<u16> {
+        for s in self.scopes.iter().rev() {
+            if let Some(&slot) = s.get(name) {
+                return Some(slot);
+            }
+        }
+        None
+    }
+
+    fn patch(&self, code: &mut [Instr], at: u32, target: u32) {
+        code[at as usize].b = target;
+    }
+
+    fn emit_stmt(&mut self, id: NodeId, code: &mut Vec<Instr>) {
+        let node = self.prog.get(id).clone();
+        match node {
+            Node::Let { name, init, mutable, .. } => {
+                self.emit_expr(init, code);
+                if let Some(&slot) = self.globals.get(&name) {
+                    code.push(Instr::new(OP_GSTORE, 0, slot, 0));
+                } else if !mutable && self.find_local(&name).is_some() {
+                    // 遮蔽已有名字：仍然分配新槽位
+                    let slot = self.declare_local(&name);
+                    code.push(Instr::new(OP_STORE, slot, 0, 0));
+                } else {
+                    let slot = self.declare_local(&name);
+                    code.push(Instr::new(OP_STORE, slot, 0, 0));
+                }
+                // 顶层全局量：记录到全局表，后续引用走 GLOAD/GSTORE
+                if self.is_init && self.scopes.len() == 1 {
+                    let slot = self.intern_str(&name);
+                    self.globals.insert(name, slot);
+                    // 覆盖刚才的局部 STORE 为 GSTORE
+                    let last = code.len() - 1;
+                    code[last] = Instr::new(OP_GSTORE, 0, slot, 0);
+                }
+            }
+            Node::Assign { target, value } => {
+                self.emit_assign(target, value, code);
+                code.push(Instr::new(OP_POP, 0, 0, 0));
+            }
+            Node::If { cond, then_body, else_body } => {
+                self.emit_expr(cond, code);
+                let jf = code.len() as u32;
+                code.push(Instr::new(OP_JMP_FALSE, 0, 0, 0));
+                self.scopes.push(HashMap::new());
+                for s in then_body {
+                    self.emit_stmt(s, code);
+                }
+                self.scopes.pop();
+                if else_body.is_empty() {
+                    let end = code.len() as u32;
+                    self.patch(code, jf, end);
+                } else {
+                    let jend = code.len() as u32;
+                    code.push(Instr::new(OP_JMP, 0, 0, 0));
+                    let else_start = code.len() as u32;
+                    self.patch(code, jf, else_start);
+                    self.scopes.push(HashMap::new());
+                    for s in else_body {
+                        self.emit_stmt(s, code);
+                    }
+                    self.scopes.pop();
+                    let end = code.len() as u32;
+                    self.patch(code, jend, end);
+                }
+            }
+            Node::While { cond, body } => {
+                let head = code.len() as u32;
+                self.emit_expr(cond, code);
+                let jf = code.len() as u32;
+                code.push(Instr::new(OP_JMP_FALSE, 0, 0, 0));
+                self.loop_stack.push(LoopCtx {
+                    break_patches: Vec::new(),
+                    continue_patches: Vec::new(),
+                });
+                self.scopes.push(HashMap::new());
+                for s in body {
+                    self.emit_stmt(s, code);
+                }
+                self.scopes.pop();
+                code.push(Instr::new(OP_JMP, 0, head, 0));
+                let end = code.len() as u32;
+                self.patch(code, jf, end);
+                let ctx = self.loop_stack.pop().unwrap();
+                for p in ctx.break_patches {
+                    self.patch(code, p, end);
+                }
+                for p in ctx.continue_patches {
+                    self.patch(code, p, head);
+                }
+            }
+            Node::For { var, iter, body } => {
+                // 脱糖为基于下标的 while：iter 与 idx 使用隐藏局部槽
+                self.emit_expr(iter, code);
+                let iter_slot = self.declare_local("$iter");
+                code.push(Instr::new(OP_STORE, iter_slot, 0, 0));
+                let zero = self.intern_int(0);
+                let one = self.intern_int(1);
+                code.push(Instr::new(OP_PUSH_CONST, 0, zero, 0));
+                let idx_slot = self.declare_local("$idx");
+                code.push(Instr::new(OP_STORE, idx_slot, 0, 0));
+
+                let head = code.len() as u32;
+                code.push(Instr::new(OP_LOAD, idx_slot, 0, 0));
+                code.push(Instr::new(OP_LOAD, iter_slot, 0, 0));
+                code.push(Instr::new(OP_LEN, 0, 0, 0));
+                code.push(Instr::new(OP_LT, 0, 0, 0));
+                let jf = code.len() as u32;
+                code.push(Instr::new(OP_JMP_FALSE, 0, 0, 0));
+
+                let var_slot = self.declare_local(&var);
+                code.push(Instr::new(OP_LOAD, iter_slot, 0, 0));
+                code.push(Instr::new(OP_LOAD, idx_slot, 0, 0));
+                code.push(Instr::new(OP_INDEX, 0, 0, 0));
+                code.push(Instr::new(OP_STORE, var_slot, 0, 0));
+
+                self.loop_stack.push(LoopCtx {
+                    break_patches: Vec::new(),
+                    continue_patches: Vec::new(),
+                });
+                self.scopes.push(HashMap::new());
+                for s in body {
+                    self.emit_stmt(s, code);
+                }
+                self.scopes.pop();
+
+                let inc = code.len() as u32;
+                code.push(Instr::new(OP_LOAD, idx_slot, 0, 0));
+                code.push(Instr::new(OP_PUSH_CONST, 0, one, 0));
+                code.push(Instr::new(OP_ADD, 0, 0, 0));
+                code.push(Instr::new(OP_STORE, idx_slot, 0, 0));
+                code.push(Instr::new(OP_JMP, 0, head, 0));
+
+                let end = code.len() as u32;
+                self.patch(code, jf, end);
+                let ctx = self.loop_stack.pop().unwrap();
+                for p in ctx.break_patches {
+                    self.patch(code, p, end);
+                }
+                for p in ctx.continue_patches {
+                    self.patch(code, p, inc);
+                }
+            }
+            Node::Break => {
+                let p = code.len() as u32;
+                code.push(Instr::new(OP_JMP, 0, 0, 0));
+                if let Some(ctx) = self.loop_stack.last_mut() {
+                    ctx.break_patches.push(p);
+                }
+            }
+            Node::Continue => {
+                let p = code.len() as u32;
+                code.push(Instr::new(OP_JMP, 0, 0, 0));
+                if let Some(ctx) = self.loop_stack.last_mut() {
+                    ctx.continue_patches.push(p);
+                }
+            }
+            Node::Return(val) => {
+                match val {
+                    Some(v) => self.emit_expr(v, code),
+                    None => code.push(Instr::new(OP_PUSH_UNIT, 0, 0, 0)),
+                }
+                code.push(Instr::new(OP_RET, 0, 0, 0));
+            }
+            Node::ExprStmt(e) => {
+                self.emit_expr(e, code);
+                code.push(Instr::new(OP_POP, 0, 0, 0));
+            }
+            _ => {}
+        }
+    }
+
+    /// 赋值表达式：结果值留在栈顶，由调用方决定是否 POP。
+    fn emit_assign(&mut self, target: NodeId, value: NodeId, code: &mut Vec<Instr>) {
+        let t = self.prog.get(target).clone();
+        match t {
+            Node::Var(name) => {
+                self.emit_expr(value, code);
+                code.push(Instr::new(OP_DUP, 0, 0, 0));
+                if let Some(&slot) = self.globals.get(&name) {
+                    code.push(Instr::new(OP_GSTORE, 0, slot, 0));
+                } else if let Some(slot) = self.find_local(&name) {
+                    code.push(Instr::new(OP_STORE, slot, 0, 0));
+                } else {
+                    let slot = self.intern_str(&name);
+                    self.globals.insert(name, slot);
+                    code.push(Instr::new(OP_GSTORE, 0, slot, 0));
+                }
+            }
+            Node::Index { target: arr, index } => {
+                self.emit_expr(arr, code);
+                self.emit_expr(index, code);
+                self.emit_expr(value, code);
+                code.push(Instr::new(OP_INDEX_SET, 0, 0, 0));
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_expr(&mut self, id: NodeId, code: &mut Vec<Instr>) {
+        let node = self.prog.get(id).clone();
+        match node {
+            Node::Int(v) => {
+                let ci = self.intern_int(v);
+                code.push(Instr::new(OP_PUSH_CONST, 0, ci, 0));
+            }
+            Node::Bool(b) => {
+                code.push(Instr::new(if b { OP_PUSH_TRUE } else { OP_PUSH_FALSE }, 0, 0, 0));
+            }
+            Node::Str(s) => {
+                let ci = self.intern_str(&s);
+                code.push(Instr::new(OP_PUSH_CONST, 0, ci, 0));
+            }
+            Node::Var(name) => {
+                if let Some(slot) = self.find_local(&name) {
+                    code.push(Instr::new(OP_LOAD, slot, 0, 0));
+                } else {
+                    let ci = self.intern_str(&name);
+                    self.globals.entry(name).or_insert(ci);
+                    code.push(Instr::new(OP_GLOAD, 0, ci, 0));
+                }
+            }
+            Node::List(items) => {
+                for &it in &items {
+                    self.emit_expr(it, code);
+                }
+                code.push(Instr::new(OP_MAKE_LIST, 0, 0, items.len() as u32));
+            }
+            Node::Map(pairs) => {
+                for &(k, v) in &pairs {
+                    self.emit_expr(k, code);
+                    self.emit_expr(v, code);
+                }
+                code.push(Instr::new(OP_MAKE_MAP, 0, 0, pairs.len() as u32));
+            }
+            Node::Index { target, index } => {
+                self.emit_expr(target, code);
+                self.emit_expr(index, code);
+                code.push(Instr::new(OP_INDEX, 0, 0, 0));
+            }
+            Node::Range { start, end } => {
+                self.emit_expr(start, code);
+                self.emit_expr(end, code);
+                code.push(Instr::new(OP_RANGE, 0, 0, 0));
+            }
+            Node::Unary { op, expr } => {
+                self.emit_expr(expr, code);
+                code.push(Instr::new(match op {
+                    UnOp::Neg => OP_NEG,
+                    UnOp::Not => OP_NOT,
+                }, 0, 0, 0));
+            }
+            Node::Binary { op, lhs, rhs } => {
+                // 短路逻辑：保留左值，条件跳转后弹出副本
+                match op {
+                    BinOp::And => {
+                        self.emit_expr(lhs, code);
+                        code.push(Instr::new(OP_DUP, 0, 0, 0));
+                        let j = code.len() as u32;
+                        code.push(Instr::new(OP_JMP_FALSE, 0, 0, 0));
+                        code.push(Instr::new(OP_POP, 0, 0, 0));
+                        self.emit_expr(rhs, code);
+                        let end = code.len() as u32;
+                        self.patch(code, j, end);
+                        return;
+                    }
+                    BinOp::Or => {
+                        self.emit_expr(lhs, code);
+                        code.push(Instr::new(OP_DUP, 0, 0, 0));
+                        let j = code.len() as u32;
+                        code.push(Instr::new(OP_JMP_TRUE, 0, 0, 0));
+                        code.push(Instr::new(OP_POP, 0, 0, 0));
+                        self.emit_expr(rhs, code);
+                        let end = code.len() as u32;
+                        self.patch(code, j, end);
+                        return;
+                    }
+                    _ => {}
+                }
+                self.emit_expr(lhs, code);
+                self.emit_expr(rhs, code);
+                let opc = match op {
+                    BinOp::Add => OP_ADD, BinOp::Sub => OP_SUB, BinOp::Mul => OP_MUL,
+                    BinOp::Div => OP_DIV, BinOp::Mod => OP_MOD,
+                    BinOp::Eq => OP_EQ, BinOp::Ne => OP_NE, BinOp::Lt => OP_LT,
+                    BinOp::Le => OP_LE, BinOp::Gt => OP_GT, BinOp::Ge => OP_GE,
+                    BinOp::And | BinOp::Or => unreachable!(),
+                };
+                code.push(Instr::new(opc, 0, 0, 0));
+            }
+            Node::Call { callee, args } => {
+                let resolved = resolve_callee(&callee, &self.uses);
+                for &a in &args {
+                    self.emit_expr(a, code);
+                }
+                let ni = self.intern_str(&resolved);
+                code.push(Instr::new(OP_CALL, 0, ni, args.len() as u32));
+            }
+            _ => {}
+        }
+    }
+}

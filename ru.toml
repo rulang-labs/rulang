@@ -1,0 +1,19 @@
+# rulang 工程清单：最小约定，避免过早引入包管理器复杂度
+[package]
+name = "rulang"
+version = "0.1.0"
+edition = "ru0.1"
+entry = "examples/hello.ru"
+description = "rulang 自举编译器工程（中文注释、零外部依赖）"
+
+[layout]
+sources = "src"
+stdlib = "std"
+bootstrap = "bootstrap/stage1"
+examples = "examples"
+tests = "tests"
+
+[compiler]
+self_hosted_stage = "stage0-rust"
+bytecode = "RUBC0001"
+ir_width_bytes = 16

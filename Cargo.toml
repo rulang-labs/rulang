@@ -1,0 +1,17 @@
+# rulang 自举编译器：零外部依赖，冷编译只需几秒，产物只有几 MB
+[package]
+name = "ruc"
+version = "0.1.0"
+edition = "2021"
+description = "rulang (ruc) —— AI 时代从零设计的语言自举编译器与虚拟机"
+license = "MIT"
+
+[[bin]]
+name = "ruc"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true
+panic = "abort"

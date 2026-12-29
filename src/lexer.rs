@@ -1,0 +1,540 @@
+//! rulang 词法分析器。
+//!
+//! 设计要点：
+//! - 完整 UTF-8 支持：中文行注释、可嵌套块注释、中文标识符、中文字符串；
+//! - 状态机保持“有限状态 + 有界嵌套 + 显式溢出回退”的形态，未来可直接映射到
+//!   monoid 前缀扫描（参见 study/poc/rust_monoid_lex 与 docs/设计目标.md §3）；
+//! - 所有错误用中文报告，并带精确行列。
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokKind {
+    Ident,
+    Int,
+    Str,
+    // 关键字
+    Fn,
+    Let,
+    Var,
+    If,
+    Else,
+    While,
+    For,
+    In,
+    Return,
+    Break,
+    Continue,
+    Use,
+    Needs,
+    True,
+    False,
+    Attr,
+    // 运算符与标点
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Assign,
+    EqEq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    AndAnd,
+    OrOr,
+    Bang,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Comma,
+    Semi,
+    Colon,
+    ColonColon,
+    Dot,
+    DotDot,
+    Arrow,
+    Eof,
+}
+
+impl TokKind {
+    pub fn name_zh(self) -> &'static str {
+        match self {
+            TokKind::Ident => "标识符",
+            TokKind::Int => "整数",
+            TokKind::Str => "字符串",
+            TokKind::Fn => "fn",
+            TokKind::Let => "let",
+            TokKind::Var => "var",
+            TokKind::If => "if",
+            TokKind::Else => "else",
+            TokKind::While => "while",
+            TokKind::For => "for",
+            TokKind::In => "in",
+            TokKind::Return => "return",
+            TokKind::Break => "break",
+            TokKind::Continue => "continue",
+            TokKind::Use => "use",
+            TokKind::Needs => "needs",
+            TokKind::True => "true",
+            TokKind::False => "false",
+            TokKind::Attr => "属性",
+            TokKind::Plus => "+",
+            TokKind::Minus => "-",
+            TokKind::Star => "*",
+            TokKind::Slash => "/",
+            TokKind::Percent => "%",
+            TokKind::Assign => "=",
+            TokKind::EqEq => "==",
+            TokKind::Ne => "!=",
+            TokKind::Lt => "<",
+            TokKind::Le => "<=",
+            TokKind::Gt => ">",
+            TokKind::Ge => ">=",
+            TokKind::AndAnd => "&&",
+            TokKind::OrOr => "||",
+            TokKind::Bang => "!",
+            TokKind::LParen => "(",
+            TokKind::RParen => ")",
+            TokKind::LBrace => "{",
+            TokKind::RBrace => "}",
+            TokKind::LBracket => "[",
+            TokKind::RBracket => "]",
+            TokKind::Comma => ",",
+            TokKind::Semi => ";",
+            TokKind::Colon => ":",
+            TokKind::ColonColon => "::",
+            TokKind::Dot => ".",
+            TokKind::DotDot => "..",
+            TokKind::Arrow => "->",
+            TokKind::Eof => "文件结尾",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub kind: TokKind,
+    pub lexeme: String,
+    pub line: u32,
+    pub col: u32,
+}
+
+impl Token {
+    pub fn desc(&self) -> String {
+        if self.kind == TokKind::Ident || self.kind == TokKind::Int || self.kind == TokKind::Str {
+            format!("{} `{}`", self.kind.name_zh(), self.lexeme)
+        } else {
+            format!("`{}`", self.kind.name_zh())
+        }
+    }
+}
+
+/// 词法错误：带行列与中文说明。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LexError {
+    pub line: u32,
+    pub col: u32,
+    pub message: String,
+}
+
+/// 最大块注释嵌套深度（有界状态，超出时显式报错而不是静默错误）。
+const MAX_BLOCK_COMMENT_DEPTH: usize = 64;
+
+pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
+    let chars: Vec<(usize, char)> = src.char_indices().collect();
+    let n = chars.len();
+    let mut i = 0usize;
+    let mut line = 1u32;
+    let mut col = 1u32;
+    let mut out = Vec::new();
+
+    while i < n {
+        let (_, ch) = chars[i];
+        // 行注释：// 到行尾
+        if ch == '/' && i + 1 < n && chars[i + 1].1 == '/' {
+            while i < n && chars[i].1 != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // 块注释：支持嵌套，深度有界
+        if ch == '/' && i + 1 < n && chars[i + 1].1 == '*' {
+            let start_line = line;
+            let start_col = col;
+            i += 2;
+            col += 2;
+            let mut depth = 1usize;
+            let mut closed = false;
+            while i < n {
+                let (_, c) = chars[i];
+                if c == '/' && i + 1 < n && chars[i + 1].1 == '*' {
+                    depth += 1;
+                    if depth > MAX_BLOCK_COMMENT_DEPTH {
+                        return Err(LexError {
+                            line,
+                            col,
+                            message: format!("块注释嵌套超过 {} 层，请拆开书写", MAX_BLOCK_COMMENT_DEPTH),
+                        });
+                    }
+                    i += 2;
+                    col += 2;
+                } else if c == '*' && i + 1 < n && chars[i + 1].1 == '/' {
+                    depth -= 1;
+                    i += 2;
+                    col += 2;
+                    if depth == 0 {
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    if c == '\n' {
+                        line += 1;
+                        col = 1;
+                    } else {
+                        col += 1;
+                    }
+                    i += 1;
+                }
+            }
+            if !closed {
+                return Err(LexError {
+                    line: start_line,
+                    col: start_col,
+                    message: "块注释未闭合，缺少 `*/`".to_string(),
+                });
+            }
+            continue;
+        }
+        // 空白与换行
+        if ch.is_whitespace() {
+            if ch == '\n' {
+                line += 1;
+                col = 1;
+            } else {
+                col += 1;
+            }
+            i += 1;
+            continue;
+        }
+        let tok_line = line;
+        let tok_col = col;
+        // 字符串字面量："..."
+        if ch == '"' {
+            i += 1;
+            col += 1;
+            let mut value = String::new();
+            let mut closed = false;
+            while i < n {
+                let (_, c) = chars[i];
+                if c == '"' {
+                    i += 1;
+                    col += 1;
+                    closed = true;
+                    break;
+                }
+                if c == '\n' {
+                    return Err(LexError {
+                        line: tok_line,
+                        col: tok_col,
+                        message: "字符串字面量不能跨行，使用 `\\n` 表示换行".to_string(),
+                    });
+                }
+                if c == '\\' {
+                    i += 1;
+                    col += 1;
+                    if i >= n {
+                        return Err(LexError {
+                            line: line,
+                            col: col,
+                            message: "字符串转义序列不完整".to_string(),
+                        });
+                    }
+                    let (_, esc) = chars[i];
+                    match esc {
+                        'n' => value.push('\n'),
+                        't' => value.push('\t'),
+                        'r' => value.push('\r'),
+                        '0' => value.push('\0'),
+                        '"' => value.push('"'),
+                        '\\' => value.push('\\'),
+                        '\'' => value.push('\''),
+                        'u' => {
+                            // \u{4e2d} 形式
+                            if i + 1 >= n || chars[i + 1].1 != '{' {
+                                return Err(LexError {
+                                    line,
+                                    col,
+                                    message: "Unicode 转义格式为 `\\u{十六进制}`".to_string(),
+                                });
+                            }
+                            i += 2;
+                            col += 2;
+                            let mut hex = String::new();
+                            while i < n && chars[i].1 != '}' {
+                                hex.push(chars[i].1);
+                                i += 1;
+                                col += 1;
+                            }
+                            if i >= n || chars[i].1 != '}' {
+                                return Err(LexError {
+                                    line,
+                                    col,
+                                    message: "Unicode 转义缺少右花括号 `}`".to_string(),
+                                });
+                            }
+                            i += 1;
+                            col += 1;
+                            let code = u32::from_str_radix(&hex, 16).map_err(|_| LexError {
+                                line,
+                                col,
+                                message: format!("非法的 Unicode 码点 `{}`", hex),
+                            })?;
+                            let c = char::from_u32(code).ok_or_else(|| LexError {
+                                line,
+                                col,
+                                message: format!("Unicode 码点 `{}` 不是有效字符", hex),
+                            })?;
+                            value.push(c);
+                            continue;
+                        }
+                        other => {
+                            return Err(LexError {
+                                line,
+                                col,
+                                message: format!("未知转义 `\\{}`，支持 \\n \\t \\r \\0 \\\" \\\\ \\u{{...}}", other),
+                            });
+                        }
+                    }
+                    i += 1;
+                    col += 1;
+                } else {
+                    value.push(c);
+                    i += 1;
+                    col += 1;
+                }
+            }
+            if !closed {
+                return Err(LexError {
+                    line: tok_line,
+                    col: tok_col,
+                    message: "字符串未闭合，缺少 `\"`".to_string(),
+                });
+            }
+            out.push(Token { kind: TokKind::Str, lexeme: value, line: tok_line, col: tok_col });
+            continue;
+        }
+        // 字符字面量：'中'（v0.1 视为长度为 1 的字符串）
+        if ch == '\'' {
+            i += 1;
+            col += 1;
+            let mut value = String::new();
+            let mut closed = false;
+            while i < n {
+                let (_, c) = chars[i];
+                if c == '\'' {
+                    i += 1;
+                    col += 1;
+                    closed = true;
+                    break;
+                }
+                if c == '\n' {
+                    break;
+                }
+                if c == '\\' && i + 1 < n {
+                    let (_, esc) = chars[i + 1];
+                    let mapped = match esc {
+                        'n' => '\n', 't' => '\t', 'r' => '\r', '0' => '\0',
+                        '\'' => '\'', '"' => '"', '\\' => '\\',
+                        _ => return Err(LexError {
+                            line, col,
+                            message: format!("字符字面量中未知转义 `\\{}`", esc),
+                        }),
+                    };
+                    value.push(mapped);
+                    i += 2;
+                    col += 2;
+                } else {
+                    value.push(c);
+                    i += 1;
+                    col += 1;
+                }
+            }
+            if !closed || value.chars().count() != 1 {
+                return Err(LexError {
+                    line: tok_line,
+                    col: tok_col,
+                    message: "字符字面量必须恰好包含一个字符，例如 `'中'` 或 `'a'`".to_string(),
+                });
+            }
+            out.push(Token { kind: TokKind::Str, lexeme: value, line: tok_line, col: tok_col });
+            continue;
+        }
+        // 属性：#[test]
+        if ch == '#' && i + 1 < n && chars[i + 1].1 == '[' {
+            i += 2;
+            col += 2;
+            let mut body = String::new();
+            let mut closed = false;
+            while i < n {
+                let (_, c) = chars[i];
+                if c == ']' {
+                    i += 1;
+                    col += 1;
+                    closed = true;
+                    break;
+                }
+                if c == '\n' {
+                    line += 1;
+                    col = 1;
+                } else {
+                    col += 1;
+                }
+                body.push(c);
+                i += 1;
+            }
+            if !closed {
+                return Err(LexError { line: tok_line, col: tok_col, message: "属性 `#[` 未闭合".to_string() });
+            }
+            out.push(Token { kind: TokKind::Attr, lexeme: body.trim().to_string(), line: tok_line, col: tok_col });
+            continue;
+        }
+        // 数字字面量：十进制 / 0x / 0b，下划线分隔；遇到 `..` 停止
+        if ch.is_ascii_digit() {
+            let start = i;
+            let mut radix = 10u32;
+            if ch == '0' && i + 1 < n {
+                let next = chars[i + 1].1;
+                if next == 'x' || next == 'X' {
+                    radix = 16;
+                    i += 2;
+                    col += 2;
+                } else if next == 'b' || next == 'B' {
+                    radix = 2;
+                    i += 2;
+                    col += 2;
+                }
+            }
+            let digits_start = i;
+            while i < n {
+                let (_, c) = chars[i];
+                if c == '_' {
+                    i += 1;
+                    col += 1;
+                } else if c.is_digit(radix) {
+                    i += 1;
+                    col += 1;
+                } else {
+                    break;
+                }
+            }
+            if i == digits_start {
+                return Err(LexError {
+                    line: tok_line,
+                    col: tok_col,
+                    message: "数字字面量缺少有效数字".to_string(),
+                });
+            }
+            let raw: String = chars[start..i].iter().map(|(_, c)| *c).filter(|c| *c != '_').collect();
+            let digits = if radix == 10 { raw.as_str() } else { &raw[2..] };
+            let val = i64::from_str_radix(digits, radix).map_err(|_| LexError {
+                line: tok_line,
+                col: tok_col,
+                message: format!("整数 `{}` 超出 64 位范围或格式非法", raw),
+            })?;
+            // `..` 留给区间运算符
+            if i < n && chars[i].1 == '.' && i + 1 < n && chars[i + 1].1 == '.' {
+                out.push(Token { kind: TokKind::Int, lexeme: val.to_string(), line: tok_line, col: tok_col });
+                continue;
+            }
+            if i < n && chars[i].1 == '.' {
+                return Err(LexError {
+                    line,
+                    col,
+                    message: "v0.1 暂不支持浮点数，请使用整数或比值表达".to_string(),
+                });
+            }
+            out.push(Token { kind: TokKind::Int, lexeme: val.to_string(), line: tok_line, col: tok_col });
+            continue;
+        }
+        // 标识符 / 关键字（Unicode 字母、数字、下划线）
+        if ch.is_alphabetic() || ch == '_' {
+            let start = i;
+            while i < n && (chars[i].1.is_alphanumeric() || chars[i].1 == '_') {
+                i += 1;
+                col += 1;
+            }
+            let word: String = chars[start..i].iter().map(|(_, c)| *c).collect();
+            let kind = match word.as_str() {
+                "fn" => TokKind::Fn,
+                "let" => TokKind::Let,
+                "var" => TokKind::Var,
+                "if" => TokKind::If,
+                "else" => TokKind::Else,
+                "while" => TokKind::While,
+                "for" => TokKind::For,
+                "in" => TokKind::In,
+                "return" => TokKind::Return,
+                "break" => TokKind::Break,
+                "continue" => TokKind::Continue,
+                "use" => TokKind::Use,
+                "needs" => TokKind::Needs,
+                "true" => TokKind::True,
+                "false" => TokKind::False,
+                _ => TokKind::Ident,
+            };
+            out.push(Token { kind, lexeme: word, line: tok_line, col: tok_col });
+            continue;
+        }
+        // 双字符运算符（最长匹配）
+        let two = if i + 1 < n { Some((chars[i].1, chars[i + 1].1)) } else { None };
+        let (kind, width) = match two {
+            Some((':', ':')) => (TokKind::ColonColon, 2),
+            Some(('.', '.')) => (TokKind::DotDot, 2),
+            Some(('=', '=')) => (TokKind::EqEq, 2),
+            Some(('!', '=')) => (TokKind::Ne, 2),
+            Some(('<', '=')) => (TokKind::Le, 2),
+            Some(('>', '=')) => (TokKind::Ge, 2),
+            Some(('&', '&')) => (TokKind::AndAnd, 2),
+            Some(('|', '|')) => (TokKind::OrOr, 2),
+            Some(('-', '>')) => (TokKind::Arrow, 2),
+            _ => match ch {
+                '+' => (TokKind::Plus, 1),
+                '-' => (TokKind::Minus, 1),
+                '*' => (TokKind::Star, 1),
+                '/' => (TokKind::Slash, 1),
+                '%' => (TokKind::Percent, 1),
+                '=' => (TokKind::Assign, 1),
+                '<' => (TokKind::Lt, 1),
+                '>' => (TokKind::Gt, 1),
+                '!' => (TokKind::Bang, 1),
+                '(' => (TokKind::LParen, 1),
+                ')' => (TokKind::RParen, 1),
+                '{' => (TokKind::LBrace, 1),
+                '}' => (TokKind::RBrace, 1),
+                '[' => (TokKind::LBracket, 1),
+                ']' => (TokKind::RBracket, 1),
+                ',' => (TokKind::Comma, 1),
+                ';' => (TokKind::Semi, 1),
+                ':' => (TokKind::Colon, 1),
+                '.' => (TokKind::Dot, 1),
+                _ => {
+                    return Err(LexError {
+                        line: tok_line,
+                        col: tok_col,
+                        message: format!("无法识别的字符 `{}`（U+{:04X}）", ch, ch as u32),
+                    });
+                }
+            },
+        };
+        let lexeme: String = chars[i..i + width].iter().map(|(_, c)| *c).collect();
+        out.push(Token { kind, lexeme, line: tok_line, col: tok_col });
+        i += width;
+        col += width as u32;
+    }
+    out.push(Token { kind: TokKind::Eof, lexeme: String::new(), line, col });
+    Ok(out)
+}

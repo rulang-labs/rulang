@@ -1,0 +1,505 @@
+//! 递归下降解析器：生成 AST Arena。
+//!
+//! 语法刻意保持正交、无歧义、无宏，方便 AI 生成代码与工具静态分析。
+
+use crate::ast::{BinOp, Node, NodeId, Program, UnOp};
+use crate::lexer::{TokKind, Token};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseError {
+    pub line: u32,
+    pub col: u32,
+    pub message: String,
+}
+
+pub fn parse(tokens: &[Token]) -> Result<Program, ParseError> {
+    let mut p = Parser { tokens, pos: 0, prog: Program::default() };
+    p.parse_program()?;
+    Ok(std::mem::take(&mut p.prog))
+}
+
+struct Parser<'a> {
+    tokens: &'a [Token],
+    pos: usize,
+    prog: Program,
+}
+
+impl<'a> Parser<'a> {
+    fn peek(&self) -> &'a Token {
+        &self.tokens[self.pos.min(self.tokens.len() - 1)]
+    }
+
+    fn kind(&self) -> TokKind {
+        self.peek().kind
+    }
+
+    fn at(&self, k: TokKind) -> bool {
+        self.kind() == k
+    }
+
+    fn bump(&mut self) -> &'a Token {
+        let t = self.peek();
+        if self.pos < self.tokens.len() - 1 {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn err(&self, msg: impl Into<String>) -> ParseError {
+        ParseError { line: self.peek().line, col: self.peek().col, message: msg.into() }
+    }
+
+    fn expect(&mut self, k: TokKind, what: &str) -> Result<&'a Token, ParseError> {
+        if self.at(k) {
+            Ok(self.bump())
+        } else {
+            Err(self.err(format!("期望 {}，却遇到 {}", what, self.peek().desc())))
+        }
+    }
+
+    fn node(&mut self, node: Node, line: u32, col: u32) -> NodeId {
+        self.prog.push(node, line, col)
+    }
+
+    fn parse_program(&mut self) -> Result<(), ParseError> {
+        while !self.at(TokKind::Eof) {
+            while self.at(TokKind::Semi) {
+                self.bump();
+            }
+            if self.at(TokKind::Eof) {
+                break;
+            }
+            let mut is_test = false;
+            if self.at(TokKind::Attr) {
+                let attr = self.bump().lexeme.clone();
+                if attr != "test" {
+                    return Err(self.err(format!("暂不支持属性 `#[{}]`，仅支持 `#[test]`", attr)));
+                }
+                is_test = true;
+            }
+            match self.kind() {
+                TokKind::Use => {
+                    self.bump();
+                    let path = self.parse_path_name()?;
+                    self.expect(TokKind::Semi, "分号 `;`")?;
+                    let (line, col) = (self.peek().line, self.peek().col);
+                    let id = self.node(Node::Use { path }, line, col);
+                    self.prog.top.push(id);
+                }
+                TokKind::Fn => {
+                    let id = self.parse_fn(is_test)?;
+                    self.prog.top.push(id);
+                }
+                TokKind::Let | TokKind::Var => {
+                    let id = self.parse_var_decl()?;
+                    self.prog.top.push(id);
+                }
+                _ => {
+                    return Err(self.err(format!(
+                        "顶层只允许 `use`、`fn`、`let`、`var`，却遇到 {}",
+                        self.peek().desc()
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_path_name(&mut self) -> Result<String, ParseError> {
+        let mut s = self.expect(TokKind::Ident, "标识符")?.lexeme.clone();
+        while self.at(TokKind::ColonColon) {
+            self.bump();
+            s.push_str("::");
+            s.push_str(&self.expect(TokKind::Ident, "标识符")?.lexeme);
+        }
+        Ok(s)
+    }
+
+    fn parse_type_name(&mut self) -> Result<String, ParseError> {
+        Ok(self.expect(TokKind::Ident, "类型名")?.lexeme.clone())
+    }
+
+    fn parse_var_decl(&mut self) -> Result<NodeId, ParseError> {
+        let tok = self.bump();
+        let mutable = tok.kind == TokKind::Var;
+        let (line, col) = (tok.line, tok.col);
+        let name = self.expect(TokKind::Ident, "变量名")?.lexeme.clone();
+        let ty = if self.at(TokKind::Colon) {
+            self.bump();
+            Some(self.parse_type_name()?)
+        } else {
+            None
+        };
+        let init = if self.at(TokKind::Assign) {
+            self.bump();
+            self.parse_expr()?
+        } else {
+            if !mutable {
+                return Err(self.err(format!("`let {}` 必须给出初始值", name)));
+            }
+            self.node(Node::Int(0), line, col)
+        };
+        self.expect(TokKind::Semi, "分号 `;`")?;
+        Ok(self.node(Node::Let { name, ty, init, mutable }, line, col))
+    }
+
+    fn parse_fn(&mut self, is_test: bool) -> Result<NodeId, ParseError> {
+        let tok = self.expect(TokKind::Fn, "`fn`")?;
+        let (line, col) = (tok.line, tok.col);
+        let name = self.expect(TokKind::Ident, "函数名")?.lexeme.clone();
+        self.expect(TokKind::LParen, "`(`")?;
+        let mut params = Vec::new();
+        while !self.at(TokKind::RParen) {
+            let pname = self.expect(TokKind::Ident, "参数名")?.lexeme.clone();
+            self.expect(TokKind::Colon, "参数类型前的 `:`")?;
+            let pty = self.parse_type_name()?;
+            params.push((pname, pty));
+            if self.at(TokKind::Comma) {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        self.expect(TokKind::RParen, "`)`")?;
+        let ret = if self.at(TokKind::Arrow) {
+            self.bump();
+            Some(self.parse_type_name()?)
+        } else {
+            None
+        };
+        self.expect(TokKind::LBrace, "`{`")?;
+        let mut body = Vec::new();
+        let mut effects = Vec::new();
+        while !self.at(TokKind::RBrace) && !self.at(TokKind::Eof) {
+            if self.at(TokKind::Needs) {
+                self.bump();
+                self.expect(TokKind::LBrace, "`needs` 后的 `{`")?;
+                while !self.at(TokKind::RBrace) {
+                    effects.push(self.parse_path_name()?);
+                    if self.at(TokKind::Comma) {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect(TokKind::RBrace, "`}`")?;
+                if self.at(TokKind::Semi) {
+                    self.bump();
+                }
+            } else {
+                body.push(self.parse_stmt()?);
+            }
+        }
+        self.expect(TokKind::RBrace, "`}`")?;
+        Ok(self.node(
+            Node::Fn { name, params, ret, body, effects, is_test },
+            line, col,
+        ))
+    }
+
+    fn parse_block(&mut self) -> Result<Vec<NodeId>, ParseError> {
+        self.expect(TokKind::LBrace, "`{`")?;
+        let mut body = Vec::new();
+        while !self.at(TokKind::RBrace) && !self.at(TokKind::Eof) {
+            body.push(self.parse_stmt()?);
+        }
+        self.expect(TokKind::RBrace, "`}`")?;
+        Ok(body)
+    }
+
+    fn parse_stmt(&mut self) -> Result<NodeId, ParseError> {
+        let t = self.peek();
+        let (line, col) = (t.line, t.col);
+        match self.kind() {
+            TokKind::Let | TokKind::Var => self.parse_var_decl(),
+            TokKind::If => {
+                self.bump();
+                let cond = self.parse_expr()?;
+                let then_body = self.parse_block()?;
+                let mut else_body = Vec::new();
+                if self.at(TokKind::Else) {
+                    self.bump();
+                    if self.at(TokKind::If) {
+                        let nested = self.parse_stmt()?;
+                        else_body.push(nested);
+                    } else {
+                        else_body = self.parse_block()?;
+                    }
+                }
+                Ok(self.node(Node::If { cond, then_body, else_body }, line, col))
+            }
+            TokKind::While => {
+                self.bump();
+                let cond = self.parse_expr()?;
+                let body = self.parse_block()?;
+                Ok(self.node(Node::While { cond, body }, line, col))
+            }
+            TokKind::For => {
+                self.bump();
+                let var = self.expect(TokKind::Ident, "循环变量名")?.lexeme.clone();
+                self.expect(TokKind::In, "`for` 中的 `in`")?;
+                let iter = self.parse_expr()?;
+                let body = self.parse_block()?;
+                Ok(self.node(Node::For { var, iter, body }, line, col))
+            }
+            TokKind::Return => {
+                self.bump();
+                let val = if self.at(TokKind::Semi) {
+                    None
+                } else {
+                    Some(self.parse_expr()?)
+                };
+                self.expect(TokKind::Semi, "分号 `;`")?;
+                Ok(self.node(Node::Return(val), line, col))
+            }
+            TokKind::Break => {
+                self.bump();
+                self.expect(TokKind::Semi, "分号 `;`")?;
+                Ok(self.node(Node::Break, line, col))
+            }
+            TokKind::Continue => {
+                self.bump();
+                self.expect(TokKind::Semi, "分号 `;`")?;
+                Ok(self.node(Node::Continue, line, col))
+            }
+            _ => {
+                let lhs = self.parse_expr()?;
+                if self.at(TokKind::Assign) {
+                    self.bump();
+                    match self.prog.get(lhs) {
+                        Node::Var(_) | Node::Index { .. } => {}
+                        _ => {
+                            return Err(ParseError {
+                                line, col,
+                                message: "赋值号左边只能是变量或下标表达式，例如 `x = 1` 或 `a[i] = 2`".to_string(),
+                            });
+                        }
+                    }
+                    let value = self.parse_expr()?;
+                    self.expect(TokKind::Semi, "分号 `;`")?;
+                    Ok(self.node(Node::Assign { target: lhs, value }, line, col))
+                } else {
+                    self.expect(TokKind::Semi, "分号 `;`")?;
+                    Ok(self.node(Node::ExprStmt(lhs), line, col))
+                }
+            }
+        }
+    }
+
+    fn parse_expr(&mut self) -> Result<NodeId, ParseError> {
+        let lhs = self.parse_or()?;
+        if self.at(TokKind::DotDot) {
+            let (line, col) = (self.peek().line, self.peek().col);
+            self.bump();
+            let rhs = self.parse_or()?;
+            Ok(self.node(Node::Range { start: lhs, end: rhs }, line, col))
+        } else {
+            Ok(lhs)
+        }
+    }
+
+    fn parse_or(&mut self) -> Result<NodeId, ParseError> {
+        let mut lhs = self.parse_and()?;
+        while self.at(TokKind::OrOr) {
+            let t = self.bump();
+            let rhs = self.parse_and()?;
+            lhs = self.node(Node::Binary { op: BinOp::Or, lhs, rhs }, t.line, t.col);
+        }
+        Ok(lhs)
+    }
+
+    fn parse_and(&mut self) -> Result<NodeId, ParseError> {
+        let mut lhs = self.parse_equality()?;
+        while self.at(TokKind::AndAnd) {
+            let t = self.bump();
+            let rhs = self.parse_equality()?;
+            lhs = self.node(Node::Binary { op: BinOp::And, lhs, rhs }, t.line, t.col);
+        }
+        Ok(lhs)
+    }
+
+    fn parse_equality(&mut self) -> Result<NodeId, ParseError> {
+        let mut lhs = self.parse_comparison()?;
+        loop {
+            let op = match self.kind() {
+                TokKind::EqEq => BinOp::Eq,
+                TokKind::Ne => BinOp::Ne,
+                _ => break,
+            };
+            let t = self.bump();
+            let rhs = self.parse_comparison()?;
+            lhs = self.node(Node::Binary { op, lhs, rhs }, t.line, t.col);
+        }
+        Ok(lhs)
+    }
+
+    fn parse_comparison(&mut self) -> Result<NodeId, ParseError> {
+        let mut lhs = self.parse_additive()?;
+        loop {
+            let op = match self.kind() {
+                TokKind::Lt => BinOp::Lt,
+                TokKind::Le => BinOp::Le,
+                TokKind::Gt => BinOp::Gt,
+                TokKind::Ge => BinOp::Ge,
+                _ => break,
+            };
+            let t = self.bump();
+            let rhs = self.parse_additive()?;
+            lhs = self.node(Node::Binary { op, lhs, rhs }, t.line, t.col);
+        }
+        Ok(lhs)
+    }
+
+    fn parse_additive(&mut self) -> Result<NodeId, ParseError> {
+        let mut lhs = self.parse_multiplicative()?;
+        loop {
+            let op = match self.kind() {
+                TokKind::Plus => BinOp::Add,
+                TokKind::Minus => BinOp::Sub,
+                _ => break,
+            };
+            let t = self.bump();
+            let rhs = self.parse_multiplicative()?;
+            lhs = self.node(Node::Binary { op, lhs, rhs }, t.line, t.col);
+        }
+        Ok(lhs)
+    }
+
+    fn parse_multiplicative(&mut self) -> Result<NodeId, ParseError> {
+        let mut lhs = self.parse_unary()?;
+        loop {
+            let op = match self.kind() {
+                TokKind::Star => BinOp::Mul,
+                TokKind::Slash => BinOp::Div,
+                TokKind::Percent => BinOp::Mod,
+                _ => break,
+            };
+            let t = self.bump();
+            let rhs = self.parse_unary()?;
+            lhs = self.node(Node::Binary { op, lhs, rhs }, t.line, t.col);
+        }
+        Ok(lhs)
+    }
+
+    fn parse_unary(&mut self) -> Result<NodeId, ParseError> {
+        if self.at(TokKind::Minus) || self.at(TokKind::Bang) {
+            let t = self.bump();
+            let op = if t.kind == TokKind::Minus { UnOp::Neg } else { UnOp::Not };
+            let expr = self.parse_unary()?;
+            return Ok(self.node(Node::Unary { op, expr }, t.line, t.col));
+        }
+        self.parse_postfix()
+    }
+
+    fn parse_postfix(&mut self) -> Result<NodeId, ParseError> {
+        let mut node = self.parse_primary()?;
+        while self.at(TokKind::LBracket) {
+            let t = self.bump();
+            let index = self.parse_expr()?;
+            self.expect(TokKind::RBracket, "`]`")?;
+            node = self.node(Node::Index { target: node, index }, t.line, t.col);
+        }
+        Ok(node)
+    }
+
+    fn parse_primary(&mut self) -> Result<NodeId, ParseError> {
+        let t = self.peek();
+        let (line, col) = (t.line, t.col);
+        match self.kind() {
+            TokKind::Int => {
+                let s = self.bump().lexeme.clone();
+                let v = s.parse::<i64>().map_err(|_| ParseError {
+                    line, col, message: format!("整数 `{}` 超出范围", s),
+                })?;
+                Ok(self.node(Node::Int(v), line, col))
+            }
+            TokKind::Str => {
+                let s = self.bump().lexeme.clone();
+                Ok(self.node(Node::Str(s), line, col))
+            }
+            TokKind::True => {
+                self.bump();
+                Ok(self.node(Node::Bool(true), line, col))
+            }
+            TokKind::False => {
+                self.bump();
+                Ok(self.node(Node::Bool(false), line, col))
+            }
+            TokKind::Ident => {
+                let mut path = self.bump().lexeme.clone();
+                while self.at(TokKind::ColonColon) {
+                    self.bump();
+                    path.push_str("::");
+                    path.push_str(&self.expect(TokKind::Ident, "模块路径后的标识符")?.lexeme);
+                }
+                if self.at(TokKind::LParen) {
+                    let args = self.parse_arg_list()?;
+                    Ok(self.node(Node::Call { callee: path, args }, line, col))
+                } else if path.contains("::") {
+                    Err(ParseError {
+                        line, col,
+                        message: format!("`{}` 是模块路径，只能用于函数调用，例如 `{}()`", path, path),
+                    })
+                } else {
+                    Ok(self.node(Node::Var(path), line, col))
+                }
+            }
+            TokKind::LParen => {
+                self.bump();
+                let e = self.parse_expr()?;
+                self.expect(TokKind::RParen, "`)`")?;
+                Ok(e)
+            }
+            TokKind::LBracket => {
+                self.bump();
+                let mut items = Vec::new();
+                while !self.at(TokKind::RBracket) {
+                    items.push(self.parse_expr()?);
+                    if self.at(TokKind::Comma) {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect(TokKind::RBracket, "`]`")?;
+                Ok(self.node(Node::List(items), line, col))
+            }
+            TokKind::LBrace => {
+                self.bump();
+                let mut pairs = Vec::new();
+                while !self.at(TokKind::RBrace) {
+                    let k = self.parse_expr()?;
+                    self.expect(TokKind::Colon, "映射键值对中的 `:`")?;
+                    let v = self.parse_expr()?;
+                    pairs.push((k, v));
+                    if self.at(TokKind::Comma) {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect(TokKind::RBrace, "`}`")?;
+                Ok(self.node(Node::Map(pairs), line, col))
+            }
+            _ => Err(ParseError {
+                line, col,
+                message: format!("期望表达式，却遇到 {}", t.desc()),
+            }),
+        }
+    }
+
+    fn parse_arg_list(&mut self) -> Result<Vec<NodeId>, ParseError> {
+        self.expect(TokKind::LParen, "`(`")?;
+        let mut args = Vec::new();
+        while !self.at(TokKind::RParen) {
+            args.push(self.parse_expr()?);
+            if self.at(TokKind::Comma) {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        self.expect(TokKind::RParen, "`)`")?;
+        Ok(args)
+    }
+}

@@ -1,0 +1,977 @@
+//! rulang 内置标准库：Batteries Included，零外部依赖。
+//!
+//! 每个能力同时提供 `std::<模块>::<函数>` 全称与高频短别名，
+//! 编译期由 sema 校验参数个数，运行时由本模块统一分派。
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::env as std_env;
+use std::fs as std_fs;
+use std::io::{self, Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::value::{SendValue, Value};
+use crate::vm::{index_get, index_set, Vm};
+
+/// (规范名, 最少参数数, 最多参数数)
+const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
+    // std::io
+    ("std::io::print", 1, 1), ("std::io::println", 0, usize::MAX),
+    ("std::io::input", 0, 1), ("std::io::args", 0, 0), ("std::io::exit", 0, 1),
+    // std::fs
+    ("std::fs::read_file", 1, 1), ("std::fs::write_file", 2, 2),
+    ("std::fs::write_bytes", 2, 2),
+    ("std::fs::append_file", 2, 2), ("std::fs::exists", 1, 1),
+    ("std::fs::list_dir", 1, 1), ("std::fs::mkdir", 1, 1), ("std::fs::remove", 1, 1),
+    // std::str
+    ("std::str::len", 1, 1), ("std::str::split", 2, 2), ("std::str::join", 2, 2),
+    ("std::str::trim", 1, 1), ("std::str::contains", 2, 2), ("std::str::find", 2, 2),
+    ("std::str::replace", 3, 3), ("std::str::upper", 1, 1), ("std::str::lower", 1, 1),
+    ("std::str::slice", 3, 3), ("std::str::chars", 1, 1),
+    ("std::str::starts_with", 2, 2), ("std::str::ends_with", 2, 2),
+    ("std::str::ord", 1, 1), ("std::str::chr", 1, 1),
+    // std::bytes
+    ("std::bytes::from_str", 1, 1), ("std::bytes::to_str", 1, 1),
+    ("std::bytes::push", 2, 2), ("std::bytes::get", 2, 2),
+    ("std::bytes::set", 3, 3), ("std::bytes::concat", 2, 2), ("std::bytes::slice", 3, 3),
+    // std::math
+    ("std::math::abs", 1, 1), ("std::math::min", 2, 2), ("std::math::max", 2, 2),
+    ("std::math::pow", 2, 2), ("std::math::sqrt", 1, 1), ("std::math::gcd", 2, 2),
+    ("std::math::clamp", 3, 3),
+    // std::rand
+    ("std::rand::seed", 1, 1), ("std::rand::int", 2, 2),
+    ("std::rand::bytes", 1, 1), ("std::rand::shuffle", 1, 1), ("std::rand::pick", 1, 1),
+    // std::hash
+    ("std::hash::fnv1a", 1, 1), ("std::hash::sha256", 1, 1),
+    // std::encoding
+    ("std::encoding::base64_encode", 1, 1), ("std::encoding::base64_decode", 1, 1),
+    ("std::encoding::hex_encode", 1, 1), ("std::encoding::hex_decode", 1, 1),
+    // std::json
+    ("std::json::parse", 1, 1), ("std::json::stringify", 1, 1),
+    // std::time
+    ("std::time::now_ms", 0, 0), ("std::time::now_sec", 0, 0),
+    ("std::time::sleep_ms", 1, 1), ("std::time::format_utc", 1, 1),
+    // std::env
+    ("std::env::get", 1, 1), ("std::env::set", 2, 2),
+    ("std::env::cwd", 0, 0), ("std::env::all", 0, 0),
+    // std::net
+    ("std::net::http_get", 1, 1), ("std::net::http_post", 2, 2),
+    ("std::net::tcp_connect", 3, 3),
+    // std::task
+    ("std::task::spawn", 2, 2), ("std::task::join", 1, 1), ("std::task::wait_all", 0, 0),
+    // std::assert
+    ("std::assert::eq", 2, 2), ("std::assert::that", 1, 1), ("std::assert::fail", 1, 1),
+    // 通用容器操作（放在 std::str 名字空间下亦可直接短用）
+    ("std::core::type_of", 1, 1), ("std::core::to_str", 1, 1),
+    ("std::core::to_int", 1, 1), ("std::core::to_bool", 1, 1),
+    ("std::core::push", 2, 2), ("std::core::pop", 1, 1),
+    ("std::core::get", 2, 2), ("std::core::set", 3, 3), ("std::core::slice", 3, 3),
+    ("std::core::keys", 1, 1), ("std::core::has", 2, 2), ("std::core::del", 2, 2),
+    ("std::core::concat", 2, 2), ("std::core::panic", 1, 1),
+];
+
+/// 短别名 → 规范名
+const ALIASES: &[(&str, &str)] = &[
+    ("print", "std::io::print"), ("println", "std::io::println"),
+    ("input", "std::io::input"), ("args", "std::io::args"), ("exit", "std::io::exit"),
+    ("read_file", "std::fs::read_file"), ("write_file", "std::fs::write_file"),
+    ("write_bytes", "std::fs::write_bytes"),
+    ("append_file", "std::fs::append_file"), ("file_exists", "std::fs::exists"),
+    ("list_dir", "std::fs::list_dir"), ("mkdir", "std::fs::mkdir"), ("remove_file", "std::fs::remove"),
+    ("len", "std::str::len"), ("split", "std::str::split"), ("join", "std::str::join"),
+    ("trim", "std::str::trim"), ("contains", "std::str::contains"), ("find", "std::str::find"),
+    ("replace", "std::str::replace"), ("upper", "std::str::upper"), ("lower", "std::str::lower"),
+    ("slice", "std::core::slice"), ("chars", "std::str::chars"),
+    ("starts_with", "std::str::starts_with"), ("ends_with", "std::str::ends_with"),
+    ("ord", "std::str::ord"), ("chr", "std::str::chr"),
+    ("bytes_of", "std::bytes::from_str"), ("text_of", "std::bytes::to_str"),
+    ("abs", "std::math::abs"), ("min", "std::math::min"), ("max", "std::math::max"),
+    ("pow", "std::math::pow"), ("sqrt", "std::math::sqrt"), ("gcd", "std::math::gcd"),
+    ("clamp", "std::math::clamp"),
+    ("rand_int", "std::rand::int"), ("rand_bytes", "std::rand::bytes"),
+    ("shuffle", "std::rand::shuffle"), ("pick", "std::rand::pick"),
+    ("fnv1a", "std::hash::fnv1a"), ("sha256", "std::hash::sha256"),
+    ("base64_encode", "std::encoding::base64_encode"), ("base64_decode", "std::encoding::base64_decode"),
+    ("hex_encode", "std::encoding::hex_encode"), ("hex_decode", "std::encoding::hex_decode"),
+    ("json_parse", "std::json::parse"), ("json_stringify", "std::json::stringify"),
+    ("now_ms", "std::time::now_ms"), ("now_sec", "std::time::now_sec"),
+    ("sleep_ms", "std::time::sleep_ms"), ("format_utc", "std::time::format_utc"),
+    ("env_get", "std::env::get"), ("env_set", "std::env::set"), ("cwd", "std::env::cwd"),
+    ("http_get", "std::net::http_get"), ("http_post", "std::net::http_post"),
+    ("task_spawn", "std::task::spawn"), ("task_join", "std::task::join"), ("wait_all", "std::task::wait_all"),
+    ("assert", "std::assert::that"), ("panic", "std::core::panic"),
+    ("type_of", "std::core::type_of"), ("str", "std::core::to_str"),
+    ("int", "std::core::to_int"), ("bool", "std::core::to_bool"),
+    ("push", "std::core::push"), ("pop", "std::core::pop"),
+    ("get", "std::core::get"), ("set", "std::core::set"),
+    ("keys", "std::core::keys"), ("has", "std::core::has"), ("del", "std::core::del"),
+    ("concat", "std::core::concat"),
+];
+
+pub fn builtin_arities() -> HashMap<String, (usize, usize)> {
+    let mut m = HashMap::new();
+    for (name, min, max) in BUILTIN_SPECS {
+        m.insert((*name).to_string(), (*min, *max));
+    }
+    for (short, full) in ALIASES {
+        if let Some(&arity) = m.get(*full) {
+            m.insert((*short).to_string(), arity);
+        }
+    }
+    m
+}
+
+/// 把短别名还原为 `std::<模块>::<函数>` 规范名。
+pub fn canonical_name(name: &str) -> &str {
+    for (short, full) in ALIASES {
+        if *short == name { return full; }
+    }
+    name
+}
+
+/// 内置函数统一分派。
+pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, String> {
+    let name = canonical_name(name);
+    // 参数个数防御性校验（正常已由 sema 检查）
+    if let Some(&(_, min, max)) = BUILTIN_SPECS.iter().find(|(n, _, _)| *n == name) {
+        if args.len() < min || args.len() > max {
+            return Err(format!("内置函数 `{}` 参数个数不匹配", name));
+        }
+    }
+    let a = args;
+    match name {
+        // ── std::io ──
+        "std::io::print" => { vm.emit(&a[0].to_display()); Ok(Value::Unit) }
+        "std::io::println" => {
+            let line: Vec<String> = a.iter().map(|v| v.to_display()).collect();
+            vm.emit_line(&line.join(" "));
+            Ok(Value::Unit)
+        }
+        "std::io::input" => {
+            if a.len() == 1 { vm.emit(&a[0].to_display()); }
+            io::stdout().flush().ok();
+            let mut s = String::new();
+            io::stdin().read_line(&mut s).map_err(|e| format!("读取输入失败：{}", e))?;
+            Ok(Value::str(s.trim_end_matches(['\r', '\n'])))
+        }
+        "std::io::args" => Ok(Value::list(vm.args.iter().map(|s| Value::str(s.clone())).collect())),
+        "std::io::exit" => {
+            let code = if a.is_empty() { 0 } else { a[0].as_int()? as i32 };
+            std::process::exit(code);
+        }
+
+        // ── std::fs ──
+        "std::fs::read_file" => {
+            let p = a[0].as_str()?;
+            let s = std_fs::read_to_string(&p).map_err(|e| format!("读取文件 `{}` 失败：{}", p, e))?;
+            Ok(Value::str(s))
+        }
+        "std::fs::write_file" => {
+            let p = a[0].as_str()?;
+            let s = a[1].to_display();
+            std_fs::write(&p, s.as_bytes()).map_err(|e| format!("写入文件 `{}` 失败：{}", p, e))?;
+            Ok(Value::Int(s.len() as i64))
+        }
+        "std::fs::write_bytes" => {
+            let p = a[0].as_str()?;
+            let raw = match &a[1] {
+                Value::Bytes(b) => b.borrow().clone(),
+                other => return Err(format!("write_bytes 需要 bytes，实际是 `{}`", other.type_name())),
+            };
+            std_fs::write(&p, &raw).map_err(|e| format!("写入文件 `{}` 失败：{}", p, e))?;
+            Ok(Value::Int(raw.len() as i64))
+        }
+        "std::fs::append_file" => {
+            let p = a[0].as_str()?;
+            let s = a[1].to_display();
+            let mut f = std_fs::OpenOptions::new().create(true).append(true).open(&p)
+                .map_err(|e| format!("追加文件 `{}` 失败：{}", p, e))?;
+            f.write_all(s.as_bytes()).map_err(|e| format!("追加文件 `{}` 失败：{}", p, e))?;
+            Ok(Value::Int(s.len() as i64))
+        }
+        "std::fs::exists" => Ok(Value::Bool(Path::new(&a[0].as_str()?).exists())),
+        "std::fs::list_dir" => {
+            let p = a[0].as_str()?;
+            let mut names: Vec<String> = std_fs::read_dir(&p)
+                .map_err(|e| format!("列出目录 `{}` 失败：{}", p, e))?
+                .filter_map(|e| e.ok().and_then(|e| e.file_name().into_string().ok()))
+                .collect();
+            names.sort(); // 确定性顺序
+            Ok(Value::list(names.into_iter().map(Value::str).collect()))
+        }
+        "std::fs::mkdir" => {
+            let p = a[0].as_str()?;
+            std_fs::create_dir_all(&p).map_err(|e| format!("创建目录 `{}` 失败：{}", p, e))?;
+            Ok(Value::Unit)
+        }
+        "std::fs::remove" => {
+            let p = a[0].as_str()?;
+            if Path::new(&p).is_dir() {
+                std_fs::remove_dir_all(&p)
+            } else {
+                std_fs::remove_file(&p)
+            }
+            .map_err(|e| format!("删除 `{}` 失败：{}", p, e))?;
+            Ok(Value::Unit)
+        }
+
+        // ── std::str ──
+        "std::str::len" => Ok(Value::Int(match &a[0] {
+            Value::Str(s) => s.chars().count() as i64,
+            Value::Bytes(b) => b.borrow().len() as i64,
+            Value::List(l) => l.borrow().len() as i64,
+            Value::Map(m) => m.borrow().len() as i64,
+            other => return Err(format!("`{}` 不支持 len()", other.type_name())),
+        })),
+        "std::str::split" => {
+            let s = a[0].as_str()?;
+            let sep = a[1].as_str()?;
+            let parts: Vec<Value> = if sep.is_empty() {
+                s.chars().map(|c| Value::str(c.to_string())).collect()
+            } else {
+                s.split(&sep).map(Value::str).collect()
+            };
+            Ok(Value::list(parts))
+        }
+        "std::str::join" => {
+            let sep = a[1].as_str()?;
+            let items = match &a[0] {
+                Value::List(l) => l.borrow().iter().map(|v| v.to_display()).collect::<Vec<_>>(),
+                other => return Err(format!("join 第一个参数需要 list，实际是 `{}`", other.type_name())),
+            };
+            Ok(Value::str(items.join(&sep)))
+        }
+        "std::str::trim" => Ok(Value::str(a[0].as_str()?.trim())),
+        "std::str::contains" => {
+            let s = a[0].as_str()?;
+            let sub = a[1].as_str()?;
+            let ok = match &a[0] {
+                Value::List(l) => l.borrow().iter().any(|v| v.value_eq(&a[1])),
+                Value::Map(m) => m.borrow().contains_key(&a[1].as_key()),
+                _ => s.contains(&sub),
+            };
+            Ok(Value::Bool(ok))
+        }
+        "std::str::find" => {
+            let s = a[0].as_str()?;
+            let sub = a[1].as_str()?;
+            Ok(Value::Int(s.find(&sub).map(|i| i as i64).unwrap_or(-1)))
+        }
+        "std::str::replace" => Ok(Value::str(
+            a[0].as_str()?.replace(&a[1].as_str()?, &a[2].as_str()?)
+        )),
+        "std::str::upper" => Ok(Value::str(a[0].as_str()?.to_uppercase())),
+        "std::str::lower" => Ok(Value::str(a[0].as_str()?.to_lowercase())),
+        "std::str::slice" => {
+            let start = a[1].as_int()?.max(0) as usize;
+            let end = a[2].as_int()?.max(0) as usize;
+            match &a[0] {
+                Value::Str(s) => {
+                    let cs: Vec<char> = s.chars().collect();
+                    let e = end.min(cs.len());
+                    let st = start.min(e);
+                    Ok(Value::str(cs[st..e].iter().collect::<String>()))
+                }
+                Value::List(l) => {
+                    let b = l.borrow();
+                    let e = end.min(b.len());
+                    let st = start.min(e);
+                    Ok(Value::list(b[st..e].to_vec()))
+                }
+                Value::Bytes(b) => {
+                    let b = b.borrow();
+                    let e = end.min(b.len());
+                    let st = start.min(e);
+                    Ok(Value::bytes(b[st..e].to_vec()))
+                }
+                other => Err(format!("slice 不支持 `{}`", other.type_name())),
+            }
+        }
+        "std::str::chars" => Ok(Value::list(
+            a[0].as_str()?.chars().map(|c| Value::str(c.to_string())).collect()
+        )),
+        "std::str::starts_with" => Ok(Value::Bool(a[0].as_str()?.starts_with(&a[1].as_str()?))),
+        "std::str::ends_with" => Ok(Value::Bool(a[0].as_str()?.ends_with(&a[1].as_str()?))),
+        "std::str::ord" => {
+            let s = a[0].as_str()?;
+            let c = s.chars().next().ok_or("ord 需要非空字符串")?;
+            Ok(Value::Int(c as i64))
+        }
+        "std::str::chr" => {
+            let i = a[0].as_int()?;
+            let c = char::from_u32(i as u32).ok_or("chr 参数不是合法 Unicode 码点")?;
+            Ok(Value::str(c.to_string()))
+        }
+
+        // ── std::bytes ──
+        "std::bytes::from_str" => Ok(Value::bytes(a[0].to_display().into_bytes())),
+        "std::bytes::to_str" => match &a[0] {
+            Value::Bytes(b) => Ok(Value::str(String::from_utf8_lossy(&b.borrow()).to_string())),
+            other => Err(format!("to_str 需要 bytes，实际是 `{}`", other.type_name())),
+        },
+        "std::bytes::push" => match &a[0] {
+            Value::Bytes(b) => {
+                let v = a[1].as_int()?;
+                if !(0..=255).contains(&v) { return Err("字节值必须在 0..255".to_string()); }
+                b.borrow_mut().push(v as u8);
+                Ok(Value::Unit)
+            }
+            Value::List(l) => { l.borrow_mut().push(a[1].clone()); Ok(Value::Unit) }
+            other => Err(format!("push 不支持 `{}`", other.type_name())),
+        },
+        "std::bytes::get" => index_get(&a[0], &a[1]),
+        "std::bytes::set" => { index_set(&a[0], &a[1], &a[2])?; Ok(Value::Unit) }
+        "std::bytes::concat" => match (&a[0], &a[1]) {
+            (Value::Bytes(x), Value::Bytes(y)) => {
+                let mut out = x.borrow().clone();
+                out.extend_from_slice(&y.borrow());
+                Ok(Value::bytes(out))
+            }
+            (Value::List(x), Value::List(y)) => {
+                let mut out = x.borrow().clone();
+                out.extend(y.borrow().iter().cloned());
+                Ok(Value::list(out))
+            }
+            _ => Err("concat 需要同类型的 bytes 或 list".to_string()),
+        },
+        "std::bytes::slice" => {
+            let p = crate::stdlib::call_builtin(vm, "std::str::slice", a)?;
+            Ok(p)
+        }
+
+        // ── std::math ──
+        "std::math::abs" => Ok(Value::Int(a[0].as_int()?.abs())),
+        "std::math::min" => Ok(Value::Int(a[0].as_int()?.min(a[1].as_int()?))),
+        "std::math::max" => Ok(Value::Int(a[0].as_int()?.max(a[1].as_int()?))),
+        "std::math::pow" => {
+            let mut base = a[0].as_int()?;
+            let mut exp = a[1].as_int()?;
+            if exp < 0 { return Err("pow 暂不支持负指数（v0.1 仅整数）".to_string()); }
+            let mut res = 1i64;
+            while exp > 0 {
+                if exp & 1 == 1 {
+                    res = res.checked_mul(base).ok_or("pow 整数溢出")?;
+                }
+                exp >>= 1;
+                if exp > 0 { base = base.checked_mul(base).ok_or("pow 整数溢出")?; }
+            }
+            Ok(Value::Int(res))
+        }
+        "std::math::sqrt" => {
+            let n = a[0].as_int()?;
+            if n < 0 { return Err("sqrt 参数不能为负".to_string()); }
+            Ok(Value::Int((n as f64).sqrt() as i64))
+        }
+        "std::math::gcd" => {
+            let mut x = a[0].as_int()?.abs();
+            let mut y = a[1].as_int()?.abs();
+            while y != 0 { let t = x % y; x = y; y = t; }
+            Ok(Value::Int(x))
+        }
+        "std::math::clamp" => {
+            let v = a[0].as_int()?;
+            Ok(Value::Int(v.clamp(a[1].as_int()?, a[2].as_int()?)))
+        }
+
+        // ── std::rand（xoshiro256** + 系统熵种子） ──
+        "std::rand::seed" => {
+            let s = a[0].as_int()? as u64;
+            with_rng(|r| *r = splitmix64_seed(s));
+            Ok(Value::Unit)
+        }
+        "std::rand::int" => {
+            let lo = a[0].as_int()?;
+            let hi = a[1].as_int()?;
+            if hi <= lo { return Err("rand::int(lo, hi) 需要 hi > lo".to_string()); }
+            let span = (hi - lo) as u64;
+            Ok(Value::Int(lo + (next_rand() % span) as i64))
+        }
+        "std::rand::bytes" => {
+            let n = a[0].as_int()?;
+            if n < 0 || n > 1_000_000 { return Err("rand::bytes 长度非法".to_string()); }
+            let out: Vec<u8> = (0..n).map(|_| (next_rand() & 0xff) as u8).collect();
+            Ok(Value::bytes(out))
+        }
+        "std::rand::shuffle" => match &a[0] {
+            Value::List(l) => {
+                let mut v = l.borrow_mut();
+                let len = v.len();
+                for i in (1..len).rev() {
+                    let j = (next_rand() as usize) % (i + 1);
+                    v.swap(i, j);
+                }
+                Ok(Value::Unit)
+            }
+            other => Err(format!("shuffle 需要 list，实际是 `{}`", other.type_name())),
+        },
+        "std::rand::pick" => match &a[0] {
+            Value::List(l) => {
+                let v = l.borrow();
+                if v.is_empty() { return Err("pick 不能从空列表取元素".to_string()); }
+                Ok(v[(next_rand() as usize) % v.len()].clone())
+            }
+            other => Err(format!("pick 需要 list，实际是 `{}`", other.type_name())),
+        },
+
+        // ── std::hash / std::encoding ──
+        "std::hash::fnv1a" => {
+            let data = a[0].to_display();
+            let mut h = 0xcbf29ce484222325u64;
+            for b in data.as_bytes() {
+                h ^= *b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            Ok(Value::str(format!("{:016x}", h)))
+        }
+        "std::hash::sha256" => {
+            let data = a[0].to_display();
+            let digest = sha256(data.as_bytes());
+            Ok(Value::str(hex_encode_bytes(&digest)))
+        }
+        "std::encoding::hex_encode" => Ok(Value::str(hex_encode_bytes(a[0].to_display().as_bytes()))),
+        "std::encoding::hex_decode" => {
+            let s = a[0].as_str()?;
+            let raw = hex_decode_bytes(&s)?;
+            Ok(Value::bytes(raw))
+        }
+        "std::encoding::base64_encode" => Ok(Value::str(base64_encode(a[0].to_display().as_bytes()))),
+        "std::encoding::base64_decode" => {
+            let raw = base64_decode(&a[0].as_str()?)?;
+            Ok(Value::bytes(raw))
+        }
+
+        // ── std::json ──
+        "std::json::parse" => {
+            let s = a[0].as_str()?;
+            let mut p = JsonParser { b: s.as_bytes(), i: 0 };
+            let v = p.parse_value()?;
+            p.skip_ws();
+            if p.i != p.b.len() { return Err("JSON 末尾存在多余内容".to_string()); }
+            Ok(v)
+        }
+        "std::json::stringify" => Ok(Value::str(json_stringify(&a[0]))),
+
+        // ── std::time ──
+        "std::time::now_ms" => Ok(Value::Int(now_ms() as i64)),
+        "std::time::now_sec" => Ok(Value::Int((now_ms() / 1000) as i64)),
+        "std::time::sleep_ms" => {
+            let ms = a[0].as_int()?;
+            if ms > 0 { std::thread::sleep(std::time::Duration::from_millis(ms as u64)); }
+            Ok(Value::Unit)
+        }
+        "std::time::format_utc" => Ok(Value::str(format_utc(a[0].as_int()?))),
+
+        // ── std::env ──
+        "std::env::get" => Ok(Value::str(
+            std_env::var(a[0].as_str()?).unwrap_or_default()
+        )),
+        "std::env::set" => {
+            std_env::set_var(a[0].as_str()?, a[1].to_display());
+            Ok(Value::Unit)
+        }
+        "std::env::cwd" => Ok(Value::str(
+            std_env::current_dir().map_err(|e| format!("获取工作目录失败：{}", e))?
+                .to_string_lossy().to_string()
+        )),
+        "std::env::all" => {
+            let pairs: Vec<(String, Value)> = std_env::vars()
+                .map(|(k, v)| (k.clone(), Value::str(v.to_string())))
+                .collect();
+            Ok(Value::map(pairs))
+        }
+
+        // ── std::net（最小 HTTP/1.1 与 TCP，零依赖） ──
+        "std::net::http_get" => {
+            let url = a[0].as_str()?;
+            http_request("GET", &url, "").map(Value::str)
+        }
+        "std::net::http_post" => {
+            let url = a[0].as_str()?;
+            http_request("POST", &url, &a[1].to_display()).map(Value::str)
+        }
+        "std::net::tcp_connect" => {
+            let host = a[0].as_str()?;
+            let port = a[1].as_int()? as u16;
+            let payload = a[2].to_display();
+            let mut stream = TcpStream::connect((host.as_str(), port))
+                .map_err(|e| format!("TCP 连接 {}:{} 失败：{}", host, port, e))?;
+            stream.write_all(payload.as_bytes()).map_err(|e| format!("TCP 发送失败：{}", e))?;
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).map_err(|e| format!("TCP 读取失败：{}", e))?;
+            Ok(Value::str(resp))
+        }
+
+        // ── std::task（结构化并发） ──
+        "std::task::spawn" => {
+            let fname = a[0].as_str()?;
+            let fargs: Vec<SendValue> = match &a[1] {
+                Value::List(l) => l.borrow().iter().map(|v| v.to_send()).collect(),
+                other => return Err(format!("spawn 第二个参数需要 list，实际是 `{}`", other.type_name())),
+            };
+            let bc = vm.bc_snapshot.clone()
+                .ok_or("任务系统未初始化字节码快照")?;
+            let vm_allowed = vm.allowed_caps.clone();
+            if !bc.funcs.iter().any(|f| f.name == fname) {
+                return Err(format!("无法启动任务：未定义函数 `{}`", fname));
+            }
+            let handle = std::thread::spawn(move || {
+                let mut child = Vm::new(Vec::new());
+                child.echo_stdout = false;
+                child.allowed_caps = vm_allowed;
+                let fargs: Vec<Value> = fargs.into_iter().map(|v| v.into_value()).collect();
+                let r = child.call_function(&bc, &fname, fargs);
+                r.map(|v| (v.to_send(), child.stdout))
+            });
+            Ok(Value::Int(vm.alloc_task(handle) as i64))
+        }
+        "std::task::join" => vm.join_task(a[0].as_int()? as u64),
+        "std::task::wait_all" => { vm.wait_all()?; Ok(Value::Unit) }
+
+        // ── std::assert ──
+        "std::assert::eq" => {
+            if !a[0].value_eq(&a[1]) {
+                return Err(format!("断言失败：{} != {}", a[0].to_display(), a[1].to_display()));
+            }
+            Ok(Value::Unit)
+        }
+        "std::assert::that" => {
+            if !a[0].truthy() { return Err("断言失败：条件为假".to_string()); }
+            Ok(Value::Unit)
+        }
+        "std::assert::fail" => Err(format!("测试失败：{}", a[0].to_display())),
+
+        // ── std::core（通用容器与原语） ──
+        "std::core::type_of" => Ok(Value::str(a[0].type_name())),
+        "std::core::to_str" => Ok(Value::str(a[0].to_display())),
+        "std::core::to_int" => Ok(Value::Int(match &a[0] {
+            Value::Int(i) => *i,
+            Value::Bool(b) => i64::from(*b),
+            Value::Str(s) => s.trim().parse::<i64>()
+                .map_err(|_| format!("无法把字符串 `{}` 转为 int", s))?,
+            other => return Err(format!("无法把 `{}` 转为 int", other.type_name())),
+        })),
+        "std::core::to_bool" => Ok(Value::Bool(a[0].truthy())),
+        "std::core::push" => {
+            let v = match &a[0] {
+                Value::List(l) => { l.borrow_mut().push(a[1].clone()); Value::Int(l.borrow().len() as i64) }
+                Value::Map(m) => {
+                    m.borrow_mut().insert(a[1].as_key(), a[1].clone());
+                    Value::Int(m.borrow().len() as i64)
+                }
+                Value::Bytes(b) => {
+                    let byte = a[1].as_int()?;
+                    if !(0..=255).contains(&byte) { return Err("字节值必须在 0..255".to_string()); }
+                    b.borrow_mut().push(byte as u8);
+                    Value::Int(b.borrow().len() as i64)
+                }
+                other => return Err(format!("push 不支持 `{}`", other.type_name())),
+            };
+            Ok(v)
+        }
+        "std::core::pop" => match &a[0] {
+            Value::List(l) => Ok(l.borrow_mut().pop().unwrap_or(Value::Unit)),
+            other => Err(format!("pop 不支持 `{}`", other.type_name())),
+        },
+        "std::core::get" => index_get(&a[0], &a[1]),
+        "std::core::set" => { index_set(&a[0], &a[1], &a[2])?; Ok(Value::Unit) }
+        "std::core::slice" => call_builtin(vm, "std::str::slice", a),
+        "std::core::keys" => match &a[0] {
+            Value::Map(m) => Ok(Value::list(
+                m.borrow().keys().map(|k| Value::str(k.clone())).collect()
+            )),
+            other => Err(format!("keys 需要 map，实际是 `{}`", other.type_name())),
+        },
+        "std::core::has" => {
+            let ok = match &a[0] {
+                Value::Map(m) => m.borrow().contains_key(&a[1].as_key()),
+                Value::List(l) => l.borrow().iter().any(|v| v.value_eq(&a[1])),
+                Value::Str(s) => s.contains(&a[1].as_str()?),
+                _ => false,
+            };
+            Ok(Value::Bool(ok))
+        }
+        "std::core::del" => match &a[0] {
+            Value::Map(m) => { m.borrow_mut().remove(&a[1].as_key()); Ok(Value::Unit) }
+            other => Err(format!("del 不支持 `{}`", other.type_name())),
+        },
+        "std::core::concat" => call_builtin(vm, "std::bytes::concat", a),
+        "std::core::panic" => Err(format!("程序主动触发 panic：{}", a[0].to_display())),
+        _ => Err(format!("未注册的内置函数 `{}`", name)),
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+//                           纯 Rust 算法实现
+// ══════════════════════════════════════════════════════════════════════
+
+fn now_ms() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()
+}
+
+/// 把 Unix 毫秒时间戳格式化为 UTC 时间字符串（无外部 chrono 依赖）。
+fn format_utc(ms: i64) -> String {
+    let days = ms.div_euclid(86_400_000);
+    let sod = ms.rem_euclid(86_400_000);
+    let hour = sod / 3_600_000;
+    let minute = (sod % 3_600_000) / 60_000;
+    let second = (sod % 60_000) / 1_000;
+    // Howard Hinnant 的 civil_from_days 算法
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, d, hour, minute, second)
+}
+
+thread_local! {
+    static RNG: RefCell<[u64; 4]> = RefCell::new(entropy_seed());
+}
+
+fn entropy_seed() -> [u64; 4] {
+    let t = now_ms() as u64;
+    let pid = std::process::id() as u64;
+    let addr = &t as *const u64 as u64;
+    let s = t ^ (pid << 32) ^ addr;
+    splitmix64_seed(s)
+}
+
+fn splitmix64_seed(mut s: u64) -> [u64; 4] {
+    let mut next = || {
+        s = s.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    };
+    [next(), next(), next(), next()]
+}
+
+fn next_rand() -> u64 {
+    RNG.with(|cell| {
+        let mut r = cell.borrow_mut();
+        let result = r[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9);
+        let t = r[1] << 17;
+        r[2] ^= r[0];
+        r[3] ^= r[1];
+        r[1] ^= r[2];
+        r[0] ^= r[3];
+        r[2] ^= t;
+        r[3] = r[3].rotate_left(45);
+        result
+    })
+}
+
+fn with_rng(f: impl FnOnce(&mut [u64; 4])) {
+    RNG.with(|cell| f(&mut cell.borrow_mut()));
+}
+
+/// 纯 Rust SHA-256（FIPS 180-4）。
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+        0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while padded.len() % 64 != 56 { padded.push(0); }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4*i], chunk[4*i+1], chunk[4*i+2], chunk[4*i+3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
+            let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
+            w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = [0u8; 32];
+    for i in 0..8 { out[4*i..4*i+4].copy_from_slice(&h[i].to_be_bytes()); }
+    out
+}
+
+fn hex_encode_bytes(b: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(b.len() * 2);
+    for &x in b {
+        s.push(HEX[(x >> 4) as usize] as char);
+        s.push(HEX[(x & 15) as usize] as char);
+    }
+    s
+}
+
+fn hex_decode_bytes(s: &str) -> Result<Vec<u8>, String> {
+    let b = s.as_bytes();
+    if b.len() % 2 != 0 { return Err("十六进制字符串长度必须为偶数".to_string()); }
+    let val = |c: u8| -> Result<u8, String> {
+        match c {
+            b'0'..=b'9' => Ok(c - b'0'),
+            b'a'..=b'f' => Ok(c - b'a' + 10),
+            b'A'..=b'F' => Ok(c - b'A' + 10),
+            _ => Err(format!("非法十六进制字符 `{}`", c as char)),
+        }
+    };
+    b.chunks_exact(2).map(|p| Ok((val(p[0])? << 4) | val(p[1])?)).collect()
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let b0 = c[0] as u32;
+        let b1 = if c.len() > 1 { c[1] as u32 } else { 0 };
+        let b2 = if c.len() > 2 { c[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(if c.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if c.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
+    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace() && *b != b'=').collect();
+    let val = |c: u8| -> Result<u32, String> {
+        match c {
+            b'A'..=b'Z' => Ok((c - b'A') as u32),
+            b'a'..=b'z' => Ok((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Ok((c - b'0' + 52) as u32),
+            b'+' => Ok(62), b'/' => Ok(63),
+            _ => Err(format!("非法 Base64 字符 `{}`", c as char)),
+        }
+    };
+    if clean.len() % 4 == 1 { return Err("Base64 长度非法".to_string()); }
+    let mut out = Vec::new();
+    for c in clean.chunks(4) {
+        let mut n = 0u32;
+        for &b in c { n = (n << 6) | val(b)?; }
+        for _ in 0..(4 - c.len()) { n <<= 6; }
+        out.push((n >> 16) as u8);
+        if c.len() >= 3 { out.push((n >> 8) as u8); }
+        if c.len() >= 4 { out.push(n as u8); }
+    }
+    Ok(out)
+}
+
+struct JsonParser<'a> { b: &'a [u8], i: usize }
+
+impl<'a> JsonParser<'a> {
+    fn skip_ws(&mut self) {
+        while self.i < self.b.len() && self.b[self.i].is_ascii_whitespace() { self.i += 1; }
+    }
+    fn peek(&self) -> Option<u8> { self.b.get(self.i).copied() }
+    fn expect(&mut self, c: u8) -> Result<(), String> {
+        if self.peek() == Some(c) { self.i += 1; Ok(()) }
+        else { Err(format!("JSON 期望字符 `{}`", c as char)) }
+    }
+    fn parse_value(&mut self) -> Result<Value, String> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => self.parse_obj(),
+            Some(b'[') => self.parse_arr(),
+            Some(b'"') => Ok(Value::str(self.parse_str()?)),
+            Some(b't') => { self.lit("true")?; Ok(Value::Bool(true)) }
+            Some(b'f') => { self.lit("false")?; Ok(Value::Bool(false)) }
+            Some(b'n') => { self.lit("null")?; Ok(Value::Unit) }
+            Some(b'-' | b'0'..=b'9') => self.parse_num(),
+            _ => Err("JSON 遇到非法字符或意外结尾".to_string()),
+        }
+    }
+    fn lit(&mut self, s: &str) -> Result<(), String> {
+        if self.b[self.i..].starts_with(s.as_bytes()) { self.i += s.len(); Ok(()) }
+        else { Err(format!("JSON 期望 `{}`", s)) }
+    }
+    fn parse_str(&mut self) -> Result<String, String> {
+        self.expect(b'"')?;
+        let mut out = String::new();
+        while self.i < self.b.len() {
+            let c = self.b[self.i]; self.i += 1;
+            match c {
+                b'"' => return Ok(out),
+                b'\\' => {
+                    if self.i >= self.b.len() { return Err("JSON 转义未结束".to_string()); }
+                    let e = self.b[self.i]; self.i += 1;
+                    match e {
+                        b'n' => out.push('\n'), b't' => out.push('\t'), b'r' => out.push('\r'),
+                        b'"' => out.push('"'), b'\\' => out.push('\\'), b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'), b'f' => out.push('\u{000c}'),
+                        b'u' => {
+                            if self.i + 4 > self.b.len() { return Err("JSON Unicode 转义不完整".to_string()); }
+                            let hex = std::str::from_utf8(&self.b[self.i..self.i+4])
+                                .map_err(|_| "JSON Unicode 转义非法".to_string())?;
+                            let cp = u32::from_str_radix(hex, 16)
+                                .map_err(|_| "JSON Unicode 转义非法".to_string())?;
+                            out.push(char::from_u32(cp).ok_or("JSON Unicode 码点非法")?);
+                            self.i += 4;
+                        }
+                        _ => return Err("JSON 未知转义".to_string()),
+                    }
+                }
+                _ => {
+                    let start = self.i - 1;
+                    while self.i < self.b.len() && self.b[self.i] != b'"' && self.b[self.i] != b'\\' {
+                        self.i += 1;
+                    }
+                    let s = std::str::from_utf8(&self.b[start..self.i])
+                        .map_err(|_| "JSON 字符串不是合法 UTF-8".to_string())?;
+                    out.push_str(s);
+                }
+            }
+        }
+        Err("JSON 字符串未闭合".to_string())
+    }
+    fn parse_num(&mut self) -> Result<Value, String> {
+        let start = self.i;
+        if self.peek() == Some(b'-') { self.i += 1; }
+        while self.i < self.b.len() && self.b[self.i].is_ascii_digit() { self.i += 1; }
+        if self.peek() == Some(b'.') {
+            self.i += 1;
+            while self.i < self.b.len() && self.b[self.i].is_ascii_digit() { self.i += 1; }
+            let s = std::str::from_utf8(&self.b[start..self.i]).unwrap();
+            return Ok(Value::Int(s.parse::<f64>().unwrap_or(0.0) as i64)); // v0.1 截断为整数
+        }
+        let s = std::str::from_utf8(&self.b[start..self.i]).unwrap();
+        Ok(Value::Int(s.parse::<i64>().map_err(|_| "JSON 整数溢出".to_string())?))
+    }
+    fn parse_arr(&mut self) -> Result<Value, String> {
+        self.expect(b'[')?;
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') { self.i += 1; return Ok(Value::list(items)); }
+        loop {
+            items.push(self.parse_value()?);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => { self.i += 1; }
+                Some(b']') => { self.i += 1; break; }
+                _ => return Err("JSON 数组缺少 `,` 或 `]`".to_string()),
+            }
+        }
+        Ok(Value::list(items))
+    }
+    fn parse_obj(&mut self) -> Result<Value, String> {
+        self.expect(b'{')?;
+        let mut pairs = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') { self.i += 1; return Ok(Value::map(pairs)); }
+        loop {
+            self.skip_ws();
+            let k = self.parse_str()?;
+            self.skip_ws();
+            self.expect(b':')?;
+            let v = self.parse_value()?;
+            pairs.push((k, v));
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => { self.i += 1; }
+                Some(b'}') => { self.i += 1; break; }
+                _ => return Err("JSON 对象缺少 `,` 或 `}`".to_string()),
+            }
+        }
+        Ok(Value::map(pairs))
+    }
+}
+
+fn json_stringify(v: &Value) -> String {
+    match v {
+        Value::Unit => "null".to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Int(i) => i.to_string(),
+        Value::Str(s) => json_quote(s),
+        Value::Bytes(b) => json_quote(&String::from_utf8_lossy(&b.borrow())),
+        Value::List(l) => {
+            let items: Vec<String> = l.borrow().iter().map(json_stringify).collect();
+            format!("[{}]", items.join(","))
+        }
+        Value::Map(m) => {
+            // BTreeMap 保证键序确定
+            let items: Vec<String> = m.borrow().iter()
+                .map(|(k, v)| format!("{}:{}", json_quote(k), json_stringify(v)))
+                .collect();
+            format!("{{{}}}", items.join(","))
+        }
+    }
+}
+
+fn json_quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn http_request(method: &str, url: &str, body: &str) -> Result<String, String> {
+    let rest = url.strip_prefix("http://")
+        .ok_or("当前仅支持 http://（v0.1 零依赖，不含 TLS）")?;
+    let (hostport, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let host = hostport.split(':').next().unwrap_or("127.0.0.1");
+    let port: u16 = hostport.split(':').nth(1).unwrap_or("80").parse()
+        .map_err(|_| "URL 端口号非法".to_string())?;
+    let mut stream = TcpStream::connect((host, port))
+        .map_err(|e| format!("连接 {}:{} 失败：{}", host, port, e))?;
+    let req = if body.is_empty() {
+        format!("{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ruc/0.1\r\nConnection: close\r\n\r\n",
+            method, path, hostport)
+    } else {
+        format!("{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ruc/0.1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            method, path, hostport, body.len(), body)
+    };
+    stream.write_all(req.as_bytes()).map_err(|e| format!("HTTP 发送失败：{}", e))?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).map_err(|e| format!("HTTP 读取失败：{}", e))?;
+    let text = String::from_utf8_lossy(&raw).to_string();
+    Ok(match text.find("\r\n\r\n") {
+        Some(i) => text[i + 4..].to_string(),
+        None => text,
+    })
+}

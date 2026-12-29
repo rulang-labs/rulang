@@ -1,0 +1,155 @@
+//! rulang 端到端集成测试（零外部依赖）
+//! 覆盖：中文词法、中文诊断、16B IR 确定性、VM 安全检查、标准库、
+//! 能力沙箱、daemon 缓存与自编译不动点。
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_ruc")
+}
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn run_cli(args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(bin()).current_dir(root()).args(args).output()
+        .expect("无法启动 ruc");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+fn temp_file(name: &str, src: &str) -> PathBuf {
+    let p = root().join(".ruc").join("test").join(name);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(&p, src).unwrap();
+    p
+}
+
+#[test]
+fn 中文词法与嵌套块注释() {
+    let src = r#"
+// 中文行注释：你好 rulang
+/* 外层 /* 内层嵌套 */ 结束 */
+fn 计算(数值: int) -> int {
+    let 中文变量 = 数值 + 1; // 行尾注释
+    return 中文变量;
+}
+"#;
+    let (ok, _, err) = run_cli(&["check", temp_file("lex.ru", src).to_str().unwrap()]);
+    assert!(ok, "检查应通过：{}", err);
+}
+
+#[test]
+fn 中文诊断信息() {
+    let src = "fn main() { let x: int = \"文字\"; }";
+    let (ok, _, err) = run_cli(&["check", temp_file("bad_type.ru", src).to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("第 1 行"), "诊断应带行列：{}", err);
+    assert!(err.contains("标注为 `int`"), "诊断应为中文且说明原因：{}", err);
+
+    let src2 = "fn main() { println(未知变量); }";
+    let (ok, _, err) = run_cli(&["check", temp_file("bad_var.ru", src2).to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("未定义的变量 `未知变量`"), "{}", err);
+}
+
+#[test]
+fn 字节码确定性与定长指令() {
+    let p = temp_file("determinism.ru", "fn f(x: int) -> int { return x * 2 + 1; }\nfn main() { println(str(f(20))); }");
+    let a = p.with_extension("a.rubc");
+    let b = p.with_extension("b.rubc");
+    assert!(run_cli(&["build", p.to_str().unwrap(), "-o", a.to_str().unwrap()]).0);
+    assert!(run_cli(&["build", p.to_str().unwrap(), "-o", b.to_str().unwrap()]).0);
+    let ba = fs::read(&a).unwrap();
+    let bb = fs::read(&b).unwrap();
+    assert_eq!(ba, bb, "同一源码必须产出逐字节一致的字节码");
+    assert_eq!(&ba[..8], b"RUBC0001");
+}
+
+#[test]
+fn 默认安全检查整数溢出与越界() {
+    let p = temp_file("overflow.ru", "fn main() { let x = 9223372036854775807 + 1; }");
+    let (ok, _, err) = run_cli(&["run", p.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("溢出"), "{}", err);
+
+    let p = temp_file("oob.ru", "fn main() { let xs = [1, 2]; println(str(get(xs, 9))); }");
+    let (ok, _, err) = run_cli(&["run", p.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("越界"), "{}", err);
+
+    let p = temp_file("div0.ru", "fn main() { let x = 10 / 0; }");
+    let (ok, _, err) = run_cli(&["run", p.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("除数为零"), "{}", err);
+}
+
+#[test]
+fn 标准库开箱即用() {
+    let p = temp_file("stdlib.ru", r#"
+use std::hash;
+use std::encoding;
+use std::json;
+use std::assert;
+use std::rand;
+
+fn main() {
+    needs { std::hash, std::encoding, std::json, std::assert, std::rand }
+    let j = json::parse("{\"a\":1,\"b\":[2,3]}");
+    assert::eq(json::stringify(j), "{\"a\":1,\"b\":[2,3]}");
+    assert::eq(hash::sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert::eq(encoding::base64_encode("ru"), "cnU=");
+    let r = rand::int(10, 20);
+    assert::that(r >= 10 && r < 20);
+}
+"#);
+    let (ok, _, err) = run_cli(&["run", p.to_str().unwrap()]);
+    assert!(ok, "标准库测试应通过：{}", err);
+}
+
+#[test]
+fn 能力沙箱与声明检查() {
+    let p = temp_file("sandbox.ru", r#"
+use std::rand;
+fn main() {
+    needs { std::rand }
+    println(str(rand::int(1, 10)));
+}
+"#);
+    let (ok, _, err) = run_cli(&["run", "--sandbox", p.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("沙箱未授予 `std::rand`"), "{}", err);
+
+    let (ok, _, err) = run_cli(&["run", "--sandbox", "--allow", "std::rand", p.to_str().unwrap()]);
+    assert!(ok, "显式授权后应通过：{}", err);
+
+    // 声明缺失时也应被拦截（模拟未声明 needs 的程序）
+    let p2 = temp_file("sandbox_no_needs.ru", "use std::rand;\nfn main() { println(str(rand::int(1, 10))); }");
+    let (ok, _, err) = run_cli(&["run", "--sandbox", "--allow", "std::rand", p2.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("未在 needs 中声明"), "{}", err);
+}
+
+#[test]
+fn 守护缓存与并行编译() {
+    let dir = root().join("examples");
+    let (ok, out, err) = run_cli(&["bench", dir.to_str().unwrap(), "--threads", "4"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("热缓存"), "{}", out);
+}
+
+#[test]
+fn 自编译不动点() {
+    let (ok, out, err) = run_cli(&["self-host"]);
+    assert!(ok, "自举验证失败：{}\n{}", out, err);
+    assert!(out.contains("自编译不动点成立"), "{}", out);
+    let b2 = fs::read(root().join("stage2.rubc")).unwrap();
+    let b3 = fs::read(root().join("stage3.rubc")).unwrap();
+    assert_eq!(b2, b3, "stage2 与 stage3 必须逐字节一致");
+}
