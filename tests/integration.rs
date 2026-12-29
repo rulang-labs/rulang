@@ -138,6 +138,49 @@ fn main() {
 }
 
 #[test]
+fn 执行步数预算限制死循环与计算放大() {
+    // 死循环在预算耗尽时必须报中文错误并终止
+    let p = temp_file("fuel_loop.ru", "fn main() { while true { } }");
+    let (ok, _, err) = run_cli(&["run", "--sandbox", "--fuel", "10000", p.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("执行步数预算耗尽（上限 10000 步）"), "{}", err);
+
+    // 预算足够时正常完成
+    let p2 = temp_file("fuel_ok.ru", "fn main() { println(\"预算内完成\"); }");
+    let (ok, out, err) = run_cli(&["run", "--sandbox", "--fuel", "100000", p2.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("预算内完成"), "{}", out);
+
+    // 递归死循环同样受限
+    let p3 = temp_file("fuel_rec.ru", "fn 递归(n: int) -> int { return 递归(n + 1); }\nfn main() { 递归(0); }");
+    let (ok, _, err) = run_cli(&["run", "--sandbox", "--fuel", "5000", p3.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("执行步数预算耗尽"), "{}", err);
+
+    // 子任务继承同一预算上限
+    let p4 = temp_file("fuel_task.ru", r#"
+use std::task;
+fn 死循环() -> int { while true { } return 0; }
+fn main() {
+    needs { std::task }
+    let t = task::spawn("死循环", []);
+    println(str(task::join(t)));
+}
+"#);
+    let (ok, _, err) = run_cli(&["run", "--sandbox", "--allow", "std::task", "--fuel", "20000", p4.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("执行步数预算耗尽"), "{}", err);
+
+    // 非法参数给出中文诊断
+    let (ok, _, err) = run_cli(&["run", "--fuel", "abc", p2.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("--fuel 需要非负整数"), "{}", err);
+    let (ok, _, err) = run_cli(&["run", "--fuel", "0", p2.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("必须大于 0"), "{}", err);
+}
+
+#[test]
 fn 守护缓存与并行编译() {
     let dir = root().join("examples");
     let (ok, out, err) = run_cli(&["bench", dir.to_str().unwrap(), "--threads", "4"]);

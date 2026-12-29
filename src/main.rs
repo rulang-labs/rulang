@@ -46,7 +46,7 @@ use vm::Vm;
 
 fn usage() {
     println!("ruc —— rulang 自举编译器（.ru）");
-    println!("  ruc run <file.ru> [--emit out.rubc] [-- args...]   编译并运行");
+    println!("  ruc run <file.ru> [--sandbox] [--allow mod] [--fuel N] [-- args...]  编译并运行");
     println!("  ruc build <file.ru> [-o out.rubc]                   生成字节码");
     println!("  ruc build --native [--target <平台>] <file.ru> [-o out]          生成原生程序（零外部工具链）");
     println!("      平台：windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64（默认当前主机）");
@@ -102,9 +102,10 @@ fn compile_file(path: &str) -> Result<Bytecode, String> {
     daemon::compile_source(&src)
 }
 
-/// 从参数中提取沙箱配置，返回 (允许的能力集合, 剩余参数)。
-fn extract_sandbox(args: &[String]) -> Result<(Option<std::collections::HashSet<String>>, Vec<String>), String> {
+/// 从参数中提取沙箱配置与执行步数预算，返回 (允许的能力集合, 步数预算, 剩余参数)。
+fn extract_sandbox(args: &[String]) -> Result<(Option<std::collections::HashSet<String>>, Option<u64>, Vec<String>), String> {
     let mut sandbox = false;
+    let mut fuel: Option<u64> = None;
     let mut allowed = std::collections::HashSet::new();
     allowed.insert("std::io".to_string()); // 纯输出默认可用
     let mut rest = Vec::new();
@@ -112,6 +113,13 @@ fn extract_sandbox(args: &[String]) -> Result<(Option<std::collections::HashSet<
     while i < args.len() {
         match args[i].as_str() {
             "--sandbox" => { sandbox = true; }
+            "--fuel" => {
+                i += 1;
+                let raw = args.get(i).ok_or("--fuel 缺少步数上限")?;
+                let n: u64 = raw.parse().map_err(|_| format!("--fuel 需要非负整数，实际是 `{}`", raw))?;
+                if n == 0 { return Err("--fuel 步数上限必须大于 0".to_string()); }
+                fuel = Some(n);
+            }
             "--allow" => {
                 i += 1;
                 let spec = args.get(i).ok_or("--allow 缺少模块名")?;
@@ -123,11 +131,11 @@ fn extract_sandbox(args: &[String]) -> Result<(Option<std::collections::HashSet<
         }
         i += 1;
     }
-    Ok((if sandbox { Some(allowed) } else { None }, rest))
+    Ok((if sandbox { Some(allowed) } else { None }, fuel, rest))
 }
 
 fn cmd_run(args: &[String]) -> Result<(), String> {
-    let (caps, args) = extract_sandbox(args)?;
+    let (caps, fuel, args) = extract_sandbox(args)?;
     let mut file: Option<String> = None;
     let mut emit: Option<String> = None;
     let mut prog_args: Vec<String> = Vec::new();
@@ -147,7 +155,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
-    let file = file.ok_or("用法：ruc run [--sandbox] [--allow std::fs] <file.ru> [--emit out.rubc] [-- args...]")?;
+    let file = file.ok_or("用法：ruc run [--sandbox] [--allow std::fs] [--fuel N] <file.ru> [--emit out.rubc] [-- args...]")?;
     let t0 = Instant::now();
     let bc = compile_file(&file)?;
     let compile_us = t0.elapsed().as_micros();
@@ -156,6 +164,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     }
     let mut vm = Vm::new(prog_args);
     vm.allowed_caps = caps;
+    if let Some(limit) = fuel { vm.set_fuel(limit); }
     let result = vm.run(&bc)?;
     eprintln!("[ruc] 编译 {} 用时 {} μs，字节码 {} B，函数 {} 个",
         file, compile_us, bc.encode().len(), bc.funcs.len());
@@ -207,14 +216,15 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_run_bc(args: &[String]) -> Result<(), String> {
-    let (caps, args) = extract_sandbox(args)?;
+    let (caps, fuel, args) = extract_sandbox(args)?;
     let sep = args.iter().position(|x| x == "--").unwrap_or(args.len());
-    let file = args.first().ok_or("用法：ruc run-bc [--sandbox] <file.rubc> [-- args...]")?;
+    let file = args.first().ok_or("用法：ruc run-bc [--sandbox] [--fuel N] <file.rubc> [-- args...]")?;
     let bytes = fs::read(file).map_err(|e| format!("读取 `{}` 失败：{}", file, e))?;
     let bc = Bytecode::decode(&bytes)?;
     let prog_args = if sep < args.len() { &args[sep + 1..] } else { &args[1..] };
     let mut vm = Vm::new(prog_args.to_vec());
     vm.allowed_caps = caps;
+    if let Some(limit) = fuel { vm.set_fuel(limit); }
     vm.run(&bc)?;
     Ok(())
 }

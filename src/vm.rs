@@ -35,6 +35,10 @@ pub struct Vm {
     /// 结构化并发任务表（返回值 + 任务捕获的输出）
     pub tasks: BTreeMap<u64, JoinHandle<Result<(SendValue, String), String>>>,
     next_task_id: u64,
+    /// 执行步数预算（fuel）：Some(n) 表示还能执行 n 条指令，None 表示不限
+    pub fuel: Option<u64>,
+    /// 预算上限，仅用于诊断信息（与 fuel 同步设置）
+    pub fuel_limit: u64,
 }
 
 impl Vm {
@@ -50,7 +54,15 @@ impl Vm {
             echo_stdout: true,
             tasks: BTreeMap::new(),
             next_task_id: 1,
+            fuel: None,
+            fuel_limit: 0,
         }
+    }
+
+    /// 设置执行步数预算：最多执行 `limit` 条指令，耗尽后报中文错误。
+    pub fn set_fuel(&mut self, limit: u64) {
+        self.fuel = Some(limit);
+        self.fuel_limit = limit;
     }
 
     pub fn emit_line(&mut self, s: &str) {
@@ -143,6 +155,13 @@ impl Vm {
                 Some(f) => (f.func_idx, f.pc),
                 None => return Ok(Value::Unit),
             };
+            // 执行步数预算：沙箱限流，防止死循环与计算放大
+            if let Some(left) = self.fuel {
+                if left == 0 {
+                    return Err(format!("沙箱限流：执行步数预算耗尽（上限 {} 步）", self.fuel_limit));
+                }
+                self.fuel = Some(left - 1);
+            }
             let code = &bc.funcs[fi].code;
             if pc >= code.len() {
                 return Err(format!("函数 `{}` 的执行指针越界（缺少 RET）", bc.funcs[fi].name));

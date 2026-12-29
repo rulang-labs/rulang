@@ -513,6 +513,8 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let bc = vm.bc_snapshot.clone()
                 .ok_or("任务系统未初始化字节码快照")?;
             let vm_allowed = vm.allowed_caps.clone();
+            // 子任务继承同一执行步数预算上限（沙箱限流随并发传播）
+            let vm_fuel = vm.fuel.map(|_| vm.fuel_limit);
             if !bc.funcs.iter().any(|f| f.name == fname) {
                 return Err(format!("无法启动任务：未定义函数 `{}`", fname));
             }
@@ -520,6 +522,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 let mut child = Vm::new(Vec::new());
                 child.echo_stdout = false;
                 child.allowed_caps = vm_allowed;
+                if let Some(limit) = vm_fuel { child.set_fuel(limit); }
                 let fargs: Vec<Value> = fargs.into_iter().map(|v| v.into_value()).collect();
                 let r = child.call_function(&bc, &fname, fargs);
                 r.map(|v| (v.to_send(), child.stdout))
