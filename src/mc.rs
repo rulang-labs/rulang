@@ -14,7 +14,7 @@ pub const A0: u8 = 0;
 pub const A1: u8 = 1;
 pub const A2: u8 = 2;
 pub const A3: u8 = 3;
-/// 内部返回值寄存器（x64: RAX，arm64: X0）
+/// 内部返回值寄存器（x64: RAX，arm64: X7）
 pub const RET: u8 = 4;
 /// 运行时 helper 使用的临时寄存器
 pub const T0: u8 = 5;
