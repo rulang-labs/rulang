@@ -21,7 +21,7 @@ const XZR: u8 = 31;
 /// 抽象寄存器 → AArch64 物理寄存器（X9/X17/X18/X19 保留给编码器内部临时使用）。
 const ARM_REGS: [u8; NREG] = [
     X0, 1, 2, 3,         // A0..A3 = X0..X3
-    X0,                  // RET = X0（AAPCS64 返回值寄存器）
+    7,                   // RET = X7（独立返回值寄存器，避免与 A0 同为 X0 造成操作数覆盖）
     10, 11, 12, 13, 14,  // T0..T4
     15, X16, 20, 21,     // T5..T8
     X29, SP,             // FP, SP
@@ -542,7 +542,7 @@ mod tests {
         a.mov_imm32(crate::mc::RET, 1);
         a.ret();
         assert_eq!(a.buf.len(), 8);
-        assert_eq!(words(&a), vec![0xD2800020, 0xD65F03C0]);
+        assert_eq!(words(&a), vec![0xD2800027, 0xD65F03C0]);
     }
 
     #[test]

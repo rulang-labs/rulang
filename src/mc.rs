@@ -7,7 +7,7 @@
 //!
 //! 内部 helper 统一使用 `A0..A3` 传参、`RET` 返回，与宿主 ABI 解耦：
 //! - x86-64：A0=RCX, A1=RDX, A2=R8, A3=R9, RET=RAX
-//! - AArch64：A0=X0, A1=X1, A2=X2, A3=X3, RET=X0
+//! - AArch64：A0=X0, A1=X1, A2=X2, A3=X3, RET=X7
 
 /// 内部调用约定参数寄存器 0（x64: RCX，arm64: X0）
 pub const A0: u8 = 0;
