@@ -41,13 +41,11 @@
 
 `bootstrap/native_x64/ruc.py` 提供不调用 Rust 的初步 CLI：`new`、`check`、`ir`、`build`、`test`、`bench`、`serve`、`remote`、`run-bc`、Linux x86-64 `run` 和 `self-host`；`build --native` 会用 Python seed 编译 `.ru`，再用 rulang 后端输出 ELF。`test` 按 Stage 1 符号表发现 `#[test]` 并调用 Python seed runner；`examples` 与 `std` 当前各 3 项通过。`bench` 以文件大小做 LPT 负载分配，并行运行独立 seed 编译进程。`serve`/`remote` 复用 Rust daemon 的本机 TCP 文本协议，已验证 Python 与 Rust 客户端都可请求 Python 服务端编译；服务端限制源码 16 MiB、缓存 32 MiB 并按最近使用顺序淘汰。`self-host` 调用固定 seed 与 native ELF 不动点验收。数学样例已通过该包装器编译，并在 Debian WSL 成功运行。跨平台目标仍未实现，因此不能据此判定 B 级工具链通过。
 
-新增的 `bootstrap/native_c/main.ru` 与 `runtime.h` 已覆盖动态整数、布尔值、字符串、字节、列表、映射和函数调用。`bootstrap/native_c/bootstrap.py` 使用已固定哈希的 Python 种子冷启动 C 后端与 Stage1，并验证三代 Stage1 字节码固定点、后端再编译、C 源码重生成与重复链接。当前 Windows + Debian WSL 冷启动验证通过，包含整数/Unicode、文件与目录操作、标准输入、环境变量、UTC 时间、哈希和编解码程序与 Seed 对照；产物记录在本地 `.ruc/native_c_cold23/manifest.json`。这一结果证明了单机 Linux x86-64 上的非 Rust 引导链，不是 B/C 级完整验收。
-
-`native_c` 仍依赖外部 C11 编译器链接，未实现完整标准库、任务并发、全部 CLI 和六平台后端；本次文件对照会规范化跨平台文本行尾。Python Seed 是独立可执行入口，但其首次生成仍依赖历史 Stage 0，需继续记录来源和更新流程。
+历史 `bootstrap/native_c` 路径已移除：C runtime 的内存安全需要额外信任，不符合发布工具链的默认安全目标。后续原生编译链只保留 rulang 编写的 `native_x64` 与 `native_compiler`。
 
 新增的 `bootstrap/native_compiler/main.ru` 将 Stage 1 前端与 Linux x86-64 后端合并为单个 rulang 程序，直接完成 `.ru -> .elf`。使用现有种子生成第一代原生编译器后，该可执行文件在不调用 Rust、Python 或 C 工具链的情况下重编译自身，两代 ELF 逐字节一致（382,074 B）。原生编译器还通过了 `examples/minimal.ru` 的编译与运行验证，并成为 `ruc self-host` 的逐字节对照样本。该结果把“自编译编译器”推进到单一原生可执行文件，但首次引导仍依赖既有种子，且只覆盖 Linux x86-64，不能据此判定 B/C 级完整验收通过。
 
-后续主线采用固定 Python 种子加 rulang 原生后端，避免把 C runtime 作为发布工具链依赖。接下来扩充动态值、标准库与任务语义，补齐 native Stage 1 在 B 级 CLI 中缺少的命令，再为 Windows/macOS 与 AArch64 建立非 Rust 后端；最后在无 Rust、无网络的干净环境运行完整 B 级验收，并记录种子来源与更新流程。现有 `native_c` 产物保留为非 Rust 引导链证据，不作为目标发布 runtime。每项都需要实际产物与测试记录，测试未覆盖的目标保持未通过状态。
+后续主线采用固定 Python 种子加 rulang 原生后端，不再保留 C runtime 作为发布工具链依赖。接下来扩充动态值、标准库与任务语义，补齐 native Stage 1 在 B 级 CLI 中缺少的命令，再为 Windows/macOS 与 AArch64 建立非 Rust 后端；最后在无 Rust、无网络的干净环境运行完整 B 级验收，并记录种子来源与更新流程。每项都需要实际产物与测试记录，测试未覆盖的目标保持未通过状态。
 
 
 
