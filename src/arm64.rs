@@ -153,7 +153,20 @@ impl Arm64Asm {
         }
     }
 
+    /// `STR X30, [SP, #-16]!`
+    fn save_lr(&mut self) {
+        self.sub_imm(SP, SP, 16);
+        self.emit(0xF9000000 | ((SP as u32) << 5) | 30);
+    }
+
+    /// `LDR X30, [SP], #16`
+    fn restore_lr(&mut self) {
+        self.emit(0xF9400000 | ((SP as u32) << 5) | 30);
+        self.add_imm(SP, SP, 16);
+    }
+
     /// `LSL Xd, Xn, #shift`（UBFM 编码），shift ∈ 0..63
+    #[allow(dead_code)]
     fn lsl_imm(&mut self, rd: u8, rn: u8, shift: u8) {
         let immr = (64 - shift) & 63;
         let imms = 63 - shift;
@@ -277,12 +290,13 @@ impl MachineCode for Arm64Asm {
     fn load_base(&mut self, dst: u8, base: u8, disp: i32) { self.load_base_phys(phys(dst), phys(base), disp); }
     fn store_base(&mut self, base: u8, disp: i32, src: u8) { self.store_base_phys(phys(base), disp, phys(src)); }
 
-    fn load_indexed(&mut self, dst: u8, base: u8, index: u8, scale: u8) {
-        self.lsl_imm(X17, phys(index), scale);
+    fn load_indexed(&mut self, dst: u8, base: u8, index: u8, _scale: u8) {
+        // `index` 是元素序号，LDR (register) 的 S=1 已按 8 字节缩放，无需再次左移
+        self.mov_reg(X17, phys(index));
         self.emit(0xF8607800 | ((X17 as u32) << 16) | ((phys(base) as u32) << 5) | phys(dst) as u32);
     }
-    fn store_indexed(&mut self, base: u8, index: u8, scale: u8, src: u8) {
-        self.lsl_imm(X17, phys(index), scale);
+    fn store_indexed(&mut self, base: u8, index: u8, _scale: u8, src: u8) {
+        self.mov_reg(X17, phys(index));
         self.emit(0xF8207800 | ((X17 as u32) << 16) | ((phys(base) as u32) << 5) | phys(src) as u32);
     }
     fn loadzx_byte_indexed(&mut self, dst: u8, base: u8, index: u8) {
@@ -377,8 +391,8 @@ impl MachineCode for Arm64Asm {
         let p = phys(r);
         self.emit(0xCB0003E0 | ((p as u32) << 16) | p as u32); // SUB Xd, XZR, Xm
     }
-    fn add_mem_indexed_r(&mut self, base: u8, index: u8, scale: u8, src: u8) {
-        self.lsl_imm(X17, phys(index), scale);
+    fn add_mem_indexed_r(&mut self, base: u8, index: u8, _scale: u8, src: u8) {
+        self.mov_reg(X17, phys(index));
         self.emit(0xF8607800 | ((X17 as u32) << 16) | ((phys(base) as u32) << 5) | X18 as u32);
         self.emit(0x8B000000 | ((phys(src) as u32) << 16) | ((X18 as u32) << 5) | X18 as u32);
         self.emit(0xF8207800 | ((X17 as u32) << 16) | ((phys(base) as u32) << 5) | X18 as u32);
@@ -457,16 +471,25 @@ impl MachineCode for Arm64Asm {
         self.buf[patch + 4..patch + 8].copy_from_slice(&add.to_le_bytes());
     }
     fn call_indirect_data(&mut self, target_rva: usize, from_rva: usize) -> usize {
+        self.save_lr();
         let patch = self.emit_adrp_and_add(target_rva, from_rva);
         self.emit(0xF9400000 | ((X17 as u32) << 5) | X17 as u32); // LDR X17, [X17]
         self.emit(0xD63F0000 | ((X17 as u32) << 5));              // BLR X17
+        self.restore_lr();
         patch
     }
     fn patch_indirect_data(&mut self, patch: usize, target_rva: usize, from_rva: usize) {
         self.patch_data(patch, target_rva, from_rva);
     }
 
-    fn call(&mut self) -> usize { let p = self.pos(); self.emit(0x94000000); p }
+    fn call(&mut self) -> usize {
+        // AAPCS64：X30(LR) 由调用方保存。BL 会覆盖它，故每次调用前后自动保存/恢复。
+        self.save_lr();
+        let p = self.pos();
+        self.emit(0x94000000);
+        self.restore_lr();
+        p
+    }
     fn jmp(&mut self) -> usize { let p = self.pos(); self.emit(0x14000000); p }
     fn jcc(&mut self, cc: Cond) -> usize { self.emit_cond_branch(cc, XZR, false) }
     fn patch_branch(&mut self, patch: usize, target_off: i64) {
@@ -484,7 +507,8 @@ impl Arm64Asm {
                 | ((rn as u32) << 5) | rt as u32);
         } else {
             self.mov_imm64_phys(X17, disp as i64 as u64);
-            self.emit(0xF8607800 | ((X17 as u32) << 16) | ((rn as u32) << 5) | rt as u32);
+            // 字节偏移使用 S=0（无缩放）：LDR Xt, [Xn, Xm]
+            self.emit(0xF8606800 | ((X17 as u32) << 16) | ((rn as u32) << 5) | rt as u32);
         }
     }
     fn store_base_phys(&mut self, rn: u8, disp: i32, rt: u8) {
@@ -493,7 +517,8 @@ impl Arm64Asm {
                 | ((rn as u32) << 5) | rt as u32);
         } else {
             self.mov_imm64_phys(X17, disp as i64 as u64);
-            self.emit(0xF8207800 | ((X17 as u32) << 16) | ((rn as u32) << 5) | rt as u32);
+            // STR Xt, [Xn, Xm]
+            self.emit(0xF8206800 | ((X17 as u32) << 16) | ((rn as u32) << 5) | rt as u32);
         }
     }
     fn emit_cond_branch(&mut self, cc: Cond, rt: u8, zero: bool) -> usize {
@@ -597,6 +622,25 @@ mod tests {
             0xD10043FF, // sub sp, sp, #0x10
             0xF90003EE, // str x14, [sp]
             0xF94003EE, // ldr x14, [sp]
+            0x910043FF, // add sp, sp, #0x10
+        ]);
+    }
+
+    #[test]
+    fn 索引访存与链接寄存器保存编码与权威汇编一致() {
+        let mut a = Arm64Asm::new();
+        a.load_indexed(crate::mc::T0, crate::mc::T1, crate::mc::T2, 3);
+        a.store_indexed(crate::mc::T1, crate::mc::T2, 3, crate::mc::T0);
+        a.call();
+        assert_eq!(words(&a), vec![
+            0xAA0C03F1, // mov x17, x12（索引已是元素序号，不再左移）
+            0xF871796A, // ldr x10, [x11, x17, lsl #3]
+            0xAA0C03F1,
+            0xF831796A, // str x10, [x11, x17, lsl #3]
+            0xD10043FF, // sub sp, sp, #0x10
+            0xF90003FE, // str x30, [sp]
+            0x94000000, // bl
+            0xF94003FE, // ldr x30, [sp]
             0x910043FF, // add sp, sp, #0x10
         ]);
     }
