@@ -60,6 +60,10 @@ jobs:
           cp /tmp/bench_macos.pad /tmp/bench_macos.out
           ./target/debug/ruc run examples/native_bench.ru > /tmp/bench_macos.vm
           codesign -s - -f /tmp/bench_macos.out
+          echo "=== clang ref load commands ==="
+          printf 'int main(){return 0;}\n' > /tmp/ref.c
+          clang -arch arm64 /tmp/ref.c -o /tmp/ref.out
+          otool -l /tmp/ref.out | grep -E "Load command|cmd |cmdsize|segname|vmaddr|vmsize|fileoff|filesize|maxprot|initprot|entryoff|platform|minos|name |sectname|offset |size " | head -120
           echo "=== dyld diagnostics ==="
           DYLD_PRINT_DIAGNOSTICS=1 DYLD_PRINT_LIBRARIES=1 DYLD_PRINT_SEGMENTS=1 /tmp/bench_macos.out > /tmp/bench_macos.native 2> /tmp/bench_macos.err || echo "native exit=$?"
           cat /tmp/bench_macos.err
