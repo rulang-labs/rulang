@@ -107,12 +107,13 @@ impl MachOBuilder {
         let sig_off = data_off + data_vsize;
         let linkedit_vmaddr = data_vmaddr + data_vsize;
 
-        // load commands 布局：3 个 segment + main + dylinker + build_version + code_signature
+        // load commands 布局：4 个 segment + main + dylinker + build_version + code_signature
+        let seg_pagezero_size = 72;
         let seg_text_size = 72 + 80;
         let seg_data_size = 72 + 80;
         let seg_linkedit_size = 72;
         let dylinker_size = align_up(12 + b"/usr/lib/dyld".len() + 1, 4);
-        let sizeofcmds = seg_text_size + seg_data_size + seg_linkedit_size
+        let sizeofcmds = seg_pagezero_size + seg_text_size + seg_data_size + seg_linkedit_size
             + 24 + dylinker_size + 24 + 16;
         if 32 + sizeofcmds > CODE_OFF {
             return Err("Mach-O load commands 超过代码区预留空间".to_string());
@@ -125,11 +126,15 @@ impl MachOBuilder {
         put_u32(&mut out, p + 4, self.cputype as u32);
         put_u32(&mut out, p + 8, self.cpusubtype as u32);
         put_u32(&mut out, p + 12, MH_EXECUTE);
-        put_u32(&mut out, p + 16, 7); // ncmds
+        put_u32(&mut out, p + 16, 8); // ncmds
         put_u32(&mut out, p + 20, sizeofcmds as u32);
         put_u32(&mut out, p + 24, MH_PIE);
         put_u32(&mut out, p + 28, 0);
         p += 32;
+
+        // __PAGEZERO：4 GB 空指针保护页，dyld 期望的标准首段
+        write_segment(&mut out, p, b"__PAGEZERO", 0, TEXT_VMADDR, 0, 0, 0, 0, 0, 0);
+        p += seg_pagezero_size;
 
         // __TEXT：ELF 头与 load commands 也在该段的文件映射范围内
         write_segment(&mut out, p, b"__TEXT", TEXT_VMADDR, text_vsize, 0, text_vsize,
@@ -239,7 +244,7 @@ impl MachOBuilder {
         put_be32(&mut sig, cd + 32, code.len() as u32);       // codeLimit
         sig[cd + 36] = 32;                                   // hashSize
         sig[cd + 37] = CS_HASHTYPE_SHA256;
-        sig[cd + 38] = 1;                                    // platform = MACOS
+        sig[cd + 38] = 0;                                    // platform = 0（非平台二进制，与 codesign 一致）
         sig[cd + 39] = PAGE_SHIFT;
         // cd+40 spare2、cd+44 scatterOffset、cd+48 teamOffset 保持为 0
         sig[cd + ident_off..cd + special_off].copy_from_slice(self.identifier);
@@ -402,7 +407,9 @@ mod tests {
         assert_eq!(u32::from_le_bytes(out[0..4].try_into().unwrap()), MH_MAGIC_64);
         assert_eq!(u32::from_le_bytes(out[4..8].try_into().unwrap()), CPU_TYPE_ARM64 as u32);
         assert_eq!(u32::from_le_bytes(out[12..16].try_into().unwrap()), MH_EXECUTE);
-        assert_eq!(u32::from_le_bytes(out[16..20].try_into().unwrap()), 7);
+        assert_eq!(u32::from_le_bytes(out[16..20].try_into().unwrap()), 8);
+        // 首段必须是 4GB __PAGEZERO
+        assert_eq!(&out[32 + 8..32 + 18], b"__PAGEZERO\0\0\0\0\0\0");
         let sizeofcmds = u32::from_le_bytes(out[20..24].try_into().unwrap()) as usize;
         let cs_cmd = 32 + sizeofcmds - 16; // LC_CODE_SIGNATURE 是最后一个 load command
         assert_eq!(u32::from_le_bytes(out[cs_cmd..cs_cmd + 4].try_into().unwrap()), LC_CODE_SIGNATURE);

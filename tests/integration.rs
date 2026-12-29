@@ -271,7 +271,7 @@ fn 原生AOT_MachO确定性与头校验() {
         assert_eq!(u32::from_le_bytes(ba[0..4].try_into().unwrap()), 0xFEED_FACF, "MH_MAGIC_64");
         assert_eq!(u32::from_le_bytes(ba[4..8].try_into().unwrap()), cpu, "cputype");
         assert_eq!(u32::from_le_bytes(ba[12..16].try_into().unwrap()), 2, "MH_EXECUTE");
-        assert_eq!(u32::from_le_bytes(ba[16..20].try_into().unwrap()), 7, "ncmds");
+        assert_eq!(u32::from_le_bytes(ba[16..20].try_into().unwrap()), 8, "ncmds");
         let sizeofcmds = u32::from_le_bytes(ba[20..24].try_into().unwrap()) as usize;
         let cs = 32 + sizeofcmds - 16; // 最后一个 load command 是 LC_CODE_SIGNATURE
         assert_eq!(u32::from_le_bytes(ba[cs..cs + 4].try_into().unwrap()), 0x1D);
