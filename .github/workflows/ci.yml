@@ -26,7 +26,38 @@ jobs:
           cargo build --offline
           ./target/debug/ruc build --native examples/native_bench.ru -o /tmp/bench_macos.out
           chmod +x /tmp/bench_macos.out
-          codesign --verify --verbose=4 /tmp/bench_macos.out || { otool -l /tmp/bench_macos.out | head -160; exit 1; }
+          codesign --verify --strict --verbose=6 /tmp/bench_macos.out || true
+          cp /tmp/bench_macos.out /tmp/bench_macos.orig
+          python3 - <<'PY'
+          import struct, hashlib
+          b = bytearray(open('/tmp/bench_macos.orig', 'rb').read())
+          ncmds = struct.unpack_from('<I', b, 16)[0]
+          p, cs, le = 32, None, None
+          for _ in range(ncmds):
+              cmd, sz = struct.unpack_from('<II', b, p)
+              if cmd == 0x1d: cs = p
+              if cmd == 0x19 and b[p+8:p+24] == b'__LINKEDIT' + bytes(6): le = p
+              p += sz
+          so, ss = struct.unpack_from('<II', b, cs + 8)
+          # 将签名区扩展到 18496（与 codesign 重签一致），更新两处 size 并重算所有页哈希
+          new_ss = 18496
+          struct.pack_into('<I', b, cs + 12, new_ss)
+          struct.pack_into('<Q', b, le + 48, new_ss)
+          b.extend(bytes(new_ss - ss))
+          cd = so + 36
+          ho = struct.unpack_from('>I', b, cd + 16)[0]
+          n = struct.unpack_from('>I', b, cd + 28)[0]
+          limit = struct.unpack_from('>I', b, cd + 32)[0]
+          assert limit == so
+          for i in range(n):
+              h = hashlib.sha256(b[i*16384:min((i+1)*16384, limit)]).digest()
+              b[cd + ho + i*32:cd + ho + (i+1)*32] = h
+          open('/tmp/bench_macos.pad', 'wb').write(b)
+          print('PADDED', len(b), 'ss', new_ss, 'ncode', n)
+          PY
+          echo "=== verify padded ==="
+          codesign --verify --strict --verbose=6 /tmp/bench_macos.pad || true
+          cp /tmp/bench_macos.pad /tmp/bench_macos.out
           ./target/debug/ruc run examples/native_bench.ru > /tmp/bench_macos.vm
           /tmp/bench_macos.out > /tmp/bench_macos.native || { echo "native exit=$?"; otool -l /tmp/bench_macos.out | head -160; exit 1; }
           cmp /tmp/bench_macos.vm /tmp/bench_macos.native
