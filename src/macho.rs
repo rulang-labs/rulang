@@ -190,29 +190,31 @@ impl MachOBuilder {
     }
 
     /// 生成 `CSMAGIC_EMBEDDED_SIGNATURE` SuperBlob，内含单个 ad-hoc CodeDirectory。
+    ///
+    /// 注意：Apple 代码签名 Blob 的所有整数字段均为**大端序**（与 Mach-O 头相反）。
     fn adhoc_signature(&self, code: &[u8]) -> Vec<u8> {
         let n_slots = code.len() / PAGE;
         let cd_len = CD_HEADER_SIZE + n_slots * 32 + self.identifier.len();
         let total = self.signature_len(code.len());
         let mut sig = vec![0u8; total];
-        put_u32(&mut sig, 0, CSMAGIC_EMBEDDED_SIGNATURE);
-        put_u32(&mut sig, 4, total as u32);
-        put_u32(&mut sig, 8, 1);
-        put_u32(&mut sig, 12, CSSLOT_CODEDIRECTORY);
-        put_u32(&mut sig, 16, 20);
+        put_be32(&mut sig, 0, CSMAGIC_EMBEDDED_SIGNATURE);
+        put_be32(&mut sig, 4, total as u32);
+        put_be32(&mut sig, 8, 1);
+        put_be32(&mut sig, 12, CSSLOT_CODEDIRECTORY);
+        put_be32(&mut sig, 16, 20);
 
         let cd = 20;
         let hashes = cd + CD_HEADER_SIZE;
         let ident = hashes + n_slots * 32;
-        put_u32(&mut sig, cd, CSMAGIC_CODEDIRECTORY);
-        put_u32(&mut sig, cd + 4, cd_len as u32);
-        put_u32(&mut sig, cd + 8, CD_VERSION);
-        put_u32(&mut sig, cd + 12, CS_ADHOC);
-        put_u32(&mut sig, cd + 16, CD_HEADER_SIZE as u32); // hashOffset
-        put_u32(&mut sig, cd + 20, (ident - cd) as u32);   // identityOffset（相对 CodeDirectory 起点）
-        put_u32(&mut sig, cd + 24, 0);                     // teamIDOffset
-        put_u32(&mut sig, cd + 28, n_slots as u32);
-        put_u32(&mut sig, cd + 32, code.len() as u32);     // codeLimit
+        put_be32(&mut sig, cd, CSMAGIC_CODEDIRECTORY);
+        put_be32(&mut sig, cd + 4, cd_len as u32);
+        put_be32(&mut sig, cd + 8, CD_VERSION);
+        put_be32(&mut sig, cd + 12, CS_ADHOC);
+        put_be32(&mut sig, cd + 16, CD_HEADER_SIZE as u32); // hashOffset
+        put_be32(&mut sig, cd + 20, (ident - cd) as u32);   // identityOffset（相对 CodeDirectory 起点）
+        put_be32(&mut sig, cd + 24, 0);                     // teamIDOffset
+        put_be32(&mut sig, cd + 28, n_slots as u32);
+        put_be32(&mut sig, cd + 32, code.len() as u32);     // codeLimit
         sig[cd + 36] = 32;                                 // hashSize
         sig[cd + 37] = CS_HASHTYPE_SHA256;
         sig[cd + 38] = 1;                                  // platform = MACOS
@@ -244,6 +246,7 @@ pub fn align_up(v: usize, a: usize) -> usize { (v + a - 1) / a * a }
 
 fn put_u32(b: &mut [u8], p: usize, v: u32) { b[p..p + 4].copy_from_slice(&v.to_le_bytes()); }
 fn put_u64(b: &mut [u8], p: usize, v: u64) { b[p..p + 8].copy_from_slice(&v.to_le_bytes()); }
+fn put_be32(b: &mut [u8], p: usize, v: u32) { b[p..p + 4].copy_from_slice(&v.to_be_bytes()); }
 
 fn put_name(out: &mut [u8], p: usize, name: &[u8]) {
     let mut buf = [0u8; 16];
@@ -371,12 +374,12 @@ mod tests {
         let sig_off = u32::from_le_bytes(out[cs_cmd + 8..cs_cmd + 12].try_into().unwrap()) as usize;
         let sig_len = u32::from_le_bytes(out[cs_cmd + 12..cs_cmd + 16].try_into().unwrap()) as usize;
         assert_eq!(sig_off + sig_len, out.len());
-        assert_eq!(u32::from_le_bytes(out[sig_off..sig_off + 4].try_into().unwrap()), CSMAGIC_EMBEDDED_SIGNATURE);
+        assert_eq!(u32::from_be_bytes(out[sig_off..sig_off + 4].try_into().unwrap()), CSMAGIC_EMBEDDED_SIGNATURE);
         let cd = sig_off + 20;
-        assert_eq!(u32::from_le_bytes(out[cd..cd + 4].try_into().unwrap()), CSMAGIC_CODEDIRECTORY);
-        let n_slots = u32::from_le_bytes(out[cd + 28..cd + 32].try_into().unwrap()) as usize;
+        assert_eq!(u32::from_be_bytes(out[cd..cd + 4].try_into().unwrap()), CSMAGIC_CODEDIRECTORY);
+        let n_slots = u32::from_be_bytes(out[cd + 28..cd + 32].try_into().unwrap()) as usize;
         assert_eq!(n_slots, sig_off / PAGE);
-        let hash_off = cd + u32::from_le_bytes(out[cd + 16..cd + 20].try_into().unwrap()) as usize;
+        let hash_off = cd + u32::from_be_bytes(out[cd + 16..cd + 20].try_into().unwrap()) as usize;
         assert_eq!(&out[hash_off..hash_off + 32], &sha256(&out[0..PAGE]));
     }
 
