@@ -591,3 +591,60 @@ fn Stage1中文语义诊断() {
         assert!(!out_bc.exists(), "诊断失败时不应写出字节码 {}", name);
     }
 }
+
+#[test]
+fn Stage1工具链与IR导出() {
+    let stage1 = root().join(".ruc").join("test").join("stage1_cli_test.rubc");
+    let (ok, _, err) = run_cli(&["build", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]);
+    assert!(ok, "构建 Stage1 失败：{}", err);
+    let src = r#"
+use std::io;
+let 全局 = "你好\n\t\"引号\"\\反斜杠";
+#[test]
+fn 自测() -> unit { }
+fn 带参(a: int, 文本: str) -> str {
+    needs { std::io }
+    return 文本 + str(a);
+}
+fn main() {
+    needs { std::io }
+    println(全局 + 带参(7, "值"));
+}
+"#;
+    let p = temp_file("stage1_cli.ru", src);
+    let p_s = p.to_str().unwrap();
+    let s1 = stage1.to_str().unwrap();
+    let s0 = root().join(".ruc").join("test").join("stage1_cli_s0.rubc");
+    let s1_out = root().join(".ruc").join("test").join("stage1_cli_s1.rubc");
+    let (ok, _, err) = run_cli(&["build", p_s, "-o", s0.to_str().unwrap()]);
+    assert!(ok, "Stage0 编译失败：{}", err);
+    let (ok, out, err) = run_cli(&["run-bc", s1, "--", "build", p_s, "-o", s1_out.to_str().unwrap()]);
+    assert!(ok, "Stage1 build 失败：{}{}", out, err);
+    assert_eq!(fs::read(&s0).unwrap(), fs::read(&s1_out).unwrap(), "Stage1 build 字节码必须一致");
+
+    let default_out = root().join(".ruc").join("test").join("stage1_cli.rubc");
+    let _ = fs::remove_file(&default_out);
+    let (ok, out, err) = run_cli(&["run-bc", s1, "--", "build", p_s]);
+    assert!(ok, "Stage1 默认输出路径失败：{}{}", out, err);
+    assert_eq!(fs::read(&s0).unwrap(), fs::read(&default_out).unwrap(), "Stage1 默认输出应写到同名 .rubc");
+    let _ = fs::remove_file(&default_out);
+
+    let (ok, out, err) = run_cli(&["run-bc", s1, "--", "check", p_s]);
+    let all = format!("{}{}", out, err);
+    assert!(ok, "Stage1 check 应通过：{}", all);
+    assert!(all.contains("检查通过"), "{}", all);
+
+    for flag in ["--symbols", "--json"] {
+        let (ok0, o0, e0) = run_cli(&["ir", p_s, flag]);
+        assert!(ok0, "Stage0 ir {} 失败：{}", flag, e0);
+        let (ok1, o1, e1) = run_cli(&["run-bc", s1, "--", "ir", p_s, flag]);
+        assert!(ok1, "Stage1 ir {} 失败：{}{}", flag, o1, e1);
+        assert!(!o0.is_empty(), "Stage0 ir {} 输出为空", flag);
+        assert_eq!(o0, o1, "Stage1 与 Stage0 的 ir {} 输出必须逐字节一致", flag);
+    }
+
+    let (ok, out, err) = run_cli(&["run-bc", s1, "--", "ir", p_s]);
+    let all = format!("{}{}", out, err);
+    assert!(!ok, "Stage1 ir 无选项应拒绝：{}", all);
+    assert!(all.contains("仅支持"), "{}", all);
+}

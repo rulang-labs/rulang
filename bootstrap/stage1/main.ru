@@ -12,6 +12,12 @@
 //   ruc run-bc stage2.rubc -- bootstrap/stage1/main.ru stage3.rubc
 //   stage2.rubc 与 stage3.rubc 逐字节相同 ⇒ 自编译不动点成立。
 //
+// 命令行（与 ruc 工具链兼容，另保留旧式 `<in> [out|--check]`）：
+//   stage1 build <file.ru> [-o out.rubc]
+//   stage1 check <file.ru>
+//   stage1 ir <file.ru> --symbols | --json
+// 词法在一次性 O(n) 字符扫描中完成并标定 Token 行列，避免反复切片。
+//
 // Stage 1 源码自身也使用 use / needs / 全局量 / for..in 区间 / #[test]，
 // 由 Stage 1 编译自身时一并自检这些语法。
 
@@ -33,11 +39,13 @@ fn tok(k: int, t: str, p: int) -> map {
 // ─────────────────────── 诊断与行列定位 ───────────────────────
 
 fn line_col(src: str, pos: int) -> list {
+    let cs = chars(src);
+    let n = len(cs);
     var line = 1;
     var col = 1;
     var i = 0;
-    while i < pos && i < len(src) {
-        if slice(src, i, i + 1) == "\n" {
+    while i < pos && i < n {
+        if get(cs, i) == "\n" {
             line = line + 1;
             col = 1;
         } else {
@@ -58,9 +66,8 @@ fn fail_at(st: map, tok_idx: int, msg: str) -> unit {
     let toks = get(st, "toks");
     var qi = tok_idx;
     if qi >= len(toks) { qi = len(toks) - 1; }
-    let p = get(get(toks, qi), "p");
-    let lc = line_col(get(st, "src"), p);
-    println("错误：第 " + str(get(lc, 0)) + " 行第 " + str(get(lc, 1)) + " 列：" + msg);
+    let tk = get(toks, qi);
+    println("错误：第 " + str(get(tk, "l")) + " 行第 " + str(get(tk, "c")) + " 列：" + msg);
     exit(1);
 }
 
@@ -72,15 +79,13 @@ fn flush_diags(st: map) -> unit {
     let ds = get(st, "diags");
     if len(ds) == 0 { return; }
     let toks = get(st, "toks");
-    let src = get(st, "src");
     var i = 0;
     while i < len(ds) {
         let d = get(ds, i);
         var qi = get(d, "pos");
         if qi >= len(toks) { qi = len(toks) - 1; }
-        let p = get(get(toks, qi), "p");
-        let lc = line_col(src, p);
-        println("错误：第 " + str(get(lc, 0)) + " 行第 " + str(get(lc, 1)) + " 列：" + get(d, "msg"));
+        let tk = get(toks, qi);
+        println("错误：第 " + str(get(tk, "l")) + " 行第 " + str(get(tk, "c")) + " 列：" + get(d, "msg"));
         i = i + 1;
     }
     exit(1);
@@ -117,14 +122,24 @@ fn is_ident_start(c: str) -> bool {
     return (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 95 || n >= 128;
 }
 
-fn read_string(src: str, i: int) -> map {
+fn is_ident_part(c: str) -> bool {
+    return is_ident_start(c) || is_digit(c);
+}
+
+// 字符列表的 O(1) 取值：越界返回空串，避免反复 slice 造成 O(n^2)
+fn at(cs: list, i: int) -> str {
+    if i < 0 || i >= len(cs) { return ""; }
+    return get(cs, i);
+}
+
+fn read_string(src: str, cs: list, i: int) -> map {
     let start = i;
-    let n = len(src);
+    let n = len(cs);
     i = i + 1;
     var out = "";
     var closed = false;
     while i < n {
-        let c = slice(src, i, i + 1);
+        let c = at(cs, i);
         if c == "\"" {
             i = i + 1;
             closed = true;
@@ -134,7 +149,7 @@ fn read_string(src: str, i: int) -> map {
             fail_src(src, start, "字符串字面量不能跨行，使用 \\n 表示换行");
         }
         if c == "\\" {
-            let e = slice(src, i + 1, i + 2);
+            let e = at(cs, i + 1);
             if e == "n" { out = out + "\n"; i = i + 2; }
             else if e == "t" { out = out + "\t"; i = i + 2; }
             else if e == "r" { out = out + "\r"; i = i + 2; }
@@ -143,11 +158,11 @@ fn read_string(src: str, i: int) -> map {
             else if e == "\\" { out = out + "\\"; i = i + 2; }
             else if e == "'" { out = out + "'"; i = i + 2; }
             else if e == "u" {
-                if slice(src, i + 2, i + 3) != "{" { fail_src(src, i, "Unicode 转义格式为 \\u{十六进制}"); }
+                if at(cs, i + 2) != "{" { fail_src(src, i, "Unicode 转义格式为 \\u{十六进制}"); }
                 var j = i + 3;
                 var hex = "";
-                while j < n && slice(src, j, j + 1) != "}" {
-                    hex = hex + slice(src, j, j + 1);
+                while j < n && at(cs, j) != "}" {
+                    hex = hex + at(cs, j);
                     j = j + 1;
                 }
                 if j >= n { fail_src(src, i, "Unicode 转义缺少右花括号 }"); }
@@ -166,15 +181,15 @@ fn read_string(src: str, i: int) -> map {
     return {"t": out, "next": i};
 }
 
-fn read_char(src: str, i: int) -> map {
+fn read_char(src: str, cs: list, i: int) -> map {
     // 字符字面量 'x' 在词法层等价于长度为 1 的字符串
     let start = i;
-    let n = len(src);
+    let n = len(cs);
     i = i + 1;
     var out = "";
     var closed = false;
     while i < n {
-        let c = slice(src, i, i + 1);
+        let c = at(cs, i);
         if c == "'" {
             i = i + 1;
             closed = true;
@@ -182,7 +197,7 @@ fn read_char(src: str, i: int) -> map {
         }
         if c == "\n" { break; }
         if c == "\\" {
-            let e = slice(src, i + 1, i + 2);
+            let e = at(cs, i + 1);
             if e == "n" { out = out + "\n"; i = i + 2; }
             else if e == "t" { out = out + "\t"; i = i + 2; }
             else if e == "r" { out = out + "\r"; i = i + 2; }
@@ -202,31 +217,28 @@ fn read_char(src: str, i: int) -> map {
     return {"t": out, "next": i};
 }
 
-fn is_ident_part(c: str) -> bool {
-    return is_ident_start(c) || is_digit(c);
-}
-
-fn skip_line_comment(src: str, i: int) -> int {
-    let n = len(src);
-    while i < n && slice(src, i, i + 1) != "\n" {
+fn skip_line_comment(cs: list, i: int) -> int {
+    let n = len(cs);
+    while i < n && at(cs, i) != "\n" {
         i = i + 1;
     }
     return i;
 }
 
-fn skip_block_comment(src: str, i: int) -> int {
+fn skip_block_comment(src: str, cs: list, i: int) -> int {
     // 与 Stage 0 一致：块注释可嵌套，深度上限 64
     let start = i;
-    let n = len(src);
+    let n = len(cs);
     i = i + 2;
     var depth = 1;
     while i < n {
-        let two = slice(src, i, i + 2);
-        if two == "/*" {
+        let a = at(cs, i);
+        let b = at(cs, i + 1);
+        if a == "/" && b == "*" {
             depth = depth + 1;
             if depth > 64 { fail_src(src, i, "块注释嵌套超过 64 层，请拆开书写"); }
             i = i + 2;
-        } else if two == "*/" {
+        } else if a == "*" && b == "/" {
             depth = depth - 1;
             i = i + 2;
             if depth == 0 { return i; }
@@ -238,20 +250,20 @@ fn skip_block_comment(src: str, i: int) -> int {
     return 0;
 }
 
-fn read_number(src: str, i: int) -> map {
+fn read_number(src: str, cs: list, i: int) -> map {
     let start = i;
-    let n = len(src);
+    let n = len(cs);
     var radix = 10;
     var j = i;
-    if slice(src, i, i + 1) == "0" {
-        let nx = slice(src, i + 1, i + 2);
+    if at(cs, i) == "0" {
+        let nx = at(cs, i + 1);
         if nx == "x" || nx == "X" { radix = 16; j = i + 2; }
         else if nx == "b" || nx == "B" { radix = 2; j = i + 2; }
     }
     var val = 0;
     var digits = 0;
     while j < n {
-        let c = slice(src, j, j + 1);
+        let c = at(cs, j);
         if c == "_" {
             j = j + 1;
         } else {
@@ -263,49 +275,77 @@ fn read_number(src: str, i: int) -> map {
         }
     }
     if digits == 0 { fail_src(src, start, "数字字面量缺少有效数字"); }
-    if slice(src, j, j + 1) == "." && slice(src, j, j + 2) != ".." {
+    if at(cs, j) == "." && at(cs, j + 1) != "." {
         fail_src(src, j, "暂不支持浮点数，请使用整数或比值表达");
     }
     return {"t": str(val), "next": j};
 }
 
-fn read_ident(src: str, i: int) -> map {
-    let n = len(src);
+fn read_ident(cs: list, i: int) -> map {
+    let n = len(cs);
     var j = i;
-    while j < n && is_ident_part(slice(src, j, j + 1)) {
+    var out = "";
+    while j < n && is_ident_part(at(cs, j)) {
+        out = out + at(cs, j);
         j = j + 1;
     }
-    return tok(1, slice(src, i, j), i);
+    return {"t": out, "next": j};
+}
+
+// 按字符顺序一次性给所有 Token 标上行列，复杂度 O(n)
+fn assign_positions(cs: list, toks: list) -> unit {
+    let n = len(cs);
+    var pos = 0;
+    var line = 1;
+    var col = 1;
+    var i = 0;
+    while i < len(toks) {
+        let t = get(toks, i);
+        let target = get(t, "p");
+        while pos < target && pos < n {
+            if get(cs, pos) == "\n" {
+                line = line + 1;
+                col = 1;
+            } else {
+                col = col + 1;
+            }
+            pos = pos + 1;
+        }
+        set(t, "l", line);
+        set(t, "c", col);
+        i = i + 1;
+    }
 }
 
 fn tokenize(src: str) -> list {
     let out = [];
-    let n = len(src);
+    let cs = chars(src);
+    let n = len(cs);
     var i = 0;
     while i < n {
-        let c = slice(src, i, i + 1);
+        let c = at(cs, i);
         let code = ord(c);
         if code == 32 || code == 9 || code == 10 || code == 13 {
             i = i + 1;
-        } else if c == "/" && slice(src, i, i + 2) == "//" {
-            i = skip_line_comment(src, i);
-        } else if c == "/" && slice(src, i, i + 2) == "/*" {
-            i = skip_block_comment(src, i);
+        } else if c == "/" && at(cs, i + 1) == "/" {
+            i = skip_line_comment(cs, i);
+        } else if c == "/" && at(cs, i + 1) == "*" {
+            i = skip_block_comment(src, cs, i);
         } else if c == "\"" {
-            let r = read_string(src, i);
+            let r = read_string(src, cs, i);
             push(out, tok(3, get(r, "t"), i));
             i = get(r, "next");
         } else if c == "'" {
-            let r = read_char(src, i);
+            let r = read_char(src, cs, i);
             push(out, tok(3, get(r, "t"), i));
             i = get(r, "next");
-        } else if c == "#" && slice(src, i, i + 2) == "#[" {
+        } else if c == "#" && at(cs, i + 1) == "[" {
             let start = i;
             var j = i + 2;
             var body = "";
             var closed = false;
             while j < n {
-                let ch = slice(src, j, j + 1);
+                let ch = at(cs, j);
                 if ch == "]" {
                     j = j + 1;
                     closed = true;
@@ -318,15 +358,15 @@ fn tokenize(src: str) -> list {
             push(out, tok(4, trim(body), start));
             i = j;
         } else if is_digit(c) {
-            let r = read_number(src, i);
+            let r = read_number(src, cs, i);
             push(out, tok(2, get(r, "t"), i));
             i = get(r, "next");
         } else if is_ident_start(c) {
-            let t = read_ident(src, i);
-            push(out, t);
-            i = i + len(get(t, "t"));
+            let r = read_ident(cs, i);
+            push(out, tok(1, get(r, "t"), i));
+            i = get(r, "next");
         } else {
-            let two = slice(src, i, i + 2);
+            let two = at(cs, i) + at(cs, i + 1);
             if two == "==" { push(out, tok(16, "==", i)); i = i + 2; }
             else if two == "!=" { push(out, tok(17, "!=", i)); i = i + 2; }
             else if two == "<=" { push(out, tok(19, "<=", i)); i = i + 2; }
@@ -359,6 +399,7 @@ fn tokenize(src: str) -> list {
         }
     }
     push(out, tok(99, "", n));
+    assign_positions(cs, out);
     return out;
 }
 
@@ -1417,6 +1458,7 @@ fn scan_top_items(st: map) -> list {
     let toks = get(st, "toks");
     let out = [];
     var q = 0;
+    var pending_test = false;
     while q < len(toks) {
         let tk = get(toks, q);
         let k = get(tk, "k");
@@ -1427,6 +1469,7 @@ fn scan_top_items(st: map) -> list {
             q = q + 1;
         } else if k == 4 {
             if t != "test" { fail_at(st, q, "语法错误：暂不支持属性 `#[" + t + "]`，仅支持 `#[test]`"); }
+            pending_test = true;
             q = q + 1;
         } else if k == 1 && t == "use" {
             let start = q;
@@ -1436,6 +1479,7 @@ fn scan_top_items(st: map) -> list {
             }
             if q < len(toks) { q = q + 1; }
             push(out, {"kind": "use", "pos": start});
+            pending_test = false;
         } else if k == 1 && (t == "let" || t == "var") {
             let start = q;
             q = q + 1;
@@ -1451,8 +1495,11 @@ fn scan_top_items(st: map) -> list {
                 q = q + 1;
             }
             push(out, {"kind": "global", "pos": start});
+            pending_test = false;
         } else if k == 1 && t == "fn" {
             let start = q;
+            var fname = "";
+            if q + 1 < len(toks) { fname = get(get(toks, q + 1), "t"); }
             q = q + 1;
             var seen = false;
             var b = 0;
@@ -1470,7 +1517,8 @@ fn scan_top_items(st: map) -> list {
                     q = q + 1;
                 }
             }
-            push(out, {"kind": "fn", "pos": start});
+            push(out, {"kind": "fn", "pos": start, "is_test": pending_test, "name": fname});
+            pending_test = false;
         } else {
             fail_at(st, q, "语法错误：顶层只允许 `use`、`fn`、`let`、`var`，却遇到 " + t);
         }
@@ -1506,10 +1554,12 @@ fn collect_symbols(st: map, items: list) -> unit {
         } else if kind == "fn" {
             set(st, "pos", get(it, "pos"));
             let at = get(st, "pos");
+            let is_test = get(it, "is_test");
             expect_kw(st, "fn");
             let name = expect_ident(st);
             expect_op(st, "(");
             var params = 0;
+            let pdesc = [];
             while !at_op(st, ")") {
                 let pname = expect_ident(st);
                 expect_op(st, ":");
@@ -1517,6 +1567,7 @@ fn collect_symbols(st: map, items: list) -> unit {
                 if !known_type(pty) {
                     add_diag(st, at, "函数 `" + name + "` 的参数 `" + pname + "` 类型 `" + pty + "` 未知");
                 }
+                push(pdesc, pname + ": " + pty);
                 params = params + 1;
                 if at_op(st, ",") { bump(st); } else { break; }
             }
@@ -1532,7 +1583,6 @@ fn collect_symbols(st: map, items: list) -> unit {
             if has(funcs, name) {
                 add_diag(st, at, "函数 `" + name + "` 重复定义");
             }
-            set(funcs, name, {"params": params, "ret": ret});
             expect_op(st, "{");
             let effs = scan_needs(st);
             var ei = 0;
@@ -1543,6 +1593,7 @@ fn collect_symbols(st: map, items: list) -> unit {
                 }
                 ei = ei + 1;
             }
+            set(funcs, name, {"params": params, "ret": ret, "params_desc": pdesc, "effects": effs, "is_test": is_test});
         }
         i = i + 1;
     }
@@ -1624,15 +1675,292 @@ fn compile_program(st: map) -> unit {
     flush_diags(st);
 }
 
+// ─────────────────────── 自托管 IR / 符号导出 ───────────────────────
+
+fn hex_digit(d: int) -> str {
+    if d < 10 { return chr(48 + d); }
+    return chr(87 + d);
+}
+
+fn hex4(n: int) -> str {
+    return hex_digit((n / 4096) % 16) + hex_digit((n / 256) % 16)
+        + hex_digit((n / 16) % 16) + hex_digit(n % 16);
+}
+
+// 与 Stage 0 ir_dump::json_escape 对齐
+fn json_escape(s: str) -> str {
+    let cs = chars(s);
+    var out = "\"";
+    var i = 0;
+    while i < len(cs) {
+        let c = get(cs, i);
+        if c == "\"" { out = out + "\\\""; }
+        else if c == "\\" { out = out + "\\\\"; }
+        else if c == "\n" { out = out + "\\n"; }
+        else if c == "\r" { out = out + "\\r"; }
+        else if c == "\t" { out = out + "\\t"; }
+        else if ord(c) < 32 { out = out + "\\u" + hex4(ord(c)); }
+        else { out = out + c; }
+        i = i + 1;
+    }
+    return out + "\"";
+}
+
+fn token_kind_name(k: int, t: str) -> str {
+    if k == 1 {
+        if t == "fn" || t == "let" || t == "var" || t == "if" || t == "else"
+            || t == "while" || t == "for" || t == "in" || t == "return"
+            || t == "break" || t == "continue" || t == "use" || t == "needs"
+            || t == "true" || t == "false" {
+            return t;
+        }
+        return "标识符";
+    }
+    if k == 2 { return "整数"; }
+    if k == 3 { return "字符串"; }
+    if k == 4 { return "属性"; }
+    if k == 10 { return "+"; }
+    if k == 11 { return "-"; }
+    if k == 12 { return "*"; }
+    if k == 13 { return "/"; }
+    if k == 14 { return "%"; }
+    if k == 15 { return "="; }
+    if k == 16 { return "=="; }
+    if k == 17 { return "!="; }
+    if k == 18 { return "<"; }
+    if k == 19 { return "<="; }
+    if k == 20 { return ">"; }
+    if k == 21 { return ">="; }
+    if k == 22 { return "&&"; }
+    if k == 23 { return "||"; }
+    if k == 24 { return "!"; }
+    if k == 25 { return "("; }
+    if k == 26 { return ")"; }
+    if k == 27 { return "{"; }
+    if k == 28 { return "}"; }
+    if k == 29 { return "["; }
+    if k == 30 { return "]"; }
+    if k == 31 { return ","; }
+    if k == 32 { return ";"; }
+    if k == 33 { return ":"; }
+    if k == 34 { return "::"; }
+    if k == 35 { return "."; }
+    if k == 36 { return ".."; }
+    if k == 37 { return "->"; }
+    if k == 99 { return "文件结尾"; }
+    return "未知";
+}
+
+fn opcode_name(op: int) -> str {
+    let names = [
+        "NOP", "PUSH_CONST", "LOAD", "STORE", "GLOAD", "GSTORE", "POP", "DUP",
+        "ADD", "SUB", "MUL", "DIV", "MOD", "NEG",
+        "EQ", "NE", "LT", "LE", "GT", "GE", "NOT",
+        "INDEX", "INDEX_SET", "LEN",
+        "JMP", "JMP_FALSE", "JMP_TRUE", "CALL", "RET",
+        "MAKE_LIST", "MAKE_MAP", "PUSH_TRUE", "PUSH_FALSE", "PUSH_UNIT", "RANGE"
+    ];
+    if op >= 0 && op < len(names) { return get(names, op); }
+    return "UNKNOWN";
+}
+
+fn find_entry(st: map) -> int {
+    let funcs = get(st, "funcs");
+    var i = 0;
+    while i < len(funcs) {
+        if get(get(funcs, i), "name") == "main" { return i; }
+        i = i + 1;
+    }
+    i = 0;
+    while i < len(funcs) {
+        if get(get(funcs, i), "name") == "$init" { return i; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn dump_tokens_json(st: map) -> str {
+    let toks = get(st, "toks");
+    let parts = ["["];
+    var i = 0;
+    while i < len(toks) {
+        if i > 0 { push(parts, ","); }
+        let tk = get(toks, i);
+        let piece = "{\"kind\":" + json_escape(token_kind_name(get(tk, "k"), get(tk, "t")))
+            + ",\"text\":" + json_escape(get(tk, "t"))
+            + ",\"line\":" + str(get(tk, "l"))
+            + ",\"col\":" + str(get(tk, "c")) + "}";
+        push(parts, piece);
+        i = i + 1;
+    }
+    push(parts, "]");
+    return join(parts, "");
+}
+
+fn read_u32_at(code: bytes, off: int) -> int {
+    return get(code, off) + get(code, off + 1) * 256
+        + get(code, off + 2) * 65536 + get(code, off + 3) * 16777216;
+}
+
+fn dump_bytecode_json(st: map) -> str {
+    let parts = ["{\"magic\":\"RUBC0001\",\"entry\":" + str(find_entry(st)) + ",\"consts\":["];
+    let cs = get(st, "consts");
+    var i = 0;
+    while i < len(cs) {
+        if i > 0 { push(parts, ","); }
+        let c = get(cs, i);
+        let tag = get(c, "tag");
+        let v = get(c, "v");
+        if tag == 0 {
+            push(parts, "{\"tag\":\"int\",\"value\":" + str(v) + "}");
+        } else if tag == 1 {
+            if v { push(parts, "{\"tag\":\"bool\",\"value\":true}"); }
+            else { push(parts, "{\"tag\":\"bool\",\"value\":false}"); }
+        } else if tag == 2 {
+            push(parts, "{\"tag\":\"str\",\"value\":" + json_escape(v) + "}");
+        } else {
+            push(parts, "{\"tag\":\"bytes\",\"len\":" + str(len(v)) + "}");
+        }
+        i = i + 1;
+    }
+    push(parts, "],\"funcs\":[");
+    let funcs = get(st, "funcs");
+    var fi = 0;
+    while fi < len(funcs) {
+        if fi > 0 { push(parts, ","); }
+        let f = get(funcs, fi);
+        push(parts, "{\"name\":" + json_escape(get(f, "name"))
+            + ",\"params\":" + str(get(f, "params"))
+            + ",\"locals\":" + str(get(f, "locals")) + ",\"effects\":[");
+        let effs = get(f, "effects");
+        var ei = 0;
+        while ei < len(effs) {
+            if ei > 0 { push(parts, ","); }
+            push(parts, json_escape(get(effs, ei)));
+            ei = ei + 1;
+        }
+        push(parts, "],\"code\":[");
+        let code = get(f, "code");
+        let n = len(code) / 16;
+        var pc = 0;
+        while pc < n {
+            if pc > 0 { push(parts, ","); }
+            let off = pc * 16;
+            let op = get(code, off);
+            let a = get(code, off + 2) + get(code, off + 3) * 256;
+            let b = read_u32_at(code, off + 4);
+            let cc = read_u32_at(code, off + 8);
+            let d = read_u32_at(code, off + 12);
+            push(parts, "{\"pc\":" + str(pc) + ",\"op\":\"" + opcode_name(op)
+                + "\",\"a\":" + str(a) + ",\"b\":" + str(b)
+                + ",\"c\":" + str(cc) + ",\"d\":" + str(d) + "}");
+            pc = pc + 1;
+        }
+        push(parts, "]}");
+        fi = fi + 1;
+    }
+    push(parts, "]}");
+    return join(parts, "");
+}
+
+fn dump_symbols_text(st: map) -> str {
+    let items = scan_top_items(st);
+    let funcs = get(st, "sema_funcs");
+    let parts = ["=== 符号表 ===\n"];
+    var i = 0;
+    while i < len(items) {
+        let it = get(items, i);
+        if get(it, "kind") == "fn" {
+            let name = get(it, "name");
+            let sig = get(funcs, name);
+            let ret = get(sig, "ret");
+            var r = "unit";
+            if ret != "" { r = ret; }
+            var ln = "fn " + name + "(" + join(get(sig, "params_desc"), ", ") + ") -> " + r;
+            if get(sig, "is_test") { ln = ln + "  #[test]"; }
+            let effs = get(sig, "effects");
+            if len(effs) > 0 {
+                let ep = [];
+                var j = 0;
+                while j < len(effs) {
+                    push(ep, json_escape(get(effs, j)));
+                    j = j + 1;
+                }
+                ln = ln + "  needs=[" + join(ep, ", ") + "]";
+            }
+            push(parts, ln + "\n");
+        }
+        i = i + 1;
+    }
+    return join(parts, "");
+}
+
+fn default_out_path(in_path: str) -> str {
+    if ends_with(in_path, ".ru") {
+        return "" + slice(in_path, 0, len(in_path) - 3) + ".rubc";
+    }
+    return in_path + ".rubc";
+}
+
 // ─────────────────────────── 程序入口 ───────────────────────────
 
 fn main() {
     needs { std::io, std::fs }
     let argv = args();
-    let in_path = get(argv, 0);
-    let check_only = len(argv) < 2 || get(argv, 1) == "--check";
+    if len(argv) == 0 {
+        println("用法：stage1 <build|check|ir> <file.ru> ...");
+        exit(1);
+    }
+    let first = get(argv, 0);
+    var mode = "build";
+    var in_path = "";
     var out_path = "";
-    if !check_only { out_path = get(argv, 1); }
+    var check_only = false;
+    var ir_json = false;
+    var ir_symbols = false;
+    if first == "build" || first == "check" || first == "ir" {
+        mode = first;
+        if len(argv) < 2 {
+            println("错误：用法：stage1 <build|check|ir> <file.ru> ...");
+            exit(1);
+        }
+        in_path = get(argv, 1);
+        if mode == "check" { check_only = true; }
+        if mode == "build" {
+            out_path = default_out_path(in_path);
+            var ai = 2;
+            while ai < len(argv) {
+                let a = get(argv, ai);
+                if a == "-o" || a == "--output" {
+                    ai = ai + 1;
+                    if ai >= len(argv) {
+                        println("错误：-o 缺少路径");
+                        exit(1);
+                    }
+                    out_path = get(argv, ai);
+                }
+                ai = ai + 1;
+            }
+        } else if mode == "ir" {
+            var ai = 2;
+            while ai < len(argv) {
+                let a = get(argv, ai);
+                if a == "--json" { ir_json = true; }
+                else if a == "--symbols" { ir_symbols = true; }
+                else {
+                    println("错误：未知 ir 选项 `" + a + "`");
+                    exit(1);
+                }
+                ai = ai + 1;
+            }
+        }
+    } else {
+        // 兼容旧式调用：<file.ru> [--check | <out.rubc>]
+        in_path = first;
+        if len(argv) < 2 { check_only = true; }
+        else if get(argv, 1) == "--check" { check_only = true; }
+        else { out_path = get(argv, 1); }
+    }
     let src = read_file(in_path);
     let toks = tokenize(src);
     let st = {
@@ -1657,6 +1985,19 @@ fn main() {
         "has_return": false
     };
     compile_program(st);
+    if mode == "ir" {
+        if ir_symbols {
+            print(dump_symbols_text(st));
+            return;
+        }
+        if ir_json {
+            print(dump_tokens_json(st));
+            print(dump_bytecode_json(st));
+            return;
+        }
+        println("错误：Stage1 的 ir 仅支持 --json 或 --symbols（AST 文本导出尚未自托管）");
+        exit(1);
+    }
     if check_only {
         println("检查通过：" + in_path + "（" + str(len(toks)) + " 个 Token）");
         return;
@@ -1668,12 +2009,9 @@ fn main() {
     let funcs = get(st, "funcs");
     push_u32(out, len(funcs));
     var fi = 0;
-    var entry = -1;
-    var init_idx = -1;
+    var entry = find_entry(st);
     while fi < len(funcs) {
         let f = get(funcs, fi);
-        if get(f, "name") == "main" { entry = fi; }
-        if get(f, "name") == "$init" { init_idx = fi; }
         push_u32(out, get(f, "idx"));
         push_u16(out, get(f, "params"));
         push_u16(out, get(f, "locals"));
@@ -1681,9 +2019,6 @@ fn main() {
         push_u32(out, len(code) / 16);
         append_bytes(out, code);
         fi = fi + 1;
-    }
-    if entry < 0 {
-        if init_idx >= 0 { entry = init_idx; } else { entry = 0; }
     }
     push_u32(out, entry);
     // 副作用元数据：按函数顺序、函数内声明顺序写入 (func_idx, name_const_idx)
