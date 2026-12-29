@@ -140,7 +140,7 @@ temp/                    # blood / rattle / gpucc 参考源码（只读，不要
 **修改编译器时的自举纪律**：
 1. `src/opcode.rs` 的操作码编号与 16B 布局是 Rust 编译器与 `.ru` 自编译器的共同契约，**任何改动必须同步两边**。
 2. `src/bc.rs` 的 `.rubc` 序列化顺序、常量池首次出现去重规则不可随意更改；改格式要提升 magic 版本号。
-3. 每次改动后运行 `ruc self-host` 验证 `stage2.rubc == stage3.rubc`（逐字节不动点）；当前已达成（54,906 B，指纹 `6097d3bc3276f169`）。
+3. 每次改动后运行 `ruc self-host` 验证 `stage1.rubc == stage2.rubc == stage3.rubc`（逐字节不动点），并确认 Stage 1 与 Stage 0 对 `examples/`、`std/collections.ru` 的字节码逐字节一致；当前已达成（Stage 1 自举产物 95,584 B，指纹 `f898fd62c3f1d136`）。
 4. 安全基线：`--sandbox` 默认只允许纯计算与 `std::io`，副作用须同时在 `needs` 声明并由 `--allow` 授权。
 5. 修改 `src/` 后运行 `cargo test --offline` 与 `ruc test examples std`；不要修改 `temp/` 下参考仓库。
 

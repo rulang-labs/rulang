@@ -417,25 +417,55 @@ fn cmd_self_host(_args: &[String]) -> Result<(), String> {
         if !status.success() { return Err(format!("自举步骤失败：ruc {:?}", args)); }
         Ok(())
     };
+    let run_quiet = |args: &[&str]| -> Result<(), String> {
+        let status = process::Command::new(&exe).args(args)
+            .stdout(process::Stdio::null())
+            .status().map_err(|e| format!("执行失败：{}", e))?;
+        if !status.success() { return Err(format!("自举步骤失败：ruc {:?}", args)); }
+        Ok(())
+    };
     println!("=== rulang 自编译不动点验证 ===");
     let src = "bootstrap/stage1/main.ru";
-    println!("[1/5] Stage0(Rust) 编译 Stage1(.ru) → stage1.rubc");
+    println!("[1/6] Stage0(Rust) 编译 Stage1(.ru) → stage1.rubc");
     run(&["build", src, "-o", "stage1.rubc"])?;
-    println!("[2/5] Stage1 编译最小核心子集示例并运行");
+    println!("[2/6] Stage1 编译最小核心子集示例并运行");
     run(&["run-bc", "stage1.rubc", "--", "examples/minimal.ru", "stage1_minimal.rubc"])?;
     run(&["run-bc", "stage1_minimal.rubc"])?;
-    println!("[3/5] Stage1 编译自身源码 → stage2.rubc");
+    println!("[3/6] Stage1 与 Stage0 对全部示例逐字节一致");
+    let samples = [
+        "examples/minimal.ru", "examples/hello.ru", "examples/algo.ru",
+        "examples/stdlib_tour.ru", "examples/tests.ru", "examples/concurrency.ru",
+        "examples/channels.ru", "examples/native_bench.ru", "std/collections.ru",
+    ];
+    for s in samples {
+        run_quiet(&["build", s, "-o", "stage0_cmp.rubc"])?;
+        run_quiet(&["run-bc", "stage1.rubc", "--", s, "stage1_cmp.rubc"])?;
+        let a = fs::read("stage0_cmp.rubc").map_err(|e| e.to_string())?;
+        let b = fs::read("stage1_cmp.rubc").map_err(|e| e.to_string())?;
+        if a != b {
+            return Err(format!("Stage1 与 Stage0 对 {} 的字节码不一致", s));
+        }
+        println!("  ✓ {}（{} 字节）", s, a.len());
+    }
+    let _ = fs::remove_file("stage0_cmp.rubc");
+    let _ = fs::remove_file("stage1_cmp.rubc");
+    println!("[4/6] Stage1 编译自身源码 → stage2.rubc");
     run(&["run-bc", "stage1.rubc", "--", src, "stage2.rubc"])?;
-    println!("[4/5] Stage2（自托管编译器）编译 Stage1 源码 → stage3.rubc");
+    println!("[5/6] Stage2（自托管编译器）编译 Stage1 源码 → stage3.rubc");
     run(&["run-bc", "stage2.rubc", "--", src, "stage3.rubc"])?;
-    println!("[5/5] 比对 stage2.rubc 与 stage3.rubc 的内容指纹");
+    println!("[6/6] 比对 stage1.rubc / stage2.rubc / stage3.rubc 的内容指纹");
+    let b1 = fs::read("stage1.rubc").map_err(|e| e.to_string())?;
     let b2 = fs::read("stage2.rubc").map_err(|e| e.to_string())?;
     let b3 = fs::read("stage3.rubc").map_err(|e| e.to_string())?;
+    println!("  stage1: {} 字节，指纹 {:016x}", b1.len(), daemon::fingerprint(&b1));
     println!("  stage2: {} 字节，指纹 {:016x}", b2.len(), daemon::fingerprint(&b2));
     println!("  stage3: {} 字节，指纹 {:016x}", b3.len(), daemon::fingerprint(&b3));
+    if b1 != b2 {
+        return Err("Stage1 与 Stage0 对 Stage1 源码的字节码不一致（stage1 != stage2）".to_string());
+    }
     if b2 != b3 {
         return Err("自编译未达到逐字节不动点（stage2 != stage3）".to_string());
     }
-    println!("✓ 自编译不动点成立：stage2 == stage3");
+    println!("✓ 自编译不动点成立：stage1 == stage2 == stage3");
     Ok(())
 }

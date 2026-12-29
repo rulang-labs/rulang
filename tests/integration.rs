@@ -454,8 +454,112 @@ fn 原生AOT静态诊断() {
 fn 自编译不动点() {
     let (ok, out, err) = run_cli(&["self-host"]);
     assert!(ok, "自举验证失败：{}\n{}", out, err);
+    assert!(out.contains("Stage1 与 Stage0 对全部示例逐字节一致"), "{}", out);
     assert!(out.contains("自编译不动点成立"), "{}", out);
+    let b1 = fs::read(root().join("stage1.rubc")).unwrap();
     let b2 = fs::read(root().join("stage2.rubc")).unwrap();
     let b3 = fs::read(root().join("stage3.rubc")).unwrap();
+    assert_eq!(b1, b2, "Stage0 与 Stage1 对 Stage1 源码的字节码必须逐字节一致");
     assert_eq!(b2, b3, "stage2 与 stage3 必须逐字节一致");
+}
+
+#[test]
+fn Stage1覆盖完整核心语法() {
+    let src = r#"
+// 综合语法回归：Stage1 与 Stage0 必须逐字节一致
+/* 外层 /* 内层嵌套 */ 结束 */
+use std::io;
+use std::json;
+use std::str;
+
+let 全局计数 = 0;
+var 全局前缀 = "值";
+let 全局表 = {"甲": 1, "乙": 2};
+
+fn 累加(xs: list) -> int {
+    var s = 0;
+    for x in xs {
+        if x % 2 == 0 { continue; }
+        if x > 15 { break; }
+        s = s + x;
+    }
+    return s;
+}
+
+fn 修改全局(n: int) -> int {
+    全局计数 = 全局计数 + n;
+    全局前缀 = 全局前缀 + "!";
+    return 全局计数;
+}
+
+fn 区间和(n: int) -> int {
+    var s = 0;
+    for i in 0..n {
+        s = s + i;
+    }
+    return s;
+}
+
+fn 测试作用域() -> int {
+    let a = 1;
+    var out = 0;
+    if a == 1 {
+        let a = 10;
+        out = a;
+    } else if a == 2 {
+        out = 20;
+    } else {
+        out = 30;
+    }
+    return out + a;
+}
+
+fn 数字与字符() -> str {
+    let 十六 = 0x1F;
+    let 二进 = 0b1010;
+    let 千 = 1_000;
+    let 字 = '中';
+    return "" + str(十六 + 二进 + 千) + 字 + "\u{4e2d}";
+}
+
+fn main() {
+    needs { std::io, std::json }
+    var 未初始化;
+    let 数据 = json::parse("[3, 4, 5]");
+    let 文本 = json::stringify(数据);
+    let xs = [1, 2, 3, 4, 16, 20];
+    println("累加=" + str(累加(xs)));
+    println("全局=" + str(修改全局(5)) + "," + str(修改全局(2)) + "," + 全局前缀 + "," + str(全局计数));
+    println("区间=" + str(区间和(10)));
+    println("作用域=" + str(测试作用域()));
+    println("数字=" + 数字与字符());
+    println("JSON=" + 文本);
+    let 空 = 未初始化 + len("如lang");
+    println("空=" + str(空));
+    let 列表 = [1, 2, 3];
+    列表[1] = 9;
+    println("列表=" + str(列表) + "，" + get(全局表, "甲") + "");
+}
+"#;
+    let p = temp_file("stage1_full.ru", src);
+    let p_s = p.to_str().unwrap();
+    let s0 = root().join(".ruc").join("test").join("stage1_full_s0.rubc");
+    let s1 = root().join(".ruc").join("test").join("stage1_full_s1.rubc");
+    let stage1 = root().join(".ruc").join("test").join("stage1_test.rubc");
+    let (ok, _, err) = run_cli(&["build", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]);
+    assert!(ok, "构建 Stage1 失败：{}", err);
+    let (ok, _, err) = run_cli(&["build", p_s, "-o", s0.to_str().unwrap()]);
+    assert!(ok, "Stage0 编译失败：{}", err);
+    let (ok, _, err) = run_cli(&["run-bc", stage1.to_str().unwrap(), "--", p_s, s1.to_str().unwrap()]);
+    assert!(ok, "Stage1 编译失败：{}", err);
+    let b0 = fs::read(&s0).unwrap();
+    let b1 = fs::read(&s1).unwrap();
+    assert_eq!(b0, b1, "Stage1 与 Stage0 对完整核心语法的字节码必须逐字节一致");
+    let (ok0, out0, err0) = run_cli(&["run-bc", s0.to_str().unwrap()]);
+    let (ok1, out1, err1) = run_cli(&["run-bc", s1.to_str().unwrap()]);
+    assert!(ok0, "Stage0 产物执行失败：{}", err0);
+    assert!(ok1, "Stage1 产物执行失败：{}", err1);
+    assert_eq!(out0, out1, "两份字节码执行输出必须一致");
+    assert!(out0.contains("全局=5,7,值!!,7"), "{}", out0);
+    assert!(out0.contains("数字=1041中中"), "{}", out0);
 }
