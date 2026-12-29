@@ -151,8 +151,10 @@ fn 原生AOT产物确定性与PE头() {
     let a = root().join(".ruc").join("test").join("a_native.exe");
     let b = root().join(".ruc").join("test").join("b_native.exe");
     fs::create_dir_all(a.parent().unwrap()).unwrap();
-    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", a.to_str().unwrap()]).0);
-    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", b.to_str().unwrap()]).0);
+    assert!(run_cli(&["build", "--native", "--target", "windows",
+        src.to_str().unwrap(), "-o", a.to_str().unwrap()]).0);
+    assert!(run_cli(&["build", "--native", "--target", "windows",
+        src.to_str().unwrap(), "-o", b.to_str().unwrap()]).0);
     let ba = fs::read(&a).unwrap();
     let bb = fs::read(&b).unwrap();
     assert_eq!(ba, bb, "同一源码必须产出逐字节一致的 PE64");

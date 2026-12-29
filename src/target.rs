@@ -183,7 +183,8 @@ impl TargetAbi for SysVLinuxAbi {
 
     fn emit_write<I: Image>(&self, a: &mut Asm, _base: usize, _img: &I, _rt: &RuntimeLayout) {
         // RCX=fd, RDX=ptr, R8=len → Linux syscall(write, fd, ptr, len)
-        a.mov_rr(R10, RCX);
+        // Linux syscall 参数依次为 RDI/RSI/RDX/R10/R8/R9，fd 必须在 RDI
+        a.mov_rr(RDI, RCX);
         a.mov_rr(RSI, RDX);
         a.mov_rr(RDX, R8);
         a.mov_r_imm32(RAX, SYS_WRITE);
