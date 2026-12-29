@@ -38,6 +38,9 @@ const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
 const PAGE: usize = 0x4000;
 const PAGE_SHIFT: u8 = 14;
 const TEXT_VMADDR: usize = 0x1_0000_0000;
+/// `__TEXT` 固定虚拟容量：`data_base()` 必须在代码生成前就确定（与 ELF/PE 同构），
+/// 否则 RuntimeLayout 里预填的静态字符串指针会按"当时"的 text 长度偏移，运行时写只读页 SIGBUS。
+const TEXT_VSIZE: usize = 0x4_0000;
 /// 头部 + load commands 之后的代码起始文件偏移（页对齐）。
 const CODE_OFF: usize = 0x4000;
 
@@ -103,11 +106,14 @@ impl MachOBuilder {
     }
 
     pub fn build(&self) -> Result<Vec<u8>, String> {
-        let text_vsize = align_up(CODE_OFF + self.text.len(), PAGE);
-        if TEXT_VMADDR + text_vsize > 0x1_8000_0000 {
-            return Err("Mach-O __TEXT 段超过 2 GB".to_string());
+        if CODE_OFF + self.text.len() > TEXT_VSIZE {
+            return Err("Mach-O __TEXT 段超过虚拟容量".to_string());
         }
-        let data_off = text_vsize;
+        let text_vsize = TEXT_VSIZE;
+        // 文件布局保持紧凑：__TEXT 文件长度只到实际代码末尾（页对齐），
+        // 虚拟地址仍占满固定容量，__DATA 紧随其后。
+        let text_filesize = align_up(CODE_OFF + self.text.len(), PAGE);
+        let data_off = text_filesize;
         let data_vsize = align_up(self.data.len(), PAGE);
         let data_vmaddr = TEXT_VMADDR + text_vsize;
         let sig_off = data_off + data_vsize;
@@ -143,7 +149,7 @@ impl MachOBuilder {
         p += seg_pagezero_size;
 
         // __TEXT：ELF 头与 load commands 也在该段的文件映射范围内
-        write_segment(&mut out, p, b"__TEXT", TEXT_VMADDR, text_vsize, 0, text_vsize,
+        write_segment(&mut out, p, b"__TEXT", TEXT_VMADDR, text_vsize, 0, text_filesize,
             VM_PROT_READ | VM_PROT_EXECUTE, VM_PROT_READ | VM_PROT_EXECUTE, 1, 0);
         write_section(&mut out, p + 72, b"__text", b"__TEXT",
             TEXT_VMADDR + CODE_OFF, self.text.len(), CODE_OFF, 2,
@@ -197,7 +203,7 @@ impl MachOBuilder {
         out[CODE_OFF..CODE_OFF + self.text.len()].copy_from_slice(&self.text);
         out[data_off..data_off + self.data.len()].copy_from_slice(&self.data);
 
-        let sig = self.adhoc_signature(&out[..sig_off], text_vsize);
+        let sig = self.adhoc_signature(&out[..sig_off], text_filesize);
         debug_assert_eq!(sig.len(), sig_len);
         out.extend_from_slice(&sig);
         Ok(out)
@@ -286,7 +292,7 @@ impl Image for MachOBuilder {
     fn data(&self) -> &[u8] { &self.data }
     fn data_mut(&mut self) -> &mut Vec<u8> { &mut self.data }
     fn text_base(&self) -> usize { TEXT_VMADDR + CODE_OFF }
-    fn data_base(&self) -> usize { TEXT_VMADDR + align_up(CODE_OFF + self.text.len(), PAGE) }
+    fn data_base(&self) -> usize { TEXT_VMADDR + TEXT_VSIZE }
     fn align_data(&mut self, align: usize) -> usize { Self::align_data(self, align) }
     fn add_data(&mut self, bytes: &[u8]) -> usize { Self::add_data(self, bytes) }
     fn add_u64_slot(&mut self) -> usize { Self::add_u64_slot(self) }
@@ -407,6 +413,16 @@ mod tests {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
         assert_eq!(hex(&sha256(b"abc")),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn 数据基址不随代码长度变化() {
+        // RuntimeLayout 在 text 为空时就会预填静态字符串指针，data_base 必须已是最终值
+        let mut img = MachOBuilder::new_arm64();
+        let base = img.data_base();
+        img.text = vec![0u8; 123];
+        assert_eq!(img.data_base(), base);
+        assert_eq!(base, TEXT_VMADDR + TEXT_VSIZE);
     }
 
     #[test]
