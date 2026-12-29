@@ -234,11 +234,13 @@ impl MachineCode for Arm64Asm {
     fn push(&mut self, r: u8) {
         self.sub_imm(SP, SP, 16);
         let p = phys(r);
-        self.emit(0xF9000000 | ((p as u32) << 5) | SP as u32); // STR Xr, [SP]
+        // STR Xt, [SP]：Rt 在低位，Rn=31 表示 SP
+        self.emit(0xF9000000 | ((SP as u32) << 5) | p as u32);
     }
     fn pop(&mut self, r: u8) {
         let p = phys(r);
-        self.emit(0xF9400000 | ((p as u32) << 5) | SP as u32); // LDR Xr, [SP]
+        // LDR Xt, [SP]
+        self.emit(0xF9400000 | ((SP as u32) << 5) | p as u32);
         self.add_imm(SP, SP, 16);
     }
     fn enter_frame(&mut self, frame_size: i32) {
@@ -584,6 +586,19 @@ mod tests {
         a.leave_frame(64);
         a.ret();
         assert_eq!(a.buf.len() % 4, 0, "AArch64 所有指令必须为 4 字节");
+    }
+
+    #[test]
+    fn 栈保存恢复编码与权威汇编一致() {
+        let mut a = Arm64Asm::new();
+        a.push(crate::mc::T4); // X14
+        a.pop(crate::mc::T4);
+        assert_eq!(words(&a), vec![
+            0xD10043FF, // sub sp, sp, #0x10
+            0xF90003EE, // str x14, [sp]
+            0xF94003EE, // ldr x14, [sp]
+            0x910043FF, // add sp, sp, #0x10
+        ]);
     }
 
     #[test]
