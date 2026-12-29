@@ -18,7 +18,7 @@ use crate::macho::MachOBuilder;
 use crate::pe::PeBuilder;
 use std::marker::PhantomData;
 use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, FP, T0};
-use crate::target::{DarwinAbi, lea_data, Image, SysVLinuxAbi, TargetAbi, Win64Abi};
+use crate::target::{BareMetalAarch64Abi, DarwinAbi, lea_data, Image, SysVLinuxAbi, TargetAbi, Win64Abi};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ty { I64, Bool, Str, Unit }
@@ -621,6 +621,7 @@ pub enum Target {
     WindowsAarch64,
     MacosX86_64,
     MacosAarch64,
+    Aarch64None,
 }
 
 impl Target {
@@ -633,8 +634,9 @@ impl Target {
             "macos" | "darwin" => Ok(Self::macos_host()),
             "macos-x86_64" | "macos-x64" | "darwin-x86_64" => Ok(Target::MacosX86_64),
             "macos-aarch64" | "macos-arm64" | "darwin-aarch64" | "darwin-arm64" => Ok(Target::MacosAarch64),
+            "aarch64-unknown-none" | "aarch64-none" | "arm64-none" => Ok(Target::Aarch64None),
             _ => Err(format!(
-                "unsupported target platform `{}` (expected windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64)",
+                "unsupported target platform `{}` (expected windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64 / aarch64-unknown-none)",
                 s
             )),
         }
@@ -648,6 +650,7 @@ impl Target {
             Target::WindowsAarch64 => "windows-aarch64",
             Target::MacosX86_64 => "macos-x86_64",
             Target::MacosAarch64 => "macos-aarch64",
+            Target::Aarch64None => "aarch64-unknown-none",
         }
     }
 
@@ -655,6 +658,7 @@ impl Target {
         match self {
             Target::Windows | Target::WindowsAarch64 => "exe",
             Target::Linux | Target::LinuxAarch64 | Target::MacosX86_64 | Target::MacosAarch64 => "out",
+            Target::Aarch64None => "elf",
         }
     }
 
@@ -722,5 +726,7 @@ pub fn compile_target(bc: &Bytecode, target: Target) -> Result<Vec<u8>, String> 
             compile_with::<_, _, Asm>(bc, MachOBuilder::new_x86_64(), DarwinAbi),
         Target::MacosAarch64 =>
             compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi),
+        Target::Aarch64None =>
+            compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi),
     }
 }

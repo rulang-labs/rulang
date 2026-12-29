@@ -62,6 +62,30 @@ jobs:
       - name: Native compiler self-hosting
         run: python3 bootstrap/native_x64/verify_seed.py
 
+  embedded-qemu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install QEMU
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
+
+      - name: Build AArch64 bare-metal UART example
+        run: ./target/debug/ruc build --native --target aarch64-unknown-none examples/embedded_uart.ru -o .ruc/embedded_uart.elf
+
+      - name: Run bare-metal ELF in QEMU
+        shell: bash
+        run: |
+          set +e
+          timeout 10s qemu-system-aarch64 -machine virt -cpu cortex-a57 -nographic -m 256M -kernel .ruc/embedded_uart.elf > .ruc/embedded_uart.out 2>&1
+          cat .ruc/embedded_uart.out
+          grep -q "rulang bare-metal aarch64: hello from UART" .ruc/embedded_uart.out
+          grep -q "1 + 2 = 3" .ruc/embedded_uart.out
+          exit 0
+
   linux-aarch64:
     runs-on: ubuntu-24.04-arm
     steps:

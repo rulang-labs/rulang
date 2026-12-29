@@ -10,7 +10,7 @@
 //! 内嵌 helper 之间统一使用内部调用约定 `A0..A3` 传参、`RET` 返回，与宿主 ABI 解耦；
 //! 只有用户函数调用与 `rt_start` 入口按目标 ABI 传参，因此新增平台无需重写运行时。
 
-use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, T0, T1, T2, ARG0, ARG1, ARG2, ARG3, ARG4,
+use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, SP, T0, T1, T2, ARG0, ARG1, ARG2, ARG3, ARG4,
     SYSV_ARG0, SYSV_ARG1, SYSV_ARG2, SYSV_ARG3, SYSV_ARG4, SYSV_ARG5, SYSCALL_NUM,
     DARWIN_SYSCALL_NUM};
 use crate::native_rt::RuntimeLayout;
@@ -206,6 +206,54 @@ impl TargetAbi for SysVLinuxAbi {
         a.mov_imm32(SYSV_ARG0, 1);
         a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_EXIT);
         a.syscall();
+    }
+}
+
+// ---- AArch64 裸机（无 OS、无 libc；QEMU virt 串口与固定栈） ----
+
+pub struct BareMetalAarch64Abi;
+
+impl TargetAbi for BareMetalAarch64Abi {
+    fn arg_regs(&self) -> [u8; 6] { [SYSV_ARG0, SYSV_ARG1, SYSV_ARG2, SYSV_ARG3, SYSV_ARG4, SYSV_ARG5] }
+    fn reg_arg_count(&self) -> usize { 6 }
+    fn shadow_space<M: MachineCode>(&self) -> usize { 0 }
+
+    fn emit_start_prologue<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        // QEMU virt 的 RAM 从 0x40000000 开始；栈放在 0x44000000 向下生长。
+        a.mov_imm64(T0, 0x4400_0000);
+        a.mov_rr(SP, T0);
+        a.and_sp_16();
+        emit_relocate_static_strings(a, base, img, rt);
+    }
+
+    fn emit_start_epilogue<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        // 裸机没有进程退出；main 返回后停在当前指令。
+        let here = a.pos();
+        let p = a.jmp();
+        a.patch_branch(p, here as i64);
+    }
+
+    fn emit_write<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        // 直接轮询 PL011 UART 数据寄存器：QEMU virt 的 UART0 位于 0x09000000。
+        a.mov_imm64(T1, 0x0900_0000);
+        a.clear_r(T0);
+        let loop_pos = a.pos();
+        a.cmp_rr(T0, A2);
+        let j_done = a.jcc(Cond::Uge);
+        a.loadzx_byte_indexed(T2, A1, T0);
+        a.store_byte(T1, 0, T2);
+        a.inc_r(T0);
+        let p = a.jmp();
+        a.patch_branch(p, loop_pos as i64);
+        let here = a.pos();
+        a.patch_branch(j_done, here as i64);
+        a.ret();
+    }
+
+    fn emit_exit_panic<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        let here = a.pos();
+        let p = a.jmp();
+        a.patch_branch(p, here as i64);
     }
 }
 

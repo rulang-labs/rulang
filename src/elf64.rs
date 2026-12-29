@@ -25,6 +25,10 @@ pub struct ElfLayout {
     pub text_rva: usize,
     pub data_rva: usize,
     pub text_vsize: usize,
+    /// 裸机映像使用固定地址的 ET_EXEC，而不是带 ASLR 的 ET_DYN。
+    pub et_exec: bool,
+    /// ET_EXEC 的加载基址；ET_DYN 为 0。
+    pub image_base: usize,
 }
 
 pub const LAYOUT_X86_64: ElfLayout = ElfLayout {
@@ -33,6 +37,8 @@ pub const LAYOUT_X86_64: ElfLayout = ElfLayout {
     text_rva: 0x1000,
     data_rva: 0x10000,
     text_vsize: 0xE000,
+    et_exec: false,
+    image_base: 0,
 };
 
 pub const LAYOUT_AARCH64: ElfLayout = ElfLayout {
@@ -41,6 +47,19 @@ pub const LAYOUT_AARCH64: ElfLayout = ElfLayout {
     text_rva: 0x10000,
     data_rva: 0x30000,
     text_vsize: 0x1E000,
+    et_exec: false,
+    image_base: 0,
+};
+
+/// QEMU virt / AArch64 裸机布局：RAM 从 0x40000000 开始，栈顶在 0x44000000。
+pub const LAYOUT_AARCH64_NONE: ElfLayout = ElfLayout {
+    machine: 183,      // EM_AARCH64
+    align: 0x1000,
+    text_rva: 0x4000_1000,
+    data_rva: 0x4008_0000,
+    text_vsize: 0x7F000,
+    et_exec: true,
+    image_base: 0x4000_0000,
 };
 
 pub struct Elf64Builder {
@@ -53,6 +72,7 @@ pub struct Elf64Builder {
 impl Elf64Builder {
     pub fn new() -> Self { Self::with_layout(LAYOUT_X86_64) }
     pub fn for_aarch64() -> Self { Self::with_layout(LAYOUT_AARCH64) }
+    pub fn for_aarch64_none() -> Self { Self::with_layout(LAYOUT_AARCH64_NONE) }
 
     pub fn with_layout(layout: ElfLayout) -> Self {
         Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, layout }
@@ -81,9 +101,10 @@ impl Elf64Builder {
         if self.text.len() > l.text_vsize {
             return Err("native code exceeds .text virtual capacity".to_string());
         }
-        let data_off = l.text_rva + align_up(self.text.len(), l.align);
+        let file_text_off = l.text_rva - l.image_base;
+        let data_off = file_text_off + align_up(self.text.len(), l.align);
         let data_vsize = align_up(self.data.len(), l.align);
-        let text_filesz = l.text_rva + self.text.len();
+        let text_filesz = file_text_off + self.text.len();
         let text_memsz = align_up(text_filesz, l.align);
         let mut out = vec![0u8; data_off + data_vsize];
 
@@ -92,7 +113,7 @@ impl Elf64Builder {
         out[4] = 2; // EI_CLASS = ELFCLASS64
         out[5] = 1; // EI_DATA = ELFDATA2LSB
         out[6] = 1; // EI_VERSION
-        put_u16(&mut out, 16, 3); // ET_DYN（静态 PIE）
+        put_u16(&mut out, 16, if l.et_exec { 2 } else { 3 }); // ET_EXEC / ET_DYN
         put_u16(&mut out, 18, l.machine);
         put_u32(&mut out, 20, 1);
         put_u64(&mut out, 24, (l.text_rva + self.entry_offset) as u64);
@@ -102,12 +123,12 @@ impl Elf64Builder {
         put_u16(&mut out, 56, PHNUM as u16);
 
         // PT_LOAD #1：R+X，覆盖 ELF 头与 .text
-        write_phdr(&mut out, EHDR_SIZE, 1, 5, 0, 0, text_filesz, text_memsz, l.align);
+        write_phdr(&mut out, EHDR_SIZE, 1, 5, 0, l.image_base, text_filesz, text_memsz, l.align);
         // PT_LOAD #2：R+W，覆盖 .data
         write_phdr(&mut out, EHDR_SIZE + PHDR_SIZE, 1, 6, data_off, l.data_rva,
             self.data.len(), data_vsize, l.align);
 
-        out[l.text_rva..l.text_rva + self.text.len()].copy_from_slice(&self.text);
+        out[file_text_off..file_text_off + self.text.len()].copy_from_slice(&self.text);
         out[data_off..data_off + self.data.len()].copy_from_slice(&self.data);
         Ok(out)
     }
