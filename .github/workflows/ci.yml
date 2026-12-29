@@ -46,7 +46,7 @@ jobs:
         shell: bash
         run: ./target/debug/ruc test examples std
 
-      - name: ARM64 最小用例诊断
+      - name: ARM64 原生最小用例
         if: always()
         shell: bash
         run: |
