@@ -329,7 +329,7 @@ impl MachineCode for Arm64Asm {
         let s = phys(src);
         // SMULH X17, Xd, Xs；ASR X18, Xd, #63；若高 64 位不是低 64 位的符号扩展则溢出
         self.emit(0x9B407C00 | ((s as u32) << 16) | ((d as u32) << 5) | X17 as u32);
-        self.emit(0x93C0FC00 | ((d as u32) << 5) | X18 as u32);
+        self.emit(0x937FFC00 | ((d as u32) << 5) | X18 as u32); // ASR X18, Xd, #63
         self.emit(0xEB00001F | ((X18 as u32) << 16) | ((X17 as u32) << 5));
         let p = self.jcc(Cond::Ne);
         self.emit(0x9B007C00 | ((s as u32) << 16) | ((d as u32) << 5) | d as u32); // MUL
