@@ -50,6 +50,18 @@ jobs:
         shell: bash
         run: ./target/debug/ruc self-host
 
+  native-toolchain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python seed fixed point
+        run: python3 bootstrap/seed_py/verify.py
+
+      - name: Native compiler self-hosting
+        run: python3 bootstrap/native_x64/verify_seed.py
+
   linux-aarch64:
     runs-on: ubuntu-24.04-arm
     steps:

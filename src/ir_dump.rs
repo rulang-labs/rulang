@@ -26,13 +26,13 @@ pub fn dump_tokens(tokens: &[Token], json: bool) -> String {
     if json {
         let items: Vec<String> = tokens.iter().map(|t| {
             format!("{{\"kind\":\"{}\",\"text\":{},\"line\":{},\"col\":{}}}",
-                t.kind.name_zh(), json_escape(&t.lexeme), t.line, t.col)
+                t.kind.name(), json_escape(&t.lexeme), t.line, t.col)
         }).collect();
         format!("[{}]", items.join(","))
     } else {
-        let mut s = String::from("=== Token 流 ===\n");
+        let mut s = String::from("=== Token stream ===\n");
         for t in tokens {
-            s.push_str(&format!("{:>3}:{:<3}  {:<10} {}\n", t.line, t.col, t.kind.name_zh(), t.lexeme));
+            s.push_str(&format!("{:>3}:{:<3}  {:<10} {}\n", t.line, t.col, t.kind.name(), t.lexeme));
         }
         s
     }
@@ -46,7 +46,7 @@ pub fn dump_ast(prog: &Program, json: bool) -> String {
         }).collect();
         format!("[{}]", items.join(","))
     } else {
-        let mut s = String::from("=== AST（扁平 Arena，u32 索引）===\n");
+        let mut s = String::from("=== AST (flat Arena, u32 indices) ===\n");
         for (i, node) in prog.arena.iter().enumerate() {
             let (l, c) = prog.spans[i];
             s.push_str(&format!("#{:>4} {:>3}:{:<3} {:?}\n", i, l, c, node));
@@ -76,7 +76,7 @@ pub fn dump_bytecode(bc: &Bytecode, json: bool) -> String {
         format!("{{\"magic\":\"RUBC0001\",\"entry\":{},\"consts\":[{}],\"funcs\":[{}]}}",
             bc.entry, consts.join(","), funcs.join(","))
     } else {
-        let mut s = String::from("=== 常量池 ===\n");
+        let mut s = String::from("=== Constant pool ===\n");
         for (i, c) in bc.consts.iter().enumerate() {
             let t = match c {
                 Const::Int(v) => format!("int {}", v),
@@ -86,7 +86,7 @@ pub fn dump_bytecode(bc: &Bytecode, json: bool) -> String {
             };
             s.push_str(&format!("#{:>3}  {}\n", i, t));
         }
-        s.push_str("\n=== 函数（16B 定长 IR）===\n");
+        s.push_str("\n=== Functions (fixed 16-byte IR) ===\n");
         for (fi, f) in bc.funcs.iter().enumerate() {
             s.push_str(&format!("fn {}  [fi={}, params={}, locals={}, effects={:?}]\n",
                 f.name, fi, f.param_count, f.local_count, f.effects));
@@ -95,14 +95,14 @@ pub fn dump_bytecode(bc: &Bytecode, json: bool) -> String {
                     pc, Instr::mnemonic(ins.op), ins.a, ins.b, ins.c, ins.d));
             }
         }
-        s.push_str(&format!("\n入口函数索引：{}\n", bc.entry));
+        s.push_str(&format!("\nEntry function index: {}\n", bc.entry));
         s
     }
 }
 
 /// 简要符号表，方便 AI 快速了解可用函数与声明的能力。
 pub fn dump_symbols(prog: &Program) -> String {
-    let mut s = String::from("=== 符号表 ===\n");
+    let mut s = String::from("=== Symbol table ===\n");
     for &id in &prog.top {
         if let Node::Fn { name, params, ret, effects, is_test, .. } = prog.get(id) {
             let ps: Vec<String> = params.iter().map(|(n, t)| format!("{}: {}", n, t)).collect();

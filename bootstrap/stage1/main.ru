@@ -26,7 +26,7 @@ use std::fs;
 use std::assert;
 
 // 全局量：编译进隐藏初始化函数 `$init`，由 VM 在 main 之前执行
-let 版本标签 = "Stage1";
+let version_label = "Stage1";
 
 // ─────────────────────────── 词法分析 ───────────────────────────
 // Token 表示为一个 map：{"k": 类别号, "t": 文本, "p": 字符下标}
@@ -58,7 +58,7 @@ fn line_col(src: str, pos: int) -> list {
 
 fn fail_src(src: str, idx: int, msg: str) -> unit {
     let lc = line_col(src, idx);
-    println("错误：第 " + str(get(lc, 0)) + " 行第 " + str(get(lc, 1)) + " 列：词法错误：" + msg);
+    println("line " + str(get(lc, 0)) + ", column " + str(get(lc, 1)) + ": lexer: " + msg);
     exit(1);
 }
 
@@ -67,7 +67,7 @@ fn fail_at(st: map, tok_idx: int, msg: str) -> unit {
     var qi = tok_idx;
     if qi >= len(toks) { qi = len(toks) - 1; }
     let tk = get(toks, qi);
-    println("错误：第 " + str(get(tk, "l")) + " 行第 " + str(get(tk, "c")) + " 列：" + msg);
+    println("line " + str(get(tk, "l")) + ", column " + str(get(tk, "c")) + ": parser: " + msg);
     exit(1);
 }
 
@@ -85,7 +85,7 @@ fn flush_diags(st: map) -> unit {
         var qi = get(d, "pos");
         if qi >= len(toks) { qi = len(toks) - 1; }
         let tk = get(toks, qi);
-        println("错误：第 " + str(get(tk, "l")) + " 行第 " + str(get(tk, "c")) + " 列：" + get(d, "msg"));
+        println("line " + str(get(tk, "l")) + ", column " + str(get(tk, "c")) + ": semantic: " + get(d, "msg"));
         i = i + 1;
     }
     exit(1);
@@ -146,7 +146,7 @@ fn read_string(src: str, cs: list, i: int) -> map {
             break;
         }
         if c == "\n" {
-            fail_src(src, start, "字符串字面量不能跨行，使用 \\n 表示换行");
+            fail_src(src, start, "string literal cannot span lines; use `\\n` for a newline");
         }
         if c == "\\" {
             let e = at(cs, i + 1);
@@ -158,26 +158,26 @@ fn read_string(src: str, cs: list, i: int) -> map {
             else if e == "\\" { out = out + "\\"; i = i + 2; }
             else if e == "'" { out = out + "'"; i = i + 2; }
             else if e == "u" {
-                if at(cs, i + 2) != "{" { fail_src(src, i, "Unicode 转义格式为 \\u{十六进制}"); }
+                if at(cs, i + 2) != "{" { fail_src(src, i, "Unicode escape must use the form `\\u{hex}`"); }
                 var j = i + 3;
                 var hex = "";
                 while j < n && at(cs, j) != "}" {
                     hex = hex + at(cs, j);
                     j = j + 1;
                 }
-                if j >= n { fail_src(src, i, "Unicode 转义缺少右花括号 }"); }
+                if j >= n { fail_src(src, i, "Unicode escape is missing closing brace }"); }
                 let code = hex_to_int(hex);
-                if code < 0 { fail_src(src, i, "非法的 Unicode 码点 `" + hex + "`"); }
+                if code < 0 { fail_src(src, i, "invalid Unicode code point `" + hex + "`"); }
                 out = out + chr(code);
                 i = j + 1;
             }
-            else { fail_src(src, i, "未知转义 \\" + e); }
+            else { fail_src(src, i, "unknown escape \\" + e); }
         } else {
             out = out + c;
             i = i + 1;
         }
     }
-    if !closed { fail_src(src, start, "字符串未闭合，缺少引号"); }
+    if !closed { fail_src(src, start, "unterminated string literal; missing closing quote"); }
     return {"t": out, "next": i};
 }
 
@@ -205,14 +205,14 @@ fn read_char(src: str, cs: list, i: int) -> map {
             else if e == "'" { out = out + "'"; i = i + 2; }
             else if e == "\"" { out = out + "\""; i = i + 2; }
             else if e == "\\" { out = out + "\\"; i = i + 2; }
-            else { fail_src(src, i, "字符字面量中未知转义 \\" + e); }
+            else { fail_src(src, i, "unknown character literal escape \\" + e); }
         } else {
             out = out + c;
             i = i + 1;
         }
     }
     if !closed || len(out) != 1 {
-        fail_src(src, start, "字符字面量必须恰好包含一个字符");
+        fail_src(src, start, "character literal must contain exactly one character");
     }
     return {"t": out, "next": i};
 }
@@ -236,7 +236,7 @@ fn skip_block_comment(src: str, cs: list, i: int) -> int {
         let b = at(cs, i + 1);
         if a == "/" && b == "*" {
             depth = depth + 1;
-            if depth > 64 { fail_src(src, i, "块注释嵌套超过 64 层，请拆开书写"); }
+            if depth > 64 { fail_src(src, i, "block comment nesting exceeds 64 levels"); }
             i = i + 2;
         } else if a == "*" && b == "/" {
             depth = depth - 1;
@@ -246,7 +246,7 @@ fn skip_block_comment(src: str, cs: list, i: int) -> int {
             i = i + 1;
         }
     }
-    fail_src(src, start, "块注释未闭合，缺少 */");
+    fail_src(src, start, "unterminated block comment; expected */");
     return 0;
 }
 
@@ -274,9 +274,9 @@ fn read_number(src: str, cs: list, i: int) -> map {
             j = j + 1;
         }
     }
-    if digits == 0 { fail_src(src, start, "数字字面量缺少有效数字"); }
+    if digits == 0 { fail_src(src, start, "integer literal is missing digits"); }
     if at(cs, j) == "." && at(cs, j + 1) != "." {
-        fail_src(src, j, "暂不支持浮点数，请使用整数或比值表达");
+        fail_src(src, j, "floating-point literals are not supported; use integers or ratios");
     }
     return {"t": str(val), "next": j};
 }
@@ -354,7 +354,7 @@ fn tokenize(src: str) -> list {
                 body = body + ch;
                 j = j + 1;
             }
-            if !closed { fail_src(src, start, "属性 `#[` 未闭合"); }
+            if !closed { fail_src(src, start, "unterminated attribute; expected `#[`"); }
             push(out, tok(4, trim(body), start));
             i = j;
         } else if is_digit(c) {
@@ -395,7 +395,7 @@ fn tokenize(src: str) -> list {
             else if c == ";" { push(out, tok(32, ";", i)); i = i + 1; }
             else if c == ":" { push(out, tok(33, ":", i)); i = i + 1; }
             else if c == "." { push(out, tok(35, ".", i)); i = i + 1; }
-            else { fail_src(src, i, "无法识别的字符 " + c); }
+            else { fail_src(src, i, "unrecognized character " + c); }
         }
     }
     push(out, tok(99, "", n));
@@ -464,13 +464,13 @@ fn pc(st: map) -> int {
     return len(get(st, "code")) / 16;
 }
 
-// 常量池：首次出现顺序去重，tag 与值同时比较（与 Rust Const 枚举一致）
-fn intern(st: map, tag: int, v: any) -> int {
+// 常量池内部值统一存为文本；tag 决定写入 RUBC 时的真实类型。
+fn intern(st: map, tag: int, v: str) -> int {
     let cs = get(st, "consts");
     var i = 0;
     while i < len(cs) {
         let c = get(cs, i);
-        if get(c, "tag") == tag && type_of(get(c, "v")) == type_of(v) && get(c, "v") == v {
+        if get(c, "tag") == tag && get(c, "v") == v {
             return i;
         }
         i = i + 1;
@@ -480,9 +480,9 @@ fn intern(st: map, tag: int, v: any) -> int {
     let cb = get(st, "const_bytes");
     push(cb, tag);
     if tag == 0 {
-        push_i64(cb, v);
+        push_i64(cb, int(v));
     } else if tag == 1 {
-        if v { push(cb, 1); } else { push(cb, 0); }
+        if v == "true" { push(cb, 1); } else { push(cb, 0); }
     } else if tag == 2 {
         let raw = bytes_of(v);
         push_u32(cb, len(raw));
@@ -496,7 +496,7 @@ fn intern_str(st: map, s: str) -> int {
 }
 
 fn intern_int(st: map, n: int) -> int {
-    return intern(st, 0, n);
+    return intern(st, 0, str(n));
 }
 
 fn find_const(st: map, s: str) -> int {
@@ -509,7 +509,7 @@ fn find_const(st: map, s: str) -> int {
         }
         i = i + 1;
     }
-    fail_at(st, 0, "内部错误：找不到副作用常量 " + s);
+    fail_at(st, 0, "internal error: missing capability constant " + s);
     return -1;
 }
 
@@ -577,6 +577,7 @@ fn init_builtins() -> map {
         ["std::io::print", 1, 1], ["std::io::println", 0, 999999999],
         ["std::io::input", 0, 1], ["std::io::args", 0, 0], ["std::io::exit", 0, 1],
         ["std::fs::read_file", 1, 1], ["std::fs::write_file", 2, 2],
+        ["std::fs::read_bytes", 1, 1],
         ["std::fs::write_bytes", 2, 2], ["std::fs::append_file", 2, 2],
         ["std::fs::exists", 1, 1], ["std::fs::list_dir", 1, 1],
         ["std::fs::mkdir", 1, 1], ["std::fs::remove", 1, 1],
@@ -669,6 +670,7 @@ fn init_builtins() -> map {
 
 // 与 Stage 0 sema::infer_type 的返回类型分支严格对齐（仅规范名命中，短别名回落 any）
 fn builtin_ret_type(name: str) -> str {
+    if name == "std::fs::read_bytes" { return "bytes"; }
     if name == "std::str::join" || name == "std::encoding::hex_encode"
         || name == "std::core::to_str" || name == "std::encoding::base64_encode"
         || name == "std::hash::sha256" || name == "std::hash::fnv1a"
@@ -716,21 +718,25 @@ fn at_op(st: map, s: str) -> bool {
 
 fn expect_kw(st: map, w: str) -> unit {
     if !at_kw(st, w) {
-        fail_at(st, get(st, "pos"), "语法错误：期望关键字 " + w + "，却遇到 " + text(st));
+        fail_at(st, get(st, "pos"), "expected keyword " + w + ", found " + token_desc(st));
     }
     bump(st);
 }
 
 fn expect_op(st: map, s: str) -> unit {
     if !at_op(st, s) {
-        fail_at(st, get(st, "pos"), "语法错误：期望 " + s + "，却遇到 " + text(st));
+        fail_at(st, get(st, "pos"), "expected `" + s + "`, found " + token_desc(st));
     }
     bump(st);
 }
 
 fn expect_ident(st: map) -> str {
+    return expect_ident_as(st, "identifier");
+}
+
+fn expect_ident_as(st: map, expected: str) -> str {
     if kind(st) != 1 {
-        fail_at(st, get(st, "pos"), "语法错误：期望标识符，却遇到 " + text(st));
+        fail_at(st, get(st, "pos"), "expected " + expected + ", found " + token_desc(st));
         return "";
     }
     return get(bump(st), "t");
@@ -740,7 +746,7 @@ fn parse_path_name(st: map) -> str {
     var s = expect_ident(st);
     while at_op(st, "::") {
         bump(st);
-        s = s + "::" + expect_ident(st);
+        s = s + "::" + expect_ident_as(st, "identifier after module path");
     }
     return s;
 }
@@ -832,7 +838,7 @@ fn bin_opcode(op: str) -> int {
     if op == "<=" { return 17; }
     if op == ">" { return 18; }
     if op == ">=" { return 19; }
-    panic("未知二元运算符 " + op);
+    panic("unknown binary operator " + op);
     return 0;
 }
 
@@ -896,7 +902,7 @@ fn compile_var_load(st: map, name: str, at: int) -> str {
     }
     let ty = tlookup(st, name);
     if ty == "" {
-        add_diag(st, at, "未定义的变量 `" + name + "`");
+        add_diag(st, at, "undefined variable `" + name + "`");
     }
     return ty;
 }
@@ -966,7 +972,7 @@ fn compile_prefix(st: map) -> str {
         var name = get(bump(st), "t");
         while at_op(st, "::") {
             bump(st);
-            name = name + "::" + expect_ident(st);
+            name = name + "::" + expect_ident_as(st, "identifier after module path");
         }
         if at_op(st, "(") {
             bump(st);
@@ -983,7 +989,7 @@ fn compile_prefix(st: map) -> str {
                 let f = get(funcs, resolved);
                 let want = get(f, "params");
                 if argc != want {
-                    add_diag(st, at, "调用 `" + name + "` 需要 " + str(want) + " 个参数，实际给了 " + str(argc));
+                    add_diag(st, at, "call to `" + name + "` expects " + str(want) + " arguments, got " + str(argc));
                 }
                 ty = get(f, "ret");
             } else {
@@ -995,24 +1001,24 @@ fn compile_prefix(st: map) -> str {
                     if argc < mn || argc > mx {
                         var expect = "";
                         if mn == mx { expect = "" + str(mn); } else { expect = "" + str(mn) + ".." + str(mx); }
-                        add_diag(st, at, "内置函数 `" + name + "` 需要 " + expect + " 个参数，实际给了 " + str(argc));
+                        add_diag(st, at, "built-in `" + name + "` expects " + expect + " args, got " + str(argc));
                     }
                     ty = builtin_ret_type(resolved);
                 } else {
-                    add_diag(st, at, "未定义的函数 `" + name + "`（可用 `ruc ir` 查看符号表）");
+                    add_diag(st, at, "undefined function `" + name + "` (use `ruc ir --symbols` to inspect available functions)");
                     ty = "";
                 }
             }
             let ni = intern_str(st, resolved);
             emit(st, 27, 0, ni, argc);
         } else if contains(name, "::") {
-            fail_at(st, at, "语法错误：`" + name + "` 是模块路径，只能用于函数调用，例如 `" + name + "()`");
+            fail_at(st, at, "`" + name + "` is a module path and can only be used for function calls, for example `" + name + "()`");
             return "";
         } else {
             ty = compile_var_load(st, name, at);
         }
     } else {
-        fail_at(st, at, "语法错误：无法解析的表达式：" + t);
+        fail_at(st, at, "expected an expression, found " + token_desc(st));
         return "";
     }
     while at_op(st, "[") {
@@ -1027,7 +1033,7 @@ fn compile_prefix(st: map) -> str {
 
 fn compile_lvalue(st: map, no_final_index: bool) -> str {
     let at = get(st, "pos");
-    let name = expect_ident(st);
+    let name = expect_ident_as(st, "variable name");
     var ty = compile_var_load(st, name, at);
     while at_op(st, "[") {
         bump(st);
@@ -1044,32 +1050,32 @@ fn compile_lvalue(st: map, no_final_index: bool) -> str {
 }
 
 fn compile_var_decl(st: map, mutable: bool, is_init_global: bool, at: int) -> unit {
-    let name = expect_ident(st);
+    let name = expect_ident_as(st, "variable name");
     var ty = "";
     if at_op(st, ":") {
         bump(st);
-        ty = expect_ident(st);
+        ty = expect_ident_as(st, "type name");
     }
     var it_ty = "";
     if at_op(st, "=") {
         bump(st);
         it_ty = compile_range(st);
     } else {
-        if !mutable { fail_at(st, at, "语法错误：`let " + name + "` 必须给出初始值"); }
+        if !mutable { fail_at(st, at, "`let " + name + "` requires an initializer"); }
         emit(st, 1, 0, intern_int(st, 0), 0);
         it_ty = "int";
     }
     expect_op(st, ";");
     if is_init_global {
         if ty != "" && it_ty != "" && !type_compatible(ty, it_ty) {
-            add_diag(st, at, "全局量类型标注为 `" + ty + "`，但初始值类型是 `" + it_ty + "`");
+            add_diag(st, at, "global type annotation is `" + ty + "`, but initializer has type `" + it_ty + "`");
         }
     } else {
         if ty != "" && !known_type(ty) {
-            add_diag(st, at, "未知类型 `" + ty + "`");
+            add_diag(st, at, "unknown type `" + ty + "`");
         }
         if ty != "" && it_ty != "" && !type_compatible(ty, it_ty) {
-            add_diag(st, at, "变量 `" + name + "` 标注为 `" + ty + "`，但初始值是 `" + it_ty + "`");
+            add_diag(st, at, "variable `" + name + "` is annotated as `" + ty + "`, but its initializer has type `" + it_ty + "`");
         }
         var declared = ty;
         if declared == "" {
@@ -1078,12 +1084,9 @@ fn compile_var_decl(st: map, mutable: bool, is_init_global: bool, at: int) -> un
         tdeclare(st, name, declared);
     }
     let g = get(st, "globals");
-    if has(g, name) {
-        emit(st, 5, 0, get(g, name), 0);
-    } else {
-        let slot = declare_local(st, name);
-        emit(st, 3, slot, 0, 0);
-    }
+    // 局部声明始终创建新槽位，允许遮蔽全局名字。
+    let slot = declare_local(st, name);
+    emit(st, 3, slot, 0, 0);
     if is_init_global && len(get(st, "scopes")) == 1 {
         // 顶层全局量：名字常量入池，把刚生成的 STORE 改写成 GSTORE
         let ci = intern_str(st, name);
@@ -1098,6 +1101,7 @@ fn compile_var_decl(st: map, mutable: bool, is_init_global: bool, at: int) -> un
         set(code, off + 5, (ci / 256) % 256);
         set(code, off + 6, (ci / 65536) % 256);
         set(code, off + 7, (ci / 16777216) % 256);
+        del(get(get(st, "scopes"), len(get(st, "scopes")) - 1), name);
     }
 }
 
@@ -1118,7 +1122,7 @@ fn compile_stmt(st: map) -> unit {
         let cond_at = get(st, "pos");
         let ct = compile_range(st);
         if ct != "" && !type_compatible("bool", ct) {
-            add_diag(st, cond_at, "此处需要 `bool` 类型，但表达式是 `" + ct + "`");
+            add_diag(st, cond_at, "expected type `bool` here, but expression has type `" + ct + "`");
         }
         let jf = pc(st);
         emit(st, 25, 0, 0, 0);
@@ -1163,7 +1167,7 @@ fn compile_stmt(st: map) -> unit {
         let cond_at = get(st, "pos");
         let ct = compile_range(st);
         if ct != "" && !type_compatible("bool", ct) {
-            add_diag(st, cond_at, "此处需要 `bool` 类型，但表达式是 `" + ct + "`");
+            add_diag(st, cond_at, "expected type `bool` here, but expression has type `" + ct + "`");
         }
         let jf = pc(st);
         emit(st, 25, 0, 0, 0);
@@ -1200,7 +1204,7 @@ fn compile_stmt(st: map) -> unit {
         expect_kw(st, "in");
         let it_ty = compile_range(st);
         if it_ty != "" && it_ty != "list" && it_ty != "str" && it_ty != "bytes" && it_ty != "map" {
-            add_diag(st, at, "`for` 只能遍历 list/str/bytes/map，得到的是 `" + it_ty + "`");
+            add_diag(st, at, "`for` can only iterate over list/str/bytes/map, got `" + it_ty + "`");
         }
         let iter_slot = declare_local(st, "$iter");
         emit(st, 3, iter_slot, 0, 0);
@@ -1263,7 +1267,7 @@ fn compile_stmt(st: map) -> unit {
             expect_op(st, ";");
             let cur = get(st, "cur_ret");
             if cur != "" && vt != "" && !type_compatible(cur, vt) {
-                add_diag(st, at, "函数声明返回 `" + cur + "`，但 `return` 的表达式类型是 `" + vt + "`");
+                add_diag(st, at, "function declares return type `" + cur + "`, but `return` expression has type `" + vt + "`");
             }
         }
         set(st, "has_return", true);
@@ -1292,30 +1296,28 @@ fn compile_stmt(st: map) -> unit {
         let q = get(st, "pos");
         let is_plain = get(get(toks, q + 1), "k") == 15;
         if is_plain {
-            let name = expect_ident(st);
+            let name = expect_ident_as(st, "variable name");
             expect_op(st, "=");
             let tt = tlookup(st, name);
             if tt == "" {
-                add_diag(st, at, "未定义的变量 `" + name + "`");
+                add_diag(st, at, "undefined variable `" + name + "`");
             }
             let vt = compile_range(st);
             expect_op(st, ";");
             if tt != "" && vt != "" && !type_compatible(tt, vt) {
-                add_diag(st, at, "不能把 `" + vt + "` 赋值给 `" + tt + "` 类型的目标");
+                add_diag(st, at, "cannot assign `" + vt + "` to a target of type `" + tt + "`");
             }
             emit(st, 7, 0, 0, 0);
             let g = get(st, "globals");
-            if has(g, name) {
+            let slot = find_local(st, name);
+            if slot >= 0 {
+                emit(st, 3, slot, 0, 0);
+            } else if has(g, name) {
                 emit(st, 5, 0, get(g, name), 0);
             } else {
-                let slot = find_local(st, name);
-                if slot >= 0 {
-                    emit(st, 3, slot, 0, 0);
-                } else {
-                    let ci = intern_str(st, name);
-                    set(g, name, ci);
-                    emit(st, 5, 0, ci, 0);
-                }
+                let ci = intern_str(st, name);
+                set(g, name, ci);
+                emit(st, 5, 0, ci, 0);
             }
             emit(st, 6, 0, 0, 0);
         } else {
@@ -1324,7 +1326,7 @@ fn compile_stmt(st: map) -> unit {
             let vt = compile_range(st);
             expect_op(st, ";");
             if tt != "" && vt != "" && !type_compatible(tt, vt) {
-                add_diag(st, at, "不能把 `" + vt + "` 赋值给 `" + tt + "` 类型的目标");
+                add_diag(st, at, "cannot assign `" + vt + "` to a target of type `" + tt + "`");
             }
             emit(st, 22, 0, 0, 0);
             emit(st, 6, 0, 0, 0);
@@ -1395,10 +1397,10 @@ fn skip_needs(st: map) -> unit {
 fn compile_fn(st: map) -> unit {
     let at = get(st, "pos");
     expect_kw(st, "fn");
-    let name = expect_ident(st);
+    let name = expect_ident_as(st, "function name");
     // 与 Stage 0 一致：先 intern 函数名，再 intern 副作用名，再编译函数体
     let name_idx = intern_str(st, name);
-    set(st, "code", []);
+    set(st, "code", bytes_of(""));
     set(st, "slots", 0);
     set(st, "scopes", [{}]);
     set(st, "tscopes", [copy_map(get(st, "sema_globals"))]);
@@ -1408,9 +1410,9 @@ fn compile_fn(st: map) -> unit {
     expect_op(st, "(");
     var params = 0;
     while !at_op(st, ")") {
-        let pname = expect_ident(st);
+        let pname = expect_ident_as(st, "parameter name");
         expect_op(st, ":");
-        let pty = expect_ident(st);
+        let pty = expect_ident_as(st, "parameter type");
         declare_local(st, pname);
         tdeclare(st, pname, pty);
         params = params + 1;
@@ -1420,7 +1422,7 @@ fn compile_fn(st: map) -> unit {
     var ret_ty = "";
     if at_op(st, "->") {
         bump(st);
-        ret_ty = expect_ident(st);
+        ret_ty = expect_ident_as(st, "return type");
     }
     set(st, "cur_ret", ret_ty);
     expect_op(st, "{");
@@ -1439,7 +1441,7 @@ fn compile_fn(st: map) -> unit {
     }
     expect_op(st, "}");
     if ret_ty != "" && ret_ty != "unit" && !get(st, "has_return") {
-        add_diag(st, at, "函数 `" + name + "` 声明返回 `" + ret_ty + "`，但函数体中没有 `return` 语句");
+        add_diag(st, at, "function `" + name + "` declares return type `" + ret_ty + "` but its body has no `return` statement");
     }
     emit(st, 33, 0, 0, 0);
     emit(st, 28, 0, 0, 0);
@@ -1468,7 +1470,7 @@ fn scan_top_items(st: map) -> list {
         } else if k == 32 {
             q = q + 1;
         } else if k == 4 {
-            if t != "test" { fail_at(st, q, "语法错误：暂不支持属性 `#[" + t + "]`，仅支持 `#[test]`"); }
+            if t != "test" { fail_at(st, q, "attribute `#[" + t + "]` is not supported; only `#[test]` is supported"); }
             pending_test = true;
             q = q + 1;
         } else if k == 1 && t == "use" {
@@ -1520,7 +1522,8 @@ fn scan_top_items(st: map) -> list {
             push(out, {"kind": "fn", "pos": start, "is_test": pending_test, "name": fname});
             pending_test = false;
         } else {
-            fail_at(st, q, "语法错误：顶层只允许 `use`、`fn`、`let`、`var`，却遇到 " + t);
+            set(st, "pos", q);
+            fail_at(st, q, "only `use`, `fn`, `let`, and `var` are allowed at top level; found " + token_desc(st));
         }
     }
     return out;
@@ -1538,17 +1541,17 @@ fn collect_symbols(st: map, items: list) -> unit {
             set(st, "pos", get(it, "pos"));
             let at = get(st, "pos");
             bump(st); // let / var
-            let name = expect_ident(st);
+            let name = expect_ident_as(st, "variable name");
             var ty = "any";
             if at_op(st, ":") {
                 bump(st);
-                ty = expect_ident(st);
+                ty = expect_ident_as(st, "type name");
                 if !known_type(ty) {
-                    add_diag(st, at, "未知类型 `" + ty + "`");
+                    add_diag(st, at, "unknown type `" + ty + "`");
                 }
             }
             if has(globs, name) {
-                add_diag(st, at, "全局量 `" + name + "` 重复定义");
+                add_diag(st, at, "global variable `" + name + "` is already defined");
             }
             set(globs, name, ty);
         } else if kind == "fn" {
@@ -1556,16 +1559,16 @@ fn collect_symbols(st: map, items: list) -> unit {
             let at = get(st, "pos");
             let is_test = get(it, "is_test");
             expect_kw(st, "fn");
-            let name = expect_ident(st);
+            let name = expect_ident_as(st, "function name");
             expect_op(st, "(");
             var params = 0;
             let pdesc = [];
             while !at_op(st, ")") {
-                let pname = expect_ident(st);
+                let pname = expect_ident_as(st, "parameter name");
                 expect_op(st, ":");
-                let pty = expect_ident(st);
+                let pty = expect_ident_as(st, "parameter type");
                 if !known_type(pty) {
-                    add_diag(st, at, "函数 `" + name + "` 的参数 `" + pname + "` 类型 `" + pty + "` 未知");
+                    add_diag(st, at, "function `" + name + "` has parameter `" + pname + "` with unknown type `" + pty + "`");
                 }
                 push(pdesc, pname + ": " + pty);
                 params = params + 1;
@@ -1575,13 +1578,13 @@ fn collect_symbols(st: map, items: list) -> unit {
             var ret = "";
             if at_op(st, "->") {
                 bump(st);
-                ret = expect_ident(st);
+                ret = expect_ident_as(st, "return type");
                 if !known_type(ret) {
-                    add_diag(st, at, "函数 `" + name + "` 的返回类型 `" + ret + "` 未知");
+                    add_diag(st, at, "function `" + name + "` has unknown return type `" + ret + "`");
                 }
             }
             if has(funcs, name) {
-                add_diag(st, at, "函数 `" + name + "` 重复定义");
+                add_diag(st, at, "function `" + name + "` is already defined");
             }
             expect_op(st, "{");
             let effs = scan_needs(st);
@@ -1589,7 +1592,7 @@ fn collect_symbols(st: map, items: list) -> unit {
             while ei < len(effs) {
                 let eff = get(effs, ei);
                 if !known_effect(eff) {
-                    add_diag(st, at, "函数 `" + name + "` 声明了未知能力 `" + eff + "`");
+                    add_diag(st, at, "function `" + name + "` declares unknown capability `" + eff + "`");
                 }
                 ei = ei + 1;
             }
@@ -1607,12 +1610,12 @@ fn compile_program(st: map) -> unit {
         let it = get(items, i);
         if get(it, "kind") == "use" {
             set(st, "pos", get(it, "pos"));
-            let at = get(st, "pos");
             expect_kw(st, "use");
             let path = parse_path_name(st);
             expect_op(st, ";");
+            let at = get(st, "pos");
             if !known_effect(path) && !starts_with(path, "std::") {
-                add_diag(st, at, "未知标准库模块 `" + path + "`");
+                add_diag(st, at, "unknown standard library module `" + path + "`");
             }
             let uses = get(st, "uses");
             set(uses, path, true);
@@ -1631,7 +1634,7 @@ fn compile_program(st: map) -> unit {
     }
     // 全局初始化放进隐藏函数 `$init`，在所有函数之前编译
     if has_global {
-        set(st, "code", []);
+        set(st, "code", bytes_of(""));
         set(st, "slots", 0);
         set(st, "scopes", [{}]);
         set(st, "tscopes", [copy_map(get(st, "sema_globals"))]);
@@ -1714,11 +1717,11 @@ fn token_kind_name(k: int, t: str) -> str {
             || t == "true" || t == "false" {
             return t;
         }
-        return "标识符";
+        return "identifier";
     }
-    if k == 2 { return "整数"; }
-    if k == 3 { return "字符串"; }
-    if k == 4 { return "属性"; }
+    if k == 2 { return "integer"; }
+    if k == 3 { return "string"; }
+    if k == 4 { return "attribute"; }
     if k == 10 { return "+"; }
     if k == 11 { return "-"; }
     if k == 12 { return "*"; }
@@ -1747,8 +1750,18 @@ fn token_kind_name(k: int, t: str) -> str {
     if k == 35 { return "."; }
     if k == 36 { return ".."; }
     if k == 37 { return "->"; }
-    if k == 99 { return "文件结尾"; }
-    return "未知";
+    if k == 99 { return "end of file"; }
+    return "unknown";
+}
+
+fn token_desc(st: map) -> str {
+    let k = kind(st);
+    let t = text(st);
+    let name = token_kind_name(k, t);
+    if name == "identifier" || name == "integer" || name == "string" {
+        return name + " `" + t + "`";
+    }
+    return "`" + name + "`";
 }
 
 fn opcode_name(op: int) -> str {
@@ -1814,7 +1827,7 @@ fn dump_bytecode_json(st: map) -> str {
         if tag == 0 {
             push(parts, "{\"tag\":\"int\",\"value\":" + str(v) + "}");
         } else if tag == 1 {
-            if v { push(parts, "{\"tag\":\"bool\",\"value\":true}"); }
+            if v == "true" { push(parts, "{\"tag\":\"bool\",\"value\":true}"); }
             else { push(parts, "{\"tag\":\"bool\",\"value\":false}"); }
         } else if tag == 2 {
             push(parts, "{\"tag\":\"str\",\"value\":" + json_escape(v) + "}");
@@ -1866,7 +1879,7 @@ fn dump_bytecode_json(st: map) -> str {
 fn dump_symbols_text(st: map) -> str {
     let items = scan_top_items(st);
     let funcs = get(st, "sema_funcs");
-    let parts = ["=== 符号表 ===\n"];
+    let parts = ["=== Symbol table ===\n"];
     var i = 0;
     while i < len(items) {
         let it = get(items, i);
@@ -1908,7 +1921,7 @@ fn main() {
     needs { std::io, std::fs }
     let argv = args();
     if len(argv) == 0 {
-        println("用法：stage1 <build|check|ir> <file.ru> ...");
+        println("usage: stage1 <build|check|ir> <file.ru> ...");
         exit(1);
     }
     let first = get(argv, 0);
@@ -1921,7 +1934,7 @@ fn main() {
     if first == "build" || first == "check" || first == "ir" {
         mode = first;
         if len(argv) < 2 {
-            println("错误：用法：stage1 <build|check|ir> <file.ru> ...");
+            println("error: usage: stage1 <build|check|ir> <file.ru> ...");
             exit(1);
         }
         in_path = get(argv, 1);
@@ -1934,7 +1947,7 @@ fn main() {
                 if a == "-o" || a == "--output" {
                     ai = ai + 1;
                     if ai >= len(argv) {
-                        println("错误：-o 缺少路径");
+                        println("error: -o requires a path");
                         exit(1);
                     }
                     out_path = get(argv, ai);
@@ -1948,7 +1961,7 @@ fn main() {
                 if a == "--json" { ir_json = true; }
                 else if a == "--symbols" { ir_symbols = true; }
                 else {
-                    println("错误：未知 ir 选项 `" + a + "`");
+                    println("error: unknown ir option `" + a + "`");
                     exit(1);
                 }
                 ai = ai + 1;
@@ -1968,9 +1981,9 @@ fn main() {
         "toks": toks,
         "pos": 0,
         "consts": [],
-        "const_bytes": [],
+        "const_bytes": bytes_of(""),
         "funcs": [],
-        "code": [],
+        "code": bytes_of(""),
         "slots": 0,
         "scopes": [],
         "globals": {},
@@ -1995,11 +2008,11 @@ fn main() {
             print(dump_bytecode_json(st));
             return;
         }
-        println("错误：Stage1 的 ir 仅支持 --json 或 --symbols（AST 文本导出尚未自托管）");
+        println("error: Stage1 ir supports only --json and --symbols (AST text export is not self-hosted yet)");
         exit(1);
     }
     if check_only {
-        println("检查通过：" + in_path + "（" + str(len(toks)) + " 个 Token）");
+        println("check passed: " + in_path + " (" + str(len(toks)) + " tokens)");
         return;
     }
 
@@ -2041,13 +2054,13 @@ fn main() {
         fi = fi + 1;
     }
     write_bytes(out_path, out);
-    println(版本标签 + " 已生成 " + out_path + "（" + str(len(out)) + " 字节）");
+    println(version_label + " built " + out_path + " (" + str(len(out)) + " bytes)");
 }
 
 // ─────────────────────────── 自检用例 ───────────────────────────
 
 #[test]
-fn 自检词法() {
+fn test_lexer() {
     let ts = tokenize("0x10 + 1_000 + '中'");
     assert::eq(get(get(ts, 0), "t"), "16");
     assert::eq(get(get(ts, 2), "t"), "1000");

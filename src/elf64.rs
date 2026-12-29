@@ -79,7 +79,7 @@ impl Elf64Builder {
     pub fn build(&self) -> Result<Vec<u8>, String> {
         let l = self.layout;
         if self.text.len() > l.text_vsize {
-            return Err("原生代码超过 .text 虚拟容量".to_string());
+            return Err("native code exceeds .text virtual capacity".to_string());
         }
         let data_off = l.text_rva + align_up(self.text.len(), l.align);
         let data_vsize = align_up(self.data.len(), l.align);

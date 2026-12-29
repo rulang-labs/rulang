@@ -101,7 +101,7 @@ impl PeBuilder {
     /// 生成完整 PE64 字节流。
     pub fn build(&self) -> Result<Vec<u8>, String> {
         if self.text.len() > TEXT_VSIZE {
-            return Err("原生代码超过 60 KB 的 .text 虚拟容量".to_string());
+            return Err("native code exceeds 60 KB .text virtual capacity".to_string());
         }
         let text_rawsize = align_up(self.text.len(), FILE_ALIGN);
         let data_vsize = align_up(self.data.len(), SECTION_ALIGN);

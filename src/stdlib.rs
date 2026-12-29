@@ -22,6 +22,7 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::io::input", 0, 1), ("std::io::args", 0, 0), ("std::io::exit", 0, 1),
     // std::fs
     ("std::fs::read_file", 1, 1), ("std::fs::write_file", 2, 2),
+    ("std::fs::read_bytes", 1, 1),
     ("std::fs::write_bytes", 2, 2),
     ("std::fs::append_file", 2, 2), ("std::fs::exists", 1, 1),
     ("std::fs::list_dir", 1, 1), ("std::fs::mkdir", 1, 1), ("std::fs::remove", 1, 1),
@@ -139,7 +140,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
     // 参数个数防御性校验（正常已由 sema 检查）
     if let Some(&(_, min, max)) = BUILTIN_SPECS.iter().find(|(n, _, _)| *n == name) {
         if args.len() < min || args.len() > max {
-            return Err(format!("内置函数 `{}` 参数个数不匹配", name));
+            return Err(format!("builtin `{}` argument count mismatch", name));
         }
     }
     let a = args;
@@ -155,7 +156,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             if a.len() == 1 { vm.emit(&a[0].to_display()); }
             io::stdout().flush().ok();
             let mut s = String::new();
-            io::stdin().read_line(&mut s).map_err(|e| format!("读取输入失败：{}", e))?;
+            io::stdin().read_line(&mut s).map_err(|e| format!("failed to read input: {}", e))?;
             Ok(Value::str(s.trim_end_matches(['\r', '\n'])))
         }
         "std::io::args" => Ok(Value::list(vm.args.iter().map(|s| Value::str(s.clone())).collect())),
@@ -165,39 +166,44 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         }
 
         // ── std::fs ──
+        "std::fs::read_bytes" => {
+            let p = a[0].as_str()?;
+            let raw = std_fs::read(&p).map_err(|e| format!("failed to read file `{}`: {}", p, e))?;
+            Ok(Value::bytes(raw))
+        }
         "std::fs::read_file" => {
             let p = a[0].as_str()?;
-            let s = std_fs::read_to_string(&p).map_err(|e| format!("读取文件 `{}` 失败：{}", p, e))?;
+            let s = std_fs::read_to_string(&p).map_err(|e| format!("failed to read file `{}`: {}", p, e))?;
             Ok(Value::str(s))
         }
         "std::fs::write_file" => {
             let p = a[0].as_str()?;
             let s = a[1].to_display();
-            std_fs::write(&p, s.as_bytes()).map_err(|e| format!("写入文件 `{}` 失败：{}", p, e))?;
+            std_fs::write(&p, s.as_bytes()).map_err(|e| format!("failed to write file `{}`: {}", p, e))?;
             Ok(Value::Int(s.len() as i64))
         }
         "std::fs::write_bytes" => {
             let p = a[0].as_str()?;
             let raw = match &a[1] {
                 Value::Bytes(b) => b.borrow().clone(),
-                other => return Err(format!("write_bytes 需要 bytes，实际是 `{}`", other.type_name())),
+                other => return Err(format!("write_bytes expects bytes, got `{}`", other.type_name())),
             };
-            std_fs::write(&p, &raw).map_err(|e| format!("写入文件 `{}` 失败：{}", p, e))?;
+            std_fs::write(&p, &raw).map_err(|e| format!("failed to write file `{}`: {}", p, e))?;
             Ok(Value::Int(raw.len() as i64))
         }
         "std::fs::append_file" => {
             let p = a[0].as_str()?;
             let s = a[1].to_display();
             let mut f = std_fs::OpenOptions::new().create(true).append(true).open(&p)
-                .map_err(|e| format!("追加文件 `{}` 失败：{}", p, e))?;
-            f.write_all(s.as_bytes()).map_err(|e| format!("追加文件 `{}` 失败：{}", p, e))?;
+                .map_err(|e| format!("failed to append to file `{}`: {}", p, e))?;
+            f.write_all(s.as_bytes()).map_err(|e| format!("failed to append to file `{}`: {}", p, e))?;
             Ok(Value::Int(s.len() as i64))
         }
         "std::fs::exists" => Ok(Value::Bool(Path::new(&a[0].as_str()?).exists())),
         "std::fs::list_dir" => {
             let p = a[0].as_str()?;
             let mut names: Vec<String> = std_fs::read_dir(&p)
-                .map_err(|e| format!("列出目录 `{}` 失败：{}", p, e))?
+                .map_err(|e| format!("failed to list directory `{}`: {}", p, e))?
                 .filter_map(|e| e.ok().and_then(|e| e.file_name().into_string().ok()))
                 .collect();
             names.sort(); // 确定性顺序
@@ -205,7 +211,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         }
         "std::fs::mkdir" => {
             let p = a[0].as_str()?;
-            std_fs::create_dir_all(&p).map_err(|e| format!("创建目录 `{}` 失败：{}", p, e))?;
+            std_fs::create_dir_all(&p).map_err(|e| format!("failed to create directory `{}`: {}", p, e))?;
             Ok(Value::Unit)
         }
         "std::fs::remove" => {
@@ -215,7 +221,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             } else {
                 std_fs::remove_file(&p)
             }
-            .map_err(|e| format!("删除 `{}` 失败：{}", p, e))?;
+            .map_err(|e| format!("failed to remove `{}`: {}", p, e))?;
             Ok(Value::Unit)
         }
 
@@ -225,7 +231,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             Value::Bytes(b) => b.borrow().len() as i64,
             Value::List(l) => l.borrow().len() as i64,
             Value::Map(m) => m.borrow().len() as i64,
-            other => return Err(format!("`{}` 不支持 len()", other.type_name())),
+            other => return Err(format!("`{}` does not support len()", other.type_name())),
         })),
         "std::str::split" => {
             let s = a[0].as_str()?;
@@ -241,7 +247,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let sep = a[1].as_str()?;
             let items = match &a[0] {
                 Value::List(l) => l.borrow().iter().map(|v| v.to_display()).collect::<Vec<_>>(),
-                other => return Err(format!("join 第一个参数需要 list，实际是 `{}`", other.type_name())),
+                other => return Err(format!("join expects a list as its first argument, got `{}`", other.type_name())),
             };
             Ok(Value::str(items.join(&sep)))
         }
@@ -288,7 +294,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                     let st = start.min(e);
                     Ok(Value::bytes(b[st..e].to_vec()))
                 }
-                other => Err(format!("slice 不支持 `{}`", other.type_name())),
+                other => Err(format!("slice does not support `{}`", other.type_name())),
             }
         }
         "std::str::chars" => Ok(Value::list(
@@ -298,12 +304,12 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::str::ends_with" => Ok(Value::Bool(a[0].as_str()?.ends_with(&a[1].as_str()?))),
         "std::str::ord" => {
             let s = a[0].as_str()?;
-            let c = s.chars().next().ok_or("ord 需要非空字符串")?;
+            let c = s.chars().next().ok_or("ord requires a non-empty string")?;
             Ok(Value::Int(c as i64))
         }
         "std::str::chr" => {
             let i = a[0].as_int()?;
-            let c = char::from_u32(i as u32).ok_or("chr 参数不是合法 Unicode 码点")?;
+            let c = char::from_u32(i as u32).ok_or("chr argument is not a valid Unicode code point")?;
             Ok(Value::str(c.to_string()))
         }
 
@@ -311,17 +317,17 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::bytes::from_str" => Ok(Value::bytes(a[0].to_display().into_bytes())),
         "std::bytes::to_str" => match &a[0] {
             Value::Bytes(b) => Ok(Value::str(String::from_utf8_lossy(&b.borrow()).to_string())),
-            other => Err(format!("to_str 需要 bytes，实际是 `{}`", other.type_name())),
+            other => Err(format!("to_str expects bytes, got `{}`", other.type_name())),
         },
         "std::bytes::push" => match &a[0] {
             Value::Bytes(b) => {
                 let v = a[1].as_int()?;
-                if !(0..=255).contains(&v) { return Err("字节值必须在 0..255".to_string()); }
+                if !(0..=255).contains(&v) { return Err("byte value must be in 0..=255".to_string()); }
                 b.borrow_mut().push(v as u8);
                 Ok(Value::Unit)
             }
             Value::List(l) => { l.borrow_mut().push(a[1].clone()); Ok(Value::Unit) }
-            other => Err(format!("push 不支持 `{}`", other.type_name())),
+            other => Err(format!("push does not support `{}`", other.type_name())),
         },
         "std::bytes::get" => index_get(&a[0], &a[1]),
         "std::bytes::set" => { index_set(&a[0], &a[1], &a[2])?; Ok(Value::Unit) }
@@ -336,7 +342,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 out.extend(y.borrow().iter().cloned());
                 Ok(Value::list(out))
             }
-            _ => Err("concat 需要同类型的 bytes 或 list".to_string()),
+            _ => Err("concat expects bytes or list values of the same type".to_string()),
         },
         "std::bytes::slice" => {
             let p = crate::stdlib::call_builtin(vm, "std::str::slice", a)?;
@@ -350,20 +356,20 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::math::pow" => {
             let mut base = a[0].as_int()?;
             let mut exp = a[1].as_int()?;
-            if exp < 0 { return Err("pow 暂不支持负指数（仅整数）".to_string()); }
+            if exp < 0 { return Err("pow does not support negative exponents yet (integers only)".to_string()); }
             let mut res = 1i64;
             while exp > 0 {
                 if exp & 1 == 1 {
-                    res = res.checked_mul(base).ok_or("pow 整数溢出")?;
+                    res = res.checked_mul(base).ok_or("pow integer overflow")?;
                 }
                 exp >>= 1;
-                if exp > 0 { base = base.checked_mul(base).ok_or("pow 整数溢出")?; }
+                if exp > 0 { base = base.checked_mul(base).ok_or("pow integer overflow")?; }
             }
             Ok(Value::Int(res))
         }
         "std::math::sqrt" => {
             let n = a[0].as_int()?;
-            if n < 0 { return Err("sqrt 参数不能为负".to_string()); }
+            if n < 0 { return Err("sqrt argument must not be negative".to_string()); }
             Ok(Value::Int((n as f64).sqrt() as i64))
         }
         "std::math::gcd" => {
@@ -386,13 +392,13 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::rand::int" => {
             let lo = a[0].as_int()?;
             let hi = a[1].as_int()?;
-            if hi <= lo { return Err("rand::int(lo, hi) 需要 hi > lo".to_string()); }
+            if hi <= lo { return Err("rand::int(lo, hi) requires hi > lo".to_string()); }
             let span = (hi - lo) as u64;
             Ok(Value::Int(lo + (next_rand() % span) as i64))
         }
         "std::rand::bytes" => {
             let n = a[0].as_int()?;
-            if n < 0 || n > 1_000_000 { return Err("rand::bytes 长度非法".to_string()); }
+            if n < 0 || n > 1_000_000 { return Err("invalid rand::bytes length".to_string()); }
             let out: Vec<u8> = (0..n).map(|_| (next_rand() & 0xff) as u8).collect();
             Ok(Value::bytes(out))
         }
@@ -406,15 +412,15 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 }
                 Ok(Value::Unit)
             }
-            other => Err(format!("shuffle 需要 list，实际是 `{}`", other.type_name())),
+            other => Err(format!("shuffle expects a list, got `{}`", other.type_name())),
         },
         "std::rand::pick" => match &a[0] {
             Value::List(l) => {
                 let v = l.borrow();
-                if v.is_empty() { return Err("pick 不能从空列表取元素".to_string()); }
+                if v.is_empty() { return Err("pick cannot select from an empty list".to_string()); }
                 Ok(v[(next_rand() as usize) % v.len()].clone())
             }
-            other => Err(format!("pick 需要 list，实际是 `{}`", other.type_name())),
+            other => Err(format!("pick expects a list, got `{}`", other.type_name())),
         },
 
         // ── std::hash / std::encoding ──
@@ -450,7 +456,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let mut p = JsonParser { b: s.as_bytes(), i: 0 };
             let v = p.parse_value()?;
             p.skip_ws();
-            if p.i != p.b.len() { return Err("JSON 末尾存在多余内容".to_string()); }
+            if p.i != p.b.len() { return Err("JSON has trailing content".to_string()); }
             Ok(v)
         }
         "std::json::stringify" => Ok(Value::str(json_stringify(&a[0]))),
@@ -474,7 +480,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             Ok(Value::Unit)
         }
         "std::env::cwd" => Ok(Value::str(
-            std_env::current_dir().map_err(|e| format!("获取工作目录失败：{}", e))?
+            std_env::current_dir().map_err(|e| format!("failed to get current directory: {}", e))?
                 .to_string_lossy().to_string()
         )),
         "std::env::all" => {
@@ -498,10 +504,10 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let port = a[1].as_int()? as u16;
             let payload = a[2].to_display();
             let mut stream = TcpStream::connect((host.as_str(), port))
-                .map_err(|e| format!("TCP 连接 {}:{} 失败：{}", host, port, e))?;
-            stream.write_all(payload.as_bytes()).map_err(|e| format!("TCP 发送失败：{}", e))?;
+                .map_err(|e| format!("failed to connect to TCP {}:{}: {}", host, port, e))?;
+            stream.write_all(payload.as_bytes()).map_err(|e| format!("TCP send failed: {}", e))?;
             let mut resp = String::new();
-            stream.read_to_string(&mut resp).map_err(|e| format!("TCP 读取失败：{}", e))?;
+            stream.read_to_string(&mut resp).map_err(|e| format!("TCP read failed: {}", e))?;
             Ok(Value::str(resp))
         }
 
@@ -510,26 +516,28 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let fname = a[0].as_str()?;
             let fargs: Vec<SendValue> = match &a[1] {
                 Value::List(l) => l.borrow().iter().map(|v| v.to_send()).collect(),
-                other => return Err(format!("spawn 第二个参数需要 list，实际是 `{}`", other.type_name())),
+                other => return Err(format!("spawn expects a list as its second argument, got `{}`", other.type_name())),
             };
             let bc = vm.bc_snapshot.clone()
-                .ok_or("任务系统未初始化字节码快照")?;
+                .ok_or("task system has no bytecode snapshot")?;
             let vm_allowed = vm.allowed_caps.clone();
             // 子任务继承同一执行步数预算上限（沙箱限流随并发传播）
             let vm_fuel = vm.fuel.map(|_| vm.fuel_limit);
             // 子任务共享同一通道注册表（消息通道跨任务可见）
             let vm_channels = vm.channels.clone();
             if !bc.funcs.iter().any(|f| f.name == fname) {
-                return Err(format!("无法启动任务：未定义函数 `{}`", fname));
+                return Err(format!("cannot start task: undefined function `{}`", fname));
             }
             let handle = std::thread::spawn(move || {
                 let mut child = Vm::new(Vec::new());
                 child.echo_stdout = false;
                 child.allowed_caps = vm_allowed;
                 child.channels = vm_channels;
+                child.bc_snapshot = Some(bc.clone());
                 if let Some(limit) = vm_fuel { child.set_fuel(limit); }
                 let fargs: Vec<Value> = fargs.into_iter().map(|v| v.into_value()).collect();
                 let r = child.call_function(&bc, &fname, fargs);
+                if r.is_ok() { child.wait_all()?; }
                 r.map(|v| (v.to_send(), child.stdout))
             });
             Ok(Value::Int(vm.alloc_task(handle) as i64))
@@ -539,29 +547,29 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::task::chan" => Ok(Value::Int(vm.new_channel()? as i64)),
         "std::task::send" => {
             let id = a[0].as_int()?;
-            if id <= 0 { return Err(format!("无效的通道号 {}", id)); }
+            if id <= 0 { return Err(format!("invalid channel id {}", id)); }
             // 值快照：立即拷贝，发送后修改原容器不影响已发送内容
             vm.send_channel(id as u64, a[1].to_send())?;
             Ok(Value::Unit)
         }
         "std::task::recv" => {
             let id = a[0].as_int()?;
-            if id <= 0 { return Err(format!("无效的通道号 {}", id)); }
+            if id <= 0 { return Err(format!("invalid channel id {}", id)); }
             Ok(vm.recv_channel(id as u64)?.into_value())
         }
 
         // ── std::assert ──
         "std::assert::eq" => {
             if !a[0].value_eq(&a[1]) {
-                return Err(format!("断言失败：{} != {}", a[0].to_display(), a[1].to_display()));
+                return Err(format!("assertion failed: {} != {}", a[0].to_display(), a[1].to_display()));
             }
             Ok(Value::Unit)
         }
         "std::assert::that" => {
-            if !a[0].truthy() { return Err("断言失败：条件为假".to_string()); }
+            if !a[0].truthy() { return Err("assertion failed: condition is false".to_string()); }
             Ok(Value::Unit)
         }
-        "std::assert::fail" => Err(format!("测试失败：{}", a[0].to_display())),
+        "std::assert::fail" => Err(format!("test failed: {}", a[0].to_display())),
 
         // ── std::core（通用容器与原语） ──
         "std::core::type_of" => Ok(Value::str(a[0].type_name())),
@@ -570,8 +578,8 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             Value::Int(i) => *i,
             Value::Bool(b) => i64::from(*b),
             Value::Str(s) => s.trim().parse::<i64>()
-                .map_err(|_| format!("无法把字符串 `{}` 转为 int", s))?,
-            other => return Err(format!("无法把 `{}` 转为 int", other.type_name())),
+                .map_err(|_| format!("cannot convert string `{}` to int", s))?,
+            other => return Err(format!("cannot convert `{}` to int", other.type_name())),
         })),
         "std::core::to_bool" => Ok(Value::Bool(a[0].truthy())),
         "std::core::push" => {
@@ -583,17 +591,17 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 }
                 Value::Bytes(b) => {
                     let byte = a[1].as_int()?;
-                    if !(0..=255).contains(&byte) { return Err("字节值必须在 0..255".to_string()); }
+                    if !(0..=255).contains(&byte) { return Err("byte value must be in 0..=255".to_string()); }
                     b.borrow_mut().push(byte as u8);
                     Value::Int(b.borrow().len() as i64)
                 }
-                other => return Err(format!("push 不支持 `{}`", other.type_name())),
+                other => return Err(format!("push does not support `{}`", other.type_name())),
             };
             Ok(v)
         }
         "std::core::pop" => match &a[0] {
             Value::List(l) => Ok(l.borrow_mut().pop().unwrap_or(Value::Unit)),
-            other => Err(format!("pop 不支持 `{}`", other.type_name())),
+            other => Err(format!("pop does not support `{}`", other.type_name())),
         },
         "std::core::get" => index_get(&a[0], &a[1]),
         "std::core::set" => { index_set(&a[0], &a[1], &a[2])?; Ok(Value::Unit) }
@@ -602,7 +610,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             Value::Map(m) => Ok(Value::list(
                 m.borrow().keys().map(|k| Value::str(k.clone())).collect()
             )),
-            other => Err(format!("keys 需要 map，实际是 `{}`", other.type_name())),
+            other => Err(format!("keys expects a map, got `{}`", other.type_name())),
         },
         "std::core::has" => {
             let ok = match &a[0] {
@@ -615,11 +623,11 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         }
         "std::core::del" => match &a[0] {
             Value::Map(m) => { m.borrow_mut().remove(&a[1].as_key()); Ok(Value::Unit) }
-            other => Err(format!("del 不支持 `{}`", other.type_name())),
+            other => Err(format!("del does not support `{}`", other.type_name())),
         },
         "std::core::concat" => call_builtin(vm, "std::bytes::concat", a),
-        "std::core::panic" => Err(format!("程序主动触发 panic：{}", a[0].to_display())),
-        _ => Err(format!("未注册的内置函数 `{}`", name)),
+        "std::core::panic" => Err(format!("program triggered panic: {}", a[0].to_display())),
+        _ => Err(format!("unregistered builtin `{}`", name)),
     }
 }
 
@@ -759,13 +767,13 @@ fn hex_encode_bytes(b: &[u8]) -> String {
 
 fn hex_decode_bytes(s: &str) -> Result<Vec<u8>, String> {
     let b = s.as_bytes();
-    if b.len() % 2 != 0 { return Err("十六进制字符串长度必须为偶数".to_string()); }
+    if b.len() % 2 != 0 { return Err("hex string length must be even".to_string()); }
     let val = |c: u8| -> Result<u8, String> {
         match c {
             b'0'..=b'9' => Ok(c - b'0'),
             b'a'..=b'f' => Ok(c - b'a' + 10),
             b'A'..=b'F' => Ok(c - b'A' + 10),
-            _ => Err(format!("非法十六进制字符 `{}`", c as char)),
+            _ => Err(format!("invalid hex character `{}`", c as char)),
         }
     };
     b.chunks_exact(2).map(|p| Ok((val(p[0])? << 4) | val(p[1])?)).collect()
@@ -795,10 +803,10 @@ fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
             b'a'..=b'z' => Ok((c - b'a' + 26) as u32),
             b'0'..=b'9' => Ok((c - b'0' + 52) as u32),
             b'+' => Ok(62), b'/' => Ok(63),
-            _ => Err(format!("非法 Base64 字符 `{}`", c as char)),
+            _ => Err(format!("invalid Base64 character `{}`", c as char)),
         }
     };
-    if clean.len() % 4 == 1 { return Err("Base64 长度非法".to_string()); }
+    if clean.len() % 4 == 1 { return Err("invalid Base64 length".to_string()); }
     let mut out = Vec::new();
     for c in clean.chunks(4) {
         let mut n = 0u32;
@@ -820,7 +828,7 @@ impl<'a> JsonParser<'a> {
     fn peek(&self) -> Option<u8> { self.b.get(self.i).copied() }
     fn expect(&mut self, c: u8) -> Result<(), String> {
         if self.peek() == Some(c) { self.i += 1; Ok(()) }
-        else { Err(format!("JSON 期望字符 `{}`", c as char)) }
+        else { Err(format!("JSON expected character `{}`", c as char)) }
     }
     fn parse_value(&mut self) -> Result<Value, String> {
         self.skip_ws();
@@ -832,12 +840,12 @@ impl<'a> JsonParser<'a> {
             Some(b'f') => { self.lit("false")?; Ok(Value::Bool(false)) }
             Some(b'n') => { self.lit("null")?; Ok(Value::Unit) }
             Some(b'-' | b'0'..=b'9') => self.parse_num(),
-            _ => Err("JSON 遇到非法字符或意外结尾".to_string()),
+            _ => Err("JSON encountered an invalid character or unexpected end".to_string()),
         }
     }
     fn lit(&mut self, s: &str) -> Result<(), String> {
         if self.b[self.i..].starts_with(s.as_bytes()) { self.i += s.len(); Ok(()) }
-        else { Err(format!("JSON 期望 `{}`", s)) }
+        else { Err(format!("JSON expected `{}`", s)) }
     }
     fn parse_str(&mut self) -> Result<String, String> {
         self.expect(b'"')?;
@@ -847,22 +855,38 @@ impl<'a> JsonParser<'a> {
             match c {
                 b'"' => return Ok(out),
                 b'\\' => {
-                    if self.i >= self.b.len() { return Err("JSON 转义未结束".to_string()); }
+                    if self.i >= self.b.len() { return Err("unterminated JSON escape".to_string()); }
                     let e = self.b[self.i]; self.i += 1;
                     match e {
                         b'n' => out.push('\n'), b't' => out.push('\t'), b'r' => out.push('\r'),
                         b'"' => out.push('"'), b'\\' => out.push('\\'), b'/' => out.push('/'),
                         b'b' => out.push('\u{0008}'), b'f' => out.push('\u{000c}'),
                         b'u' => {
-                            if self.i + 4 > self.b.len() { return Err("JSON Unicode 转义不完整".to_string()); }
+                            if self.i + 4 > self.b.len() { return Err("incomplete JSON Unicode escape".to_string()); }
                             let hex = std::str::from_utf8(&self.b[self.i..self.i+4])
-                                .map_err(|_| "JSON Unicode 转义非法".to_string())?;
-                            let cp = u32::from_str_radix(hex, 16)
-                                .map_err(|_| "JSON Unicode 转义非法".to_string())?;
-                            out.push(char::from_u32(cp).ok_or("JSON Unicode 码点非法")?);
+                                .map_err(|_| "invalid JSON Unicode escape".to_string())?;
+                            let mut cp = u32::from_str_radix(hex, 16)
+                                .map_err(|_| "invalid JSON Unicode escape".to_string())?;
                             self.i += 4;
+                            if (0xD800..=0xDBFF).contains(&cp) {
+                                if self.i + 6 > self.b.len() || &self.b[self.i..self.i + 2] != b"\\u" {
+                                    return Err("JSON high surrogate is missing a low surrogate".to_string());
+                                }
+                                let low_hex = std::str::from_utf8(&self.b[self.i + 2..self.i + 6])
+                                    .map_err(|_| "invalid JSON Unicode escape".to_string())?;
+                                let low = u32::from_str_radix(low_hex, 16)
+                                    .map_err(|_| "invalid JSON Unicode escape".to_string())?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err("JSON high surrogate must be followed by a low surrogate".to_string());
+                                }
+                                self.i += 6;
+                                cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                            } else if (0xDC00..=0xDFFF).contains(&cp) {
+                                return Err("JSON low surrogate is missing a preceding high surrogate".to_string());
+                            }
+                            out.push(char::from_u32(cp).ok_or("invalid JSON Unicode code point")?);
                         }
-                        _ => return Err("JSON 未知转义".to_string()),
+                        _ => return Err("unknown JSON escape".to_string()),
                     }
                 }
                 _ => {
@@ -871,12 +895,12 @@ impl<'a> JsonParser<'a> {
                         self.i += 1;
                     }
                     let s = std::str::from_utf8(&self.b[start..self.i])
-                        .map_err(|_| "JSON 字符串不是合法 UTF-8".to_string())?;
+                        .map_err(|_| "JSON string is not valid UTF-8".to_string())?;
                     out.push_str(s);
                 }
             }
         }
-        Err("JSON 字符串未闭合".to_string())
+        Err("unterminated JSON string".to_string())
     }
     fn parse_num(&mut self) -> Result<Value, String> {
         let start = self.i;
@@ -889,7 +913,7 @@ impl<'a> JsonParser<'a> {
             return Ok(Value::Int(s.parse::<f64>().unwrap_or(0.0) as i64)); // 截断为整数
         }
         let s = std::str::from_utf8(&self.b[start..self.i]).unwrap();
-        Ok(Value::Int(s.parse::<i64>().map_err(|_| "JSON 整数溢出".to_string())?))
+        Ok(Value::Int(s.parse::<i64>().map_err(|_| "JSON integer overflow".to_string())?))
     }
     fn parse_arr(&mut self) -> Result<Value, String> {
         self.expect(b'[')?;
@@ -902,7 +926,7 @@ impl<'a> JsonParser<'a> {
             match self.peek() {
                 Some(b',') => { self.i += 1; }
                 Some(b']') => { self.i += 1; break; }
-                _ => return Err("JSON 数组缺少 `,` 或 `]`".to_string()),
+                _ => return Err("JSON array is missing `,` or `]`".to_string()),
             }
         }
         Ok(Value::list(items))
@@ -923,7 +947,7 @@ impl<'a> JsonParser<'a> {
             match self.peek() {
                 Some(b',') => { self.i += 1; }
                 Some(b'}') => { self.i += 1; break; }
-                _ => return Err("JSON 对象缺少 `,` 或 `}`".to_string()),
+                _ => return Err("JSON object is missing `,` or `}`".to_string()),
             }
         }
         Ok(Value::map(pairs))
@@ -970,16 +994,16 @@ fn json_quote(s: &str) -> String {
 
 fn http_request(method: &str, url: &str, body: &str) -> Result<String, String> {
     let rest = url.strip_prefix("http://")
-        .ok_or("当前仅支持 http://（零依赖，不含 TLS）")?;
+        .ok_or("only http:// is supported (zero dependencies, no TLS)")?;
     let (hostport, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
     let host = hostport.split(':').next().unwrap_or("127.0.0.1");
     let port: u16 = hostport.split(':').nth(1).unwrap_or("80").parse()
-        .map_err(|_| "URL 端口号非法".to_string())?;
+        .map_err(|_| "invalid URL port".to_string())?;
     let mut stream = TcpStream::connect((host, port))
-        .map_err(|e| format!("连接 {}:{} 失败：{}", host, port, e))?;
+        .map_err(|e| format!("failed to connect to {}:{}: {}", host, port, e))?;
     let req = if body.is_empty() {
         format!("{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ruc/0.1\r\nConnection: close\r\n\r\n",
             method, path, hostport)
@@ -987,9 +1011,9 @@ fn http_request(method: &str, url: &str, body: &str) -> Result<String, String> {
         format!("{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ruc/0.1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             method, path, hostport, body.len(), body)
     };
-    stream.write_all(req.as_bytes()).map_err(|e| format!("HTTP 发送失败：{}", e))?;
+    stream.write_all(req.as_bytes()).map_err(|e| format!("HTTP send failed: {}", e))?;
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).map_err(|e| format!("HTTP 读取失败：{}", e))?;
+    stream.read_to_end(&mut raw).map_err(|e| format!("HTTP read failed: {}", e))?;
     let text = String::from_utf8_lossy(&raw).to_string();
     Ok(match text.find("\r\n\r\n") {
         Some(i) => text[i + 4..].to_string(),

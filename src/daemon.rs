@@ -19,14 +19,14 @@ use crate::parser;
 use crate::sema;
 use crate::stdlib;
 
-/// 前端全流水线：源码 → 字节码（含中文诊断）。
+/// 前端全流水线：源码 → 字节码（含英文诊断）。
 pub fn compile_source(src: &str) -> Result<Bytecode, String> {
-    let tokens = lexer::lex(src).map_err(|e| format!("第 {} 行第 {} 列：词法错误：{}", e.line, e.col, e.message))?;
-    let prog = parser::parse(&tokens).map_err(|e| format!("第 {} 行第 {} 列：语法错误：{}", e.line, e.col, e.message))?;
+    let tokens = lexer::lex(src).map_err(|e| format!("line {}, column {}: lexer: {}", e.line, e.col, e.message))?;
+    let prog = parser::parse(&tokens).map_err(|e| format!("line {}, column {}: parser: {}", e.line, e.col, e.message))?;
     let diags = sema::check(&prog, &stdlib::builtin_arities());
     if !diags.is_empty() {
         let msg: Vec<String> = diags.iter()
-            .map(|d| format!("第 {} 行第 {} 列：{}", d.line, d.col, d.message))
+            .map(|d| format!("line {}, column {}: semantic: {}", d.line, d.col, d.message))
             .collect();
         return Err(msg.join("\n"));
     }
@@ -70,7 +70,7 @@ impl Daemon {
     /// VFS 读文件：内容指纹未变则直接复用内存源码，零磁盘读取。
     pub fn load(&self, path: &Path) -> Result<String, String> {
         let key = path.to_string_lossy().to_string();
-        let meta = fs::metadata(path).map_err(|e| format!("无法读取 `{}`：{}", key, e))?;
+        let meta = fs::metadata(path).map_err(|e| format!("cannot read `{}`: {}", key, e))?;
         let stamp = meta.len() ^ meta.modified().ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_nanos() as u64).unwrap_or(0);
@@ -80,7 +80,7 @@ impl Daemon {
                 return Ok(src.clone());
             }
         }
-        let src = fs::read_to_string(path).map_err(|e| format!("读取 `{}` 失败：{}", key, e))?;
+        let src = fs::read_to_string(path).map_err(|e| format!("failed to read `{}`: {}", key, e))?;
         vfs.insert(key, (stamp, src.clone()));
         Ok(src)
     }
@@ -171,11 +171,11 @@ impl Daemon {
     /// 启动常驻编译服务（仅监听 127.0.0.1）。
     pub fn serve(&self, port: u16) -> Result<(), String> {
         let listener = TcpListener::bind(("127.0.0.1", port))
-            .map_err(|e| format!("无法监听 127.0.0.1:{}：{}", port, e))?;
-        println!("ruc serve 已启动：127.0.0.1:{}（内存 VFS + 内容寻址缓存）", port);
+            .map_err(|e| format!("cannot listen on 127.0.0.1:{}: {}", port, e))?;
+        println!("ruc serve started on 127.0.0.1:{} (in-memory VFS + content-addressed cache)", port);
         for stream in listener.incoming().flatten() {
             if let Err(e) = self.handle_client(stream) {
-                eprintln!("服务客户端异常：{}", e);
+                eprintln!("server client error: {}", e);
             }
         }
         Ok(())
@@ -204,7 +204,7 @@ impl Daemon {
                 }
             }
             "QUIT" => { stream.write_all(b"OK BYE\n").ok(); }
-            _ => { stream.write_all("ERR 未知命令，支持 PING / STATS / COMPILE <path> / QUIT\n".as_bytes()).ok(); }
+            _ => { stream.write_all("ERR unknown command; supported: PING / STATS / COMPILE <path> / QUIT\n".as_bytes()).ok(); }
         }
         Ok(())
     }
@@ -213,7 +213,7 @@ impl Daemon {
 /// 向常驻服务请求编译，返回 (字节码, 是否命中缓存)。
 pub fn client_compile(port: u16, path: &Path) -> Result<(Vec<u8>, bool), String> {
     let mut stream = TcpStream::connect(("127.0.0.1", port))
-        .map_err(|e| format!("连接 ruc serve (端口 {}) 失败：{}", port, e))?;
+        .map_err(|e| format!("failed to connect to ruc serve (port {}): {}", port, e))?;
     writeln!(stream, "COMPILE {}", path.display()).map_err(|e| e.to_string())?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -223,8 +223,8 @@ pub fn client_compile(port: u16, path: &Path) -> Result<(Vec<u8>, bool), String>
         return Err(line.trim().to_string());
     }
     let hit = parts.get(1) == Some(&"HIT");
-    let len: usize = parts.get(2).ok_or("服务响应缺少长度")?.parse()
-        .map_err(|_| "服务响应长度非法".to_string())?;
+    let len: usize = parts.get(2).ok_or("server response is missing length")?.parse()
+        .map_err(|_| "server response length is invalid".to_string())?;
     let mut bytes = vec![0u8; len];
     reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
     Ok((bytes, hit))

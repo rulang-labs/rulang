@@ -92,7 +92,7 @@ impl RuntimeLayout {
             }
         }
         if strs.len() as i64 > MAX_STR {
-            return Err(format!("字符串常量 {} 个超过原生运行时上限 {}", strs.len(), MAX_STR));
+            return Err(format!("{} string constants exceed native runtime limit {}", strs.len(), MAX_STR));
         }
 
         let globals_off = img.add_u64_slot();
@@ -120,11 +120,11 @@ impl RuntimeLayout {
             img.data_mut()[len_off..len_off + 8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
         }
 
-        let msg_overflow = add_msg(img, "运行时错误：整数溢出");
-        let msg_div0 = add_msg(img, "运行时错误：除数为零");
-        let msg_depth = add_msg(img, "运行时错误：调用栈过深（上限 2048 层）");
-        let msg_str_cap = add_msg(img, "运行时错误：字符串数量超过上限");
-        let msg_arena_cap = add_msg(img, "运行时错误：字符串缓冲区超过上限");
+        let msg_overflow = add_msg(img, "runtime error: integer overflow");
+        let msg_div0 = add_msg(img, "runtime error: division by zero");
+        let msg_depth = add_msg(img, "runtime error: call stack too deep (limit 2048)");
+        let msg_str_cap = add_msg(img, "runtime error: string count exceeds limit");
+        let msg_arena_cap = add_msg(img, "runtime error: string buffer exceeds limit");
         let space_off = add_msg(img, " ").0;
 
         Ok(Self {

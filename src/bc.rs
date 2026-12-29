@@ -72,7 +72,7 @@ impl Const {
                 let raw = read_bytes(buf, pos, len)?;
                 Ok(Const::Bytes(raw.to_vec()))
             }
-            _ => Err(format!("未知常量标签 {}", tag)),
+            _ => Err(format!("unknown constant tag {}", tag)),
         }
     }
 }
@@ -131,7 +131,7 @@ impl Bytecode {
 
     pub fn decode(buf: &[u8]) -> Result<Self, String> {
         if buf.len() < 8 || &buf[..8] != MAGIC {
-            return Err("不是有效的 .rubc 文件（文件头应为 RUBC0001）".to_string());
+            return Err("not a valid .rubc file (expected header RUBC0001)".to_string());
         }
         let mut pos = 8usize;
         let n_consts = read_u32(buf, &mut pos)? as usize;
@@ -148,13 +148,13 @@ impl Bytecode {
             let code_len = read_u32(buf, &mut pos)? as usize;
             let name = match consts.get(name_const_idx as usize) {
                 Some(Const::Str(s)) => s.clone(),
-                _ => return Err("函数名常量索引无效".to_string()),
+                _ => return Err("invalid function name constant index".to_string()),
             };
             let mut code = Vec::with_capacity(code_len);
             for _ in 0..code_len {
                 let start = pos;
                 let ins = Instr::from_bytes(&buf[start..])
-                    .ok_or_else(|| "指令流长度不足 16 字节".to_string())?;
+                    .ok_or_else(|| "instruction stream is shorter than 16 bytes".to_string())?;
                 code.push(ins);
                 pos += INSTR_SIZE;
             }
@@ -181,7 +181,7 @@ impl Bytecode {
 }
 
 fn read_u8(buf: &[u8], pos: &mut usize) -> Result<u8, String> {
-    if *pos >= buf.len() { return Err("字节码意外结束".to_string()); }
+    if *pos >= buf.len() { return Err("unexpected end of bytecode".to_string()); }
     let v = buf[*pos];
     *pos += 1;
     Ok(v)
@@ -205,7 +205,7 @@ fn read_i64(buf: &[u8], pos: &mut usize) -> Result<i64, String> {
 }
 
 fn read_bytes<'a>(buf: &'a [u8], pos: &mut usize, len: usize) -> Result<&'a [u8], String> {
-    if *pos + len > buf.len() { return Err("字节码意外结束（读取越界）".to_string()); }
+    if *pos + len > buf.len() { return Err("unexpected end of bytecode (read out of bounds)".to_string()); }
     let s = &buf[*pos..*pos + len];
     *pos += len;
     Ok(s)
@@ -213,5 +213,5 @@ fn read_bytes<'a>(buf: &'a [u8], pos: &mut usize, len: usize) -> Result<&'a [u8]
 
 fn read_str(buf: &[u8], pos: &mut usize, len: usize) -> Result<String, String> {
     let raw = read_bytes(buf, pos, len)?;
-    String::from_utf8(raw.to_vec()).map_err(|_| "字节码中的字符串不是合法 UTF-8".to_string())
+    String::from_utf8(raw.to_vec()).map_err(|_| "string in bytecode is not valid UTF-8".to_string())
 }

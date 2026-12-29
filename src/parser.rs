@@ -53,7 +53,7 @@ impl<'a> Parser<'a> {
         if self.at(k) {
             Ok(self.bump())
         } else {
-            Err(self.err(format!("期望 {}，却遇到 {}", what, self.peek().desc())))
+            Err(self.err(format!("expected {}, found {}", what, self.peek().desc())))
         }
     }
 
@@ -73,7 +73,7 @@ impl<'a> Parser<'a> {
             if self.at(TokKind::Attr) {
                 let attr = self.bump().lexeme.clone();
                 if attr != "test" {
-                    return Err(self.err(format!("暂不支持属性 `#[{}]`，仅支持 `#[test]`", attr)));
+                    return Err(self.err(format!("attribute `#[{}]` is not supported; only `#[test]` is supported", attr)));
                 }
                 is_test = true;
             }
@@ -81,7 +81,7 @@ impl<'a> Parser<'a> {
                 TokKind::Use => {
                     self.bump();
                     let path = self.parse_path_name()?;
-                    self.expect(TokKind::Semi, "分号 `;`")?;
+                    self.expect(TokKind::Semi, "`;`")?;
                     let (line, col) = (self.peek().line, self.peek().col);
                     let id = self.node(Node::Use { path }, line, col);
                     self.prog.top.push(id);
@@ -96,7 +96,7 @@ impl<'a> Parser<'a> {
                 }
                 _ => {
                     return Err(self.err(format!(
-                        "顶层只允许 `use`、`fn`、`let`、`var`，却遇到 {}",
+                        "only `use`, `fn`, `let`, and `var` are allowed at top level; found {}",
                         self.peek().desc()
                     )));
                 }
@@ -106,24 +106,24 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_path_name(&mut self) -> Result<String, ParseError> {
-        let mut s = self.expect(TokKind::Ident, "标识符")?.lexeme.clone();
+        let mut s = self.expect(TokKind::Ident, "identifier")?.lexeme.clone();
         while self.at(TokKind::ColonColon) {
             self.bump();
             s.push_str("::");
-            s.push_str(&self.expect(TokKind::Ident, "标识符")?.lexeme);
+            s.push_str(&self.expect(TokKind::Ident, "identifier")?.lexeme);
         }
         Ok(s)
     }
 
     fn parse_type_name(&mut self) -> Result<String, ParseError> {
-        Ok(self.expect(TokKind::Ident, "类型名")?.lexeme.clone())
+        Ok(self.expect(TokKind::Ident, "type name")?.lexeme.clone())
     }
 
     fn parse_var_decl(&mut self) -> Result<NodeId, ParseError> {
         let tok = self.bump();
         let mutable = tok.kind == TokKind::Var;
         let (line, col) = (tok.line, tok.col);
-        let name = self.expect(TokKind::Ident, "变量名")?.lexeme.clone();
+        let name = self.expect(TokKind::Ident, "variable name")?.lexeme.clone();
         let ty = if self.at(TokKind::Colon) {
             self.bump();
             Some(self.parse_type_name()?)
@@ -135,23 +135,23 @@ impl<'a> Parser<'a> {
             self.parse_expr()?
         } else {
             if !mutable {
-                return Err(self.err(format!("`let {}` 必须给出初始值", name)));
+                return Err(self.err(format!("`let {}` requires an initializer", name)));
             }
             self.node(Node::Int(0), line, col)
         };
-        self.expect(TokKind::Semi, "分号 `;`")?;
+        self.expect(TokKind::Semi, "`;`")?;
         Ok(self.node(Node::Let { name, ty, init, mutable }, line, col))
     }
 
     fn parse_fn(&mut self, is_test: bool) -> Result<NodeId, ParseError> {
         let tok = self.expect(TokKind::Fn, "`fn`")?;
         let (line, col) = (tok.line, tok.col);
-        let name = self.expect(TokKind::Ident, "函数名")?.lexeme.clone();
+        let name = self.expect(TokKind::Ident, "function name")?.lexeme.clone();
         self.expect(TokKind::LParen, "`(`")?;
         let mut params = Vec::new();
         while !self.at(TokKind::RParen) {
-            let pname = self.expect(TokKind::Ident, "参数名")?.lexeme.clone();
-            self.expect(TokKind::Colon, "参数类型前的 `:`")?;
+            let pname = self.expect(TokKind::Ident, "parameter name")?.lexeme.clone();
+            self.expect(TokKind::Colon, "`:`")?;
             let pty = self.parse_type_name()?;
             params.push((pname, pty));
             if self.at(TokKind::Comma) {
@@ -173,7 +173,7 @@ impl<'a> Parser<'a> {
         while !self.at(TokKind::RBrace) && !self.at(TokKind::Eof) {
             if self.at(TokKind::Needs) {
                 self.bump();
-                self.expect(TokKind::LBrace, "`needs` 后的 `{`")?;
+                self.expect(TokKind::LBrace, "`{`")?;
                 while !self.at(TokKind::RBrace) {
                     effects.push(self.parse_path_name()?);
                     if self.at(TokKind::Comma) {
@@ -236,8 +236,8 @@ impl<'a> Parser<'a> {
             }
             TokKind::For => {
                 self.bump();
-                let var = self.expect(TokKind::Ident, "循环变量名")?.lexeme.clone();
-                self.expect(TokKind::In, "`for` 中的 `in`")?;
+                let var = self.expect(TokKind::Ident, "loop variable")?.lexeme.clone();
+                self.expect(TokKind::In, "`in`")?;
                 let iter = self.parse_expr()?;
                 let body = self.parse_block()?;
                 Ok(self.node(Node::For { var, iter, body }, line, col))
@@ -249,17 +249,17 @@ impl<'a> Parser<'a> {
                 } else {
                     Some(self.parse_expr()?)
                 };
-                self.expect(TokKind::Semi, "分号 `;`")?;
+                self.expect(TokKind::Semi, "`;`")?;
                 Ok(self.node(Node::Return(val), line, col))
             }
             TokKind::Break => {
                 self.bump();
-                self.expect(TokKind::Semi, "分号 `;`")?;
+                self.expect(TokKind::Semi, "`;`")?;
                 Ok(self.node(Node::Break, line, col))
             }
             TokKind::Continue => {
                 self.bump();
-                self.expect(TokKind::Semi, "分号 `;`")?;
+                self.expect(TokKind::Semi, "`;`")?;
                 Ok(self.node(Node::Continue, line, col))
             }
             _ => {
@@ -271,15 +271,15 @@ impl<'a> Parser<'a> {
                         _ => {
                             return Err(ParseError {
                                 line, col,
-                                message: "赋值号左边只能是变量或下标表达式，例如 `x = 1` 或 `a[i] = 2`".to_string(),
+                                message: "left side of assignment must be a variable or index expression, such as `x = 1` or `a[i] = 2`".to_string(),
                             });
                         }
                     }
                     let value = self.parse_expr()?;
-                    self.expect(TokKind::Semi, "分号 `;`")?;
+                    self.expect(TokKind::Semi, "`;`")?;
                     Ok(self.node(Node::Assign { target: lhs, value }, line, col))
                 } else {
-                    self.expect(TokKind::Semi, "分号 `;`")?;
+                    self.expect(TokKind::Semi, "`;`")?;
                     Ok(self.node(Node::ExprStmt(lhs), line, col))
                 }
             }
@@ -409,7 +409,7 @@ impl<'a> Parser<'a> {
             TokKind::Int => {
                 let s = self.bump().lexeme.clone();
                 let v = s.parse::<i64>().map_err(|_| ParseError {
-                    line, col, message: format!("整数 `{}` 超出范围", s),
+                    line, col, message: format!("integer `{}` is out of range", s),
                 })?;
                 Ok(self.node(Node::Int(v), line, col))
             }
@@ -430,7 +430,7 @@ impl<'a> Parser<'a> {
                 while self.at(TokKind::ColonColon) {
                     self.bump();
                     path.push_str("::");
-                    path.push_str(&self.expect(TokKind::Ident, "模块路径后的标识符")?.lexeme);
+                    path.push_str(&self.expect(TokKind::Ident, "identifier after module path")?.lexeme);
                 }
                 if self.at(TokKind::LParen) {
                     let args = self.parse_arg_list()?;
@@ -438,7 +438,7 @@ impl<'a> Parser<'a> {
                 } else if path.contains("::") {
                     Err(ParseError {
                         line, col,
-                        message: format!("`{}` 是模块路径，只能用于函数调用，例如 `{}()`", path, path),
+                        message: format!("`{}` is a module path and can only be used for function calls, for example `{}()`", path, path),
                     })
                 } else {
                     Ok(self.node(Node::Var(path), line, col))
@@ -469,7 +469,7 @@ impl<'a> Parser<'a> {
                 let mut pairs = Vec::new();
                 while !self.at(TokKind::RBrace) {
                     let k = self.parse_expr()?;
-                    self.expect(TokKind::Colon, "映射键值对中的 `:`")?;
+                    self.expect(TokKind::Colon, "`:` in map entry")?;
                     let v = self.parse_expr()?;
                     pairs.push((k, v));
                     if self.at(TokKind::Comma) {
@@ -483,7 +483,7 @@ impl<'a> Parser<'a> {
             }
             _ => Err(ParseError {
                 line, col,
-                message: format!("期望表达式，却遇到 {}", t.desc()),
+                message: format!("expected an expression, found {}", t.desc()),
             }),
         }
     }

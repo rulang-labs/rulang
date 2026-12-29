@@ -45,20 +45,20 @@ use value::Value;
 use vm::Vm;
 
 fn usage() {
-    println!("ruc —— rulang 自举编译器（.ru）");
-    println!("  ruc run <file.ru> [--sandbox] [--allow mod] [--fuel N] [-- args...]  编译并运行");
-    println!("  ruc build <file.ru> [-o out.rubc]                   生成字节码");
-    println!("  ruc build --native [--target <平台>] <file.ru> [-o out]          生成原生程序（零外部工具链）");
-    println!("      平台：windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64（默认当前主机）");
-    println!("  ruc run-bc <file.rubc> [args...]                    运行字节码");
-    println!("  ruc check <file.ru>                                 仅做检查");
-    println!("  ruc ir <file.ru> [--json] [--symbols]               导出 Token/AST/IR");
-    println!("  ruc test <文件或目录>                                运行 #[test] 函数");
-    println!("  ruc serve [--port 7878]                             常驻编译服务");
-    println!("  ruc remote <file.ru> [--port 7878]                   请求常驻服务编译");
-    println!("  ruc bench <目录> [--threads 8]                      LPT 并行编译基准");
-    println!("  ruc new <工程名>                                    新建示例工程");
-    println!("  ruc self-host                                       验证自编译不动点");
+    println!("ruc - self-hosting compiler for .ru");
+    println!("  ruc run <file.ru> [--sandbox] [--allow mod] [--fuel N] [-- args...]  compile and run");
+    println!("  ruc build <file.ru> [-o out.rubc]                                   build bytecode");
+    println!("  ruc build --native [--target <platform>] <file.ru> [-o out]          build native executable");
+    println!("      platforms: windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64 (default: host)");
+    println!("  ruc run-bc <file.rubc> [args...]                                    run bytecode");
+    println!("  ruc check <file.ru>                                                 check source");
+    println!("  ruc ir <file.ru> [--json] [--symbols]                               dump Token/AST/IR");
+    println!("  ruc test <file-or-directory>                                        run #[test] functions");
+    println!("  ruc serve [--port 7878]                                             start compile server");
+    println!("  ruc remote <file.ru> [--port 7878]                                  request remote compilation");
+    println!("  ruc bench <directory> [--threads 8]                                 benchmark parallel compilation");
+    println!("  ruc new <project-name>                                              create a project");
+    println!("  ruc self-host                                                       verify compiler fixed point");
 }
 
 fn main() {
@@ -70,7 +70,7 @@ fn main() {
     let cmd = argv[1].as_str();
     let rest = &argv[2..];
     if let Err(e) = dispatch(cmd, rest) {
-        eprintln!("错误：{}", e);
+        eprintln!("error: {}", e);
         process::exit(1);
     }
 }
@@ -89,12 +89,12 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<(), String> {
         "new" => cmd_new(args),
         "self-host" => cmd_self_host(args),
         "-h" | "--help" | "help" => { usage(); Ok(()) }
-        _ => Err(format!("未知子命令 `{}`，用 `ruc --help` 查看帮助", cmd)),
+        _ => Err(format!("unknown subcommand `{}`; run `ruc --help` for usage", cmd)),
     }
 }
 
 fn read_src(path: &str) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|e| format!("读取源文件 `{}` 失败：{}", path, e))
+    fs::read_to_string(path).map_err(|e| format!("failed to read source file `{}`: {}", path, e))
 }
 
 fn compile_file(path: &str) -> Result<Bytecode, String> {
@@ -115,14 +115,14 @@ fn extract_sandbox(args: &[String]) -> Result<(Option<std::collections::HashSet<
             "--sandbox" => { sandbox = true; }
             "--fuel" => {
                 i += 1;
-                let raw = args.get(i).ok_or("--fuel 缺少步数上限")?;
-                let n: u64 = raw.parse().map_err(|_| format!("--fuel 需要非负整数，实际是 `{}`", raw))?;
-                if n == 0 { return Err("--fuel 步数上限必须大于 0".to_string()); }
+                let raw = args.get(i).ok_or("--fuel requires a step limit")?;
+                let n: u64 = raw.parse().map_err(|_| format!("--fuel expects a non-negative integer, got `{}`", raw))?;
+                if n == 0 { return Err("--fuel step limit must be greater than 0".to_string()); }
                 fuel = Some(n);
             }
             "--allow" => {
                 i += 1;
-                let spec = args.get(i).ok_or("--allow 缺少模块名")?;
+                let spec = args.get(i).ok_or("--allow requires a module name")?;
                 for m in spec.split(',') {
                     allowed.insert(m.trim().to_string());
                 }
@@ -144,7 +144,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--emit" => {
                 i += 1;
-                emit = Some(args.get(i).ok_or("--emit 缺少输出路径")?.clone());
+                emit = Some(args.get(i).ok_or("--emit requires an output path")?.clone());
             }
             "--" => {
                 prog_args.extend_from_slice(&args[i + 1..]);
@@ -155,22 +155,22 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
-    let file = file.ok_or("用法：ruc run [--sandbox] [--allow std::fs] [--fuel N] <file.ru> [--emit out.rubc] [-- args...]")?;
+    let file = file.ok_or("usage: ruc run [--sandbox] [--allow std::fs] [--fuel N] <file.ru> [--emit out.rubc] [-- args...]")?;
     let t0 = Instant::now();
     let bc = compile_file(&file)?;
     let compile_us = t0.elapsed().as_micros();
     if let Some(out) = emit {
-        fs::write(&out, bc.encode()).map_err(|e| format!("写入 `{}` 失败：{}", out, e))?;
+        fs::write(&out, bc.encode()).map_err(|e| format!("failed to write `{}`: {}", out, e))?;
     }
     let mut vm = Vm::new(prog_args);
     vm.allowed_caps = caps;
     if let Some(limit) = fuel { vm.set_fuel(limit); }
     let result = vm.run(&bc)?;
-    eprintln!("[ruc] 编译 {} 用时 {} μs，字节码 {} B，函数 {} 个",
+    eprintln!("[ruc] compiled {} in {} us, bytecode {} B, {} functions",
         file, compile_us, bc.encode().len(), bc.funcs.len());
     if !matches!(result, Value::Unit) {
         // main 的返回值仅用于调试输出，不作为程序输出
-        eprintln!("[ruc] 入口返回：{}", result.to_display());
+        eprintln!("[ruc] entry returned: {}", result.to_display());
     }
     Ok(())
 }
@@ -179,7 +179,7 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
     let native = args.iter().any(|x| x == "--native");
     let target_str = args.iter()
         .position(|x| x == "--target")
-        .map(|p| args.get(p + 1).map(|s| s.as_str()).ok_or("--target 缺少平台名"))
+        .map(|p| args.get(p + 1).map(|s| s.as_str()).ok_or("--target requires a platform name"))
         .transpose()?;
     let target = match target_str {
         Some(s) => native::Target::parse(s)?,
@@ -193,11 +193,11 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
         if x == "--target" { skip = true; continue; }
         rest.push(x.clone());
     }
-    let file = rest.first().ok_or("用法：ruc build [--native] [--target windows|linux|linux-aarch64|windows-aarch64] <file.ru> [-o out]")?;
+    let file = rest.first().ok_or("usage: ruc build [--native] [--target windows|linux|linux-aarch64|windows-aarch64] <file.ru> [-o out]")?;
     let default_ext = if native { target.default_ext() } else { "rubc" };
     let mut out = Path::new(file).with_extension(default_ext).to_string_lossy().to_string();
     if let Some(p) = rest.iter().position(|x| x == "-o" || x == "--output") {
-        out = rest.get(p + 1).ok_or("-o 缺少路径")?.clone();
+        out = rest.get(p + 1).ok_or("-o requires a path")?.clone();
     }
     let t0 = Instant::now();
     let bc = compile_file(file)?;
@@ -206,8 +206,8 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
     } else {
         bc.encode()
     };
-    fs::write(&out, &bytes).map_err(|e| format!("写入 `{}` 失败：{}", out, e))?;
-    println!("已生成 {}（{} 字节，{} 个函数，{} 条 16B 指令，耗时 {} μs）{}",
+    fs::write(&out, &bytes).map_err(|e| format!("failed to write `{}`: {}", out, e))?;
+    println!("built {} ({} bytes, {} functions, {} 16-byte instructions, {} us){}",
         out, bytes.len(), bc.funcs.len(),
         bc.funcs.iter().map(|f| f.code.len()).sum::<usize>(),
         t0.elapsed().as_micros(),
@@ -218,8 +218,8 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
 fn cmd_run_bc(args: &[String]) -> Result<(), String> {
     let (caps, fuel, args) = extract_sandbox(args)?;
     let sep = args.iter().position(|x| x == "--").unwrap_or(args.len());
-    let file = args.first().ok_or("用法：ruc run-bc [--sandbox] [--fuel N] <file.rubc> [-- args...]")?;
-    let bytes = fs::read(file).map_err(|e| format!("读取 `{}` 失败：{}", file, e))?;
+    let file = args.first().ok_or("usage: ruc run-bc [--sandbox] [--fuel N] <file.rubc> [-- args...]")?;
+    let bytes = fs::read(file).map_err(|e| format!("failed to read `{}`: {}", file, e))?;
     let bc = Bytecode::decode(&bytes)?;
     let prog_args = if sep < args.len() { &args[sep + 1..] } else { &args[1..] };
     let mut vm = Vm::new(prog_args.to_vec());
@@ -230,31 +230,31 @@ fn cmd_run_bc(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_check(args: &[String]) -> Result<(), String> {
-    let file = args.first().ok_or("用法：ruc check <file.ru>")?;
+    let file = args.first().ok_or("usage: ruc check <file.ru>")?;
     let t0 = Instant::now();
     let src = read_src(file)?;
-    let tokens = lexer::lex(&src).map_err(|e| format!("第 {} 行第 {} 列：词法错误：{}", e.line, e.col, e.message))?;
-    let prog = parser::parse(&tokens).map_err(|e| format!("第 {} 行第 {} 列：语法错误：{}", e.line, e.col, e.message))?;
+    let tokens = lexer::lex(&src).map_err(|e| format!("line {}, column {}: lexer: {}", e.line, e.col, e.message))?;
+    let prog = parser::parse(&tokens).map_err(|e| format!("line {}, column {}: parser: {}", e.line, e.col, e.message))?;
     let diags = sema::check(&prog, &stdlib::builtin_arities());
     if !diags.is_empty() {
-        return Err(diags.iter().map(|d| format!("第 {} 行第 {} 列：{}", d.line, d.col, d.message))
+        return Err(diags.iter().map(|d| format!("line {}, column {}: semantic: {}", d.line, d.col, d.message))
             .collect::<Vec<_>>().join("\n"));
     }
-    println!("检查通过：{}（{} 个 Token，{} 个顶层节点，{} μs）",
+    println!("check passed: {} ({} tokens, {} top-level items, {} us)",
         file, tokens.len(), prog.top.len(), t0.elapsed().as_micros());
     Ok(())
 }
 
 fn cmd_ir(args: &[String]) -> Result<(), String> {
-    let file = args.first().ok_or("用法：ruc ir <file.ru> [--json] [--symbols]")?;
+    let file = args.first().ok_or("usage: ruc ir <file.ru> [--json] [--symbols]")?;
     let json = args.iter().any(|x| x == "--json");
     let symbols = args.iter().any(|x| x == "--symbols");
     let src = read_src(file)?;
-    let tokens = lexer::lex(&src).map_err(|e| format!("第 {} 行第 {} 列：{}", e.line, e.col, e.message))?;
-    let prog = parser::parse(&tokens).map_err(|e| format!("第 {} 行第 {} 列：{}", e.line, e.col, e.message))?;
+    let tokens = lexer::lex(&src).map_err(|e| format!("line {}, column {}: lexer: {}", e.line, e.col, e.message))?;
+    let prog = parser::parse(&tokens).map_err(|e| format!("line {}, column {}: parser: {}", e.line, e.col, e.message))?;
     let diags = sema::check(&prog, &stdlib::builtin_arities());
     if !diags.is_empty() {
-        return Err(diags.iter().map(|d| format!("第 {} 行第 {} 列：{}", d.line, d.col, d.message))
+        return Err(diags.iter().map(|d| format!("line {}, column {}: semantic: {}", d.line, d.col, d.message))
             .collect::<Vec<_>>().join("\n"));
     }
     let bc = codegen::generate(&prog);
@@ -277,7 +277,7 @@ fn collect_ru_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         }
         return Ok(());
     }
-    let entries = fs::read_dir(path).map_err(|e| format!("读取目录 `{}` 失败：{}", path.display(), e))?;
+    let entries = fs::read_dir(path).map_err(|e| format!("failed to read directory `{}`: {}", path.display(), e))?;
     let mut dirs: Vec<PathBuf> = Vec::new();
     for e in entries.flatten() {
         let p = e.path();
@@ -324,17 +324,17 @@ fn cmd_test(args: &[String]) -> Result<(), String> {
             let mut vm = Vm::new(Vec::new());
             vm.echo_stdout = false;
             match vm.call_function(&bc, &name, Vec::new()) {
-                Ok(_) => { passed += 1; println!("  ✓ {}::{}", file.display(), name); }
+                Ok(_) => { passed += 1; println!("  PASS {}::{}", file.display(), name); }
                 Err(e) => {
                     failed.push(format!("{}::{} — {}", file.display(), name, e));
-                    println!("  ✗ {}::{} — {}", file.display(), name, e);
+                    println!("  FAIL {}::{}: {}", file.display(), name, e);
                 }
             }
         }
     }
-    println!("\n测试结束：{} 通过 / {} 总计", passed, total);
+    println!("\nTests finished: {} passed / {} total", passed, total);
     if !failed.is_empty() {
-        return Err(format!("{} 个测试失败：\n{}", failed.len(), failed.join("\n")));
+        return Err(format!("{} test(s) failed:\n{}", failed.len(), failed.join("\n")));
     }
     Ok(())
 }
@@ -342,65 +342,51 @@ fn cmd_test(args: &[String]) -> Result<(), String> {
 fn cmd_serve(args: &[String]) -> Result<(), String> {
     let mut port = 7878u16;
     if let Some(p) = args.iter().position(|x| x == "--port") {
-        port = args.get(p + 1).ok_or("--port 缺少端口号")?.parse()
-            .map_err(|_| "端口号非法".to_string())?;
+        port = args.get(p + 1).ok_or("--port requires a port number")?.parse()
+            .map_err(|_| "invalid port number".to_string())?;
     }
     let d = daemon::Daemon::new();
     d.serve(port)
 }
 
 fn cmd_remote(args: &[String]) -> Result<(), String> {
-    let file = args.first().ok_or("用法：ruc remote <file.ru> [--port 7878]")?;
+    let file = args.first().ok_or("usage: ruc remote <file.ru> [--port 7878]")?;
     let port = args.iter().position(|x| x == "--port")
         .and_then(|p| args.get(p + 1))
         .and_then(|s| s.parse().ok()).unwrap_or(7878u16);
     let (bytes, hit) = daemon::client_compile(port, Path::new(file))?;
-    println!("常驻服务返回 {}（{} 字节，{}）",
-        file, bytes.len(), if hit { "缓存命中" } else { "新编译并缓存" });
+    println!("server returned {} ({} bytes, {})",
+        file, bytes.len(), if hit { "cache hit" } else { "compiled and cached" });
     Ok(())
 }
 
 fn cmd_bench(args: &[String]) -> Result<(), String> {
-    let dir = args.first().ok_or("用法：ruc bench <目录> [--threads 8]")?;
+    let dir = args.first().ok_or("usage: ruc bench <directory> [--threads 8]")?;
     let threads = args.iter().position(|x| x == "--threads")
         .and_then(|p| args.get(p + 1))
         .and_then(|s| s.parse().ok()).unwrap_or(8);
     let mut files = Vec::new();
     collect_ru_files(Path::new(dir), &mut files)?;
-    if files.is_empty() { return Err(format!("目录 `{}` 下没有 .ru 文件", dir)); }
+    if files.is_empty() { return Err(format!("no .ru files found in directory `{}`", dir)); }
     let d = daemon::Daemon::new();
     let r1 = d.compile_batch(&files, threads)?;
     let r2 = d.compile_batch(&files, threads)?;
-    println!("LPT 并行编译基准（{} 个 .ru 文件，{} 线程）", r1.files, r1.threads);
-    println!("  冷启动：{} ms（缓存命中 {}）", r1.elapsed_ms, r1.cache_hits);
-    println!("  热缓存：{} ms（缓存命中 {}）", r2.elapsed_ms, r2.cache_hits);
+    println!("LPT parallel compilation benchmark ({} .ru files, {} threads)", r1.files, r1.threads);
+    println!("  cold start: {} ms ({} cache hits)", r1.elapsed_ms, r1.cache_hits);
+    println!("  warm cache: {} ms ({} cache hits)", r2.elapsed_ms, r2.cache_hits);
     let (h, m, v) = d.stats();
-    println!("  服务统计：命中 {} / 未命中 {} / VFS 文件 {}", h, m, v);
+    println!("  server stats: {} hits / {} misses / {} VFS files", h, m, v);
     Ok(())
 }
 
 fn cmd_new(args: &[String]) -> Result<(), String> {
-    let name = args.first().ok_or("用法：ruc new <工程名>")?;
+    let name = args.first().ok_or("usage: ruc new <project-name>")?;
     let dir = PathBuf::from(name);
-    fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败：{}", e))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("failed to create directory: {}", e))?;
     let main = dir.join("main.ru");
-    fs::write(&main, format!(r#"// {} —— rulang 工程入口
-use std::io;
-
-fn main() {{
-    needs {{ std::io }}
-    println("你好，rulang！");
-    println("1 + 2 = " + str(1 + 2));
-}}
-"#, name)).map_err(|e| format!("写入 main.ru 失败：{}", e))?;
-    fs::write(dir.join("ru.toml"), format!(r#"# {} 的 rulang 工程清单
-[package]
-name = "{}"
-version = "0.1.0"
-edition = "ru0.1"
-entry = "main.ru"
-"#, name, name)).map_err(|e| format!("写入 ru.toml 失败：{}", e))?;
-    println!("已创建 {}，运行：ruc run {}", main.display(), main.display());
+    fs::write(&main, format!(r#"// {} —— rulang 工程入口\nuse std::io;\n\nfn main() {{\n    needs {{ std::io }}\n    println("Hello, rulang!");\n    println("1 + 2 = " + str(1 + 2));\n}}\n"#, name)).map_err(|e| format!("failed to write main.ru: {}", e))?;
+    fs::write(dir.join("ru.toml"), format!(r#"# {} 的 rulang 工程清单\n[package]\nname = "{}"\nversion = "0.1.0"\nedition = "ru0.1"\nentry = "main.ru"\n"#, name, name)).map_err(|e| format!("failed to write ru.toml: {}", e))?;
+    println!("Created {}; run: ruc run {}", main.display(), main.display());
     Ok(())
 }
 
@@ -408,64 +394,69 @@ fn cmd_self_host(_args: &[String]) -> Result<(), String> {
     // 自举不动点验证由 bootstrap/stage1 提供，见 docs/设计目标.md §7
     let stage1 = PathBuf::from("bootstrap/stage1/main.ru");
     if !stage1.exists() {
-        return Err("尚未找到 bootstrap/stage1/main.ru，请先实现 .ru 自编译器".to_string());
+        return Err("bootstrap/stage1/main.ru not found; implement the .ru self-compiler first".to_string());
     }
     let exe = env::current_exe().map_err(|e| e.to_string())?;
     let run = |args: &[&str]| -> Result<(), String> {
         let status = process::Command::new(&exe).args(args)
-            .status().map_err(|e| format!("执行失败：{}", e))?;
-        if !status.success() { return Err(format!("自举步骤失败：ruc {:?}", args)); }
+            .status().map_err(|e| format!("execution failed: {}", e))?;
+        if !status.success() { return Err(format!("self-host step failed: ruc {:?}", args)); }
         Ok(())
     };
     let run_quiet = |args: &[&str]| -> Result<(), String> {
         let status = process::Command::new(&exe).args(args)
             .stdout(process::Stdio::null())
-            .status().map_err(|e| format!("执行失败：{}", e))?;
-        if !status.success() { return Err(format!("自举步骤失败：ruc {:?}", args)); }
+            .status().map_err(|e| format!("execution failed: {}", e))?;
+        if !status.success() { return Err(format!("self-host step failed: ruc {:?}", args)); }
         Ok(())
     };
-    println!("=== rulang 自编译不动点验证 ===");
+    println!("=== rulang compiler fixed-point verification ===");
     let src = "bootstrap/stage1/main.ru";
-    println!("[1/6] Stage0(Rust) 编译 Stage1(.ru) → stage1.rubc");
+    println!("[1/6] Stage 0 (Rust) compiles Stage 1 (.ru) -> stage1.rubc");
     run(&["build", src, "-o", "stage1.rubc"])?;
-    println!("[2/6] Stage1 编译最小核心子集示例并运行");
+    println!("[2/6] Stage 1 compiles and runs a minimal core example");
     run(&["run-bc", "stage1.rubc", "--", "examples/minimal.ru", "stage1_minimal.rubc"])?;
     run(&["run-bc", "stage1_minimal.rubc"])?;
-    println!("[3/6] Stage1 与 Stage0 对全部示例逐字节一致");
-    let samples = [
-        "examples/minimal.ru", "examples/hello.ru", "examples/algo.ru",
-        "examples/stdlib_tour.ru", "examples/tests.ru", "examples/concurrency.ru",
-        "examples/channels.ru", "examples/native_bench.ru", "std/collections.ru",
-    ];
-    for s in samples {
+    println!("[3/6] Stage 1 and Stage 0 produce identical bytecode for all examples");
+    let mut samples = Vec::new();
+    collect_ru_files(Path::new("examples"), &mut samples)?;
+    collect_ru_files(Path::new("std"), &mut samples)?;
+    collect_ru_files(Path::new("bootstrap/vm"), &mut samples)?;
+    collect_ru_files(Path::new("bootstrap/aot_linux_x64"), &mut samples)?;
+    collect_ru_files(Path::new("bootstrap/native_x64"), &mut samples)?;
+    collect_ru_files(Path::new("bootstrap/native_compiler"), &mut samples)?;
+    if samples.is_empty() { return Err("self-host verification found no example or standard library sources".to_string()); }
+    samples.sort();
+    for path in samples {
+        let s = path.to_str().ok_or("self-host verification source path is not UTF-8")?;
         run_quiet(&["build", s, "-o", "stage0_cmp.rubc"])?;
         run_quiet(&["run-bc", "stage1.rubc", "--", s, "stage1_cmp.rubc"])?;
         let a = fs::read("stage0_cmp.rubc").map_err(|e| e.to_string())?;
         let b = fs::read("stage1_cmp.rubc").map_err(|e| e.to_string())?;
         if a != b {
-            return Err(format!("Stage1 与 Stage0 对 {} 的字节码不一致", s));
+            return Err(format!("Stage 1 and Stage 0 bytecode differ for {}", s));
         }
-        println!("  ✓ {}（{} 字节）", s, a.len());
+        println!("  PASS {} ({} bytes)", s, a.len());
     }
     let _ = fs::remove_file("stage0_cmp.rubc");
     let _ = fs::remove_file("stage1_cmp.rubc");
-    println!("[4/6] Stage1 编译自身源码 → stage2.rubc");
+    println!("[4/6] Stage 1 compiles its own source -> stage2.rubc");
     run(&["run-bc", "stage1.rubc", "--", src, "stage2.rubc"])?;
-    println!("[5/6] Stage2（自托管编译器）编译 Stage1 源码 → stage3.rubc");
+    println!("[5/6] Stage 2 (self-hosted compiler) compiles Stage 1 source -> stage3.rubc");
     run(&["run-bc", "stage2.rubc", "--", src, "stage3.rubc"])?;
-    println!("[6/6] 比对 stage1.rubc / stage2.rubc / stage3.rubc 的内容指纹");
+    println!("[6/6] compare stage1.rubc / stage2.rubc / stage3.rubc fingerprints");
     let b1 = fs::read("stage1.rubc").map_err(|e| e.to_string())?;
     let b2 = fs::read("stage2.rubc").map_err(|e| e.to_string())?;
     let b3 = fs::read("stage3.rubc").map_err(|e| e.to_string())?;
-    println!("  stage1: {} 字节，指纹 {:016x}", b1.len(), daemon::fingerprint(&b1));
-    println!("  stage2: {} 字节，指纹 {:016x}", b2.len(), daemon::fingerprint(&b2));
-    println!("  stage3: {} 字节，指纹 {:016x}", b3.len(), daemon::fingerprint(&b3));
+    println!("  stage1: {} bytes, fingerprint {:016x}", b1.len(), daemon::fingerprint(&b1));
+    println!("  stage2: {} bytes, fingerprint {:016x}", b2.len(), daemon::fingerprint(&b2));
+    println!("  stage3: {} bytes, fingerprint {:016x}", b3.len(), daemon::fingerprint(&b3));
     if b1 != b2 {
-        return Err("Stage1 与 Stage0 对 Stage1 源码的字节码不一致（stage1 != stage2）".to_string());
+        return Err("Stage 1 and Stage 0 bytecode differ for Stage 1 source (stage1 != stage2)".to_string());
     }
     if b2 != b3 {
-        return Err("自编译未达到逐字节不动点（stage2 != stage3）".to_string());
+        return Err("self-compilation did not reach a byte-for-byte fixed point (stage2 != stage3)".to_string());
     }
-    println!("✓ 自编译不动点成立：stage1 == stage2 == stage3");
+    println!("PASS: compiler fixed point reached (stage1 == stage2 == stage3)");
     Ok(())
 }

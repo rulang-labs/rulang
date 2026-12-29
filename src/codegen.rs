@@ -170,25 +170,20 @@ impl<'a> Gen<'a> {
     fn emit_stmt(&mut self, id: NodeId, code: &mut Vec<Instr>) {
         let node = self.prog.get(id).clone();
         match node {
-            Node::Let { name, init, mutable, .. } => {
+            Node::Let { name, init, .. } => {
                 self.emit_expr(init, code);
-                if let Some(&slot) = self.globals.get(&name) {
-                    code.push(Instr::new(OP_GSTORE, 0, slot, 0));
-                } else if !mutable && self.find_local(&name).is_some() {
-                    // 遮蔽已有名字：仍然分配新槽位
-                    let slot = self.declare_local(&name);
-                    code.push(Instr::new(OP_STORE, slot, 0, 0));
-                } else {
-                    let slot = self.declare_local(&name);
-                    code.push(Instr::new(OP_STORE, slot, 0, 0));
-                }
+                // 局部声明总是分配新槽位，包括遮蔽全局名字的情况。
+                let slot = self.declare_local(&name);
+                code.push(Instr::new(OP_STORE, slot, 0, 0));
                 // 顶层全局量：记录到全局表，后续引用走 GLOAD/GSTORE
                 if self.is_init && self.scopes.len() == 1 {
                     let slot = self.intern_str(&name);
+                    self.scopes.last_mut().unwrap().remove(&name);
                     self.globals.insert(name, slot);
                     // 覆盖刚才的局部 STORE 为 GSTORE
                     let last = code.len() - 1;
                     code[last] = Instr::new(OP_GSTORE, 0, slot, 0);
+                    // 初始化函数中的顶层名字属于全局表，后续初始值也应通过全局槽读取。
                 }
             }
             Node::Assign { target, value } => {
@@ -334,10 +329,10 @@ impl<'a> Gen<'a> {
             Node::Var(name) => {
                 self.emit_expr(value, code);
                 code.push(Instr::new(OP_DUP, 0, 0, 0));
-                if let Some(&slot) = self.globals.get(&name) {
-                    code.push(Instr::new(OP_GSTORE, 0, slot, 0));
-                } else if let Some(slot) = self.find_local(&name) {
+                if let Some(slot) = self.find_local(&name) {
                     code.push(Instr::new(OP_STORE, slot, 0, 0));
+                } else if let Some(&slot) = self.globals.get(&name) {
+                    code.push(Instr::new(OP_GSTORE, 0, slot, 0));
                 } else {
                     let slot = self.intern_str(&name);
                     self.globals.insert(name, slot);

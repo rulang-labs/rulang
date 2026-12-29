@@ -543,13 +543,13 @@ impl Arm64Asm {
         let delta = (target_off - patch as i64) / 4;
         if (word & 0x7C000000) == 0x14000000 {
             // B / BL：26 位有符号字偏移
-            assert!((-0x0200_0000..0x0200_0000).contains(&delta), "ARM64 分支越界");
+            assert!((-0x0200_0000..0x0200_0000).contains(&delta), "ARM64 branch out of range");
             let imm = (delta as u32) & 0x03FF_FFFF;
             let new = (word & 0xFC00_0000) | imm;
             buf[patch..patch + 4].copy_from_slice(&new.to_le_bytes());
         } else {
             // B.cond / CBZ：19 位有符号字偏移
-            assert!((-0x0004_0000..0x0004_0000).contains(&delta), "ARM64 条件分支越界");
+            assert!((-0x0004_0000..0x0004_0000).contains(&delta), "ARM64 conditional branch out of range");
             let imm = (delta as u32) & 0x7FFFF;
             let new = (word & 0xFF00001F) | (imm << 5);
             buf[patch..patch + 4].copy_from_slice(&new.to_le_bytes());
@@ -566,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn 定长编码与基础指令() {
+    fn fixed_width_encoding_and_basic_instructions() {
         let mut a = Arm64Asm::new();
         a.mov_imm32(crate::mc::RET, 1);
         a.ret();
@@ -575,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn 条件码与分支回填() {
+    fn condition_codes_and_branch_backpatch() {
         let mut a = Arm64Asm::new();
         let p = a.jcc(Cond::Eq);
         a.nop();
@@ -587,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn bitmask立即数编码正确() {
+    fn bitmask_immediate_encoding() {
         assert_eq!(Arm64Asm::bitmask_imm(0xFFFF_FFFF_FFFF_FFF0), Some((1, 60, 59)));
         assert_eq!(Arm64Asm::bitmask_imm(0xC0), Some((1, 58, 1)));
         assert_eq!(Arm64Asm::bitmask_imm(0x5555_5555_5555_5555), None);
@@ -604,18 +604,18 @@ mod tests {
     }
 
     #[test]
-    fn 帧与定长指令对齐() {
+    fn frame_and_fixed_width_alignment() {
         let mut a = Arm64Asm::new();
         a.enter_frame(64);
         a.load_fp(crate::mc::RET, -8);
         a.store_fp(-16, crate::mc::RET);
         a.leave_frame(64);
         a.ret();
-        assert_eq!(a.buf.len() % 4, 0, "AArch64 所有指令必须为 4 字节");
+        assert_eq!(a.buf.len() % 4, 0, "AArch64 instructions must be 4 bytes");
     }
 
     #[test]
-    fn 栈保存恢复编码与权威汇编一致() {
+    fn stack_save_restore_matches_reference_assembly() {
         let mut a = Arm64Asm::new();
         a.push(crate::mc::T4); // X14
         a.pop(crate::mc::T4);
@@ -628,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn 索引访存与链接寄存器保存编码与权威汇编一致() {
+    fn indexed_access_and_link_save_match_reference_assembly() {
         let mut a = Arm64Asm::new();
         a.load_indexed(crate::mc::T0, crate::mc::T1, crate::mc::T2, 3);
         a.store_indexed(crate::mc::T1, crate::mc::T2, 3, crate::mc::T0);
@@ -647,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn 条件置位编码与权威汇编一致() {
+    fn conditional_set_encoding_matches_reference_assembly() {
         let mut a = Arm64Asm::new();
         let d = crate::mc::RET; // X7
         a.setcc(Cond::Eq, d);
@@ -663,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    fn 数据地址与间接调用回填() {
+    fn data_address_and_indirect_call_backpatch() {
         let mut a = Arm64Asm::new();
         let p = a.lea_data(crate::mc::T0, 0x10020, 0x1000);
         a.patch_data(p, 0x10020, 0x1000);

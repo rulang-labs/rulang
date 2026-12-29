@@ -3,4 +3,6 @@
 /.workbuddy/
 /temp/
 *.rubc
+!bootstrap/seed_py/stage1.rubc
 *.exe
+__pycache__/

@@ -78,7 +78,7 @@ impl Vm {
 
     /// 创建一条新的消息通道，返回通道号（整数句柄）。
     pub fn new_channel(&self) -> Result<u64, String> {
-        let mut table = self.channels.lock().map_err(|_| "通道表锁损坏".to_string())?;
+        let mut table = self.channels.lock().map_err(|_| "channel table lock is poisoned".to_string())?;
         let id = table.next_id;
         table.next_id += 1;
         let (tx, rx) = mpsc::channel();
@@ -87,22 +87,22 @@ impl Vm {
     }
 
     fn channel_of(&self, id: u64) -> Result<Arc<Channel>, String> {
-        if id == 0 { return Err("无效的通道号 0".to_string()); }
-        let table = self.channels.lock().map_err(|_| "通道表锁损坏".to_string())?;
-        table.map.get(&id).cloned().ok_or_else(|| format!("通道 #{} 不存在", id))
+        if id == 0 { return Err("invalid channel id 0".to_string()); }
+        let table = self.channels.lock().map_err(|_| "channel table lock is poisoned".to_string())?;
+        table.map.get(&id).cloned().ok_or_else(|| format!("channel #{} does not exist", id))
     }
 
     /// 向通道发送一个值快照（立即拷贝，不共享可变内存）。
     pub fn send_channel(&self, id: u64, v: SendValue) -> Result<(), String> {
         let ch = self.channel_of(id)?;
-        ch.tx.send(v).map_err(|_| format!("通道 #{} 已关闭", id))
+        ch.tx.send(v).map_err(|_| format!("channel #{} is closed", id))
     }
 
     /// 阻塞接收一条消息；无消息时挂起当前任务，直到有生产者发送。
     pub fn recv_channel(&self, id: u64) -> Result<SendValue, String> {
         let ch = self.channel_of(id)?;
-        let rx = ch.rx.lock().map_err(|_| format!("通道 #{} 接收端锁损坏", id))?;
-        rx.recv().map_err(|_| format!("通道 #{} 已关闭", id))
+        let rx = ch.rx.lock().map_err(|_| format!("channel #{} receiver lock is poisoned", id))?;
+        rx.recv().map_err(|_| format!("channel #{} is closed", id))
     }
 
     /// 设置执行步数预算：最多执行 `limit` 条指令，耗尽后报中文错误。
@@ -157,7 +157,7 @@ impl Vm {
 
     pub fn join_task(&mut self, id: u64) -> Result<Value, String> {
         let handle = self.tasks.remove(&id)
-            .ok_or_else(|| format!("任务 #{} 不存在或已等待", id))?;
+            .ok_or_else(|| format!("task #{} does not exist or was already joined", id))?;
         match handle.join() {
             Ok(Ok((v, out))) => {
                 if !out.is_empty() {
@@ -165,8 +165,8 @@ impl Vm {
                 }
                 Ok(v.into_value())
             }
-            Ok(Err(e)) => Err(format!("任务 #{} 执行失败：{}", id, e)),
-            Err(_) => Err(format!("任务 #{} 发生 panic", id)),
+            Ok(Err(e)) => Err(format!("task #{} failed: {}", id, e)),
+            Err(_) => Err(format!("task #{} panicked", id)),
         }
     }
 
@@ -178,10 +178,10 @@ impl Vm {
         }
         if let Some(allowed) = &self.allowed_caps {
             if !allowed.contains(cap) {
-                return Err(format!("能力受限：沙箱未授予 `{}`（可用 --allow {} 开启）", cap, cap));
+                return Err(format!("capability denied: sandbox did not grant `{}` (enable with --allow {})", cap, cap));
             }
             if !declared.iter().any(|d| d == cap) {
-                return Err(format!("能力受限：函数未在 needs 中声明 `{}`，请显式声明副作用", cap));
+                return Err(format!("capability denied: function does not declare `{}` in needs; declare the effect explicitly", cap));
             }
         }
         Ok(())
@@ -190,7 +190,7 @@ impl Vm {
     /// 在指定函数中启动执行（供子任务使用）。
     pub fn call_function(&mut self, bc: &Bytecode, name: &str, args: Vec<Value>) -> Result<Value, String> {
         let idx = bc.funcs.iter().position(|f| f.name == name)
-            .ok_or_else(|| format!("未定义的函数 `{}`", name))?;
+            .ok_or_else(|| format!("undefined function `{}`", name))?;
         self.enter_func_with(bc, idx, args)?;
         self.run_loop(bc)
     }
@@ -204,17 +204,17 @@ impl Vm {
             // 执行步数预算：沙箱限流，防止死循环与计算放大
             if let Some(left) = self.fuel {
                 if left == 0 {
-                    return Err(format!("沙箱限流：执行步数预算耗尽（上限 {} 步）", self.fuel_limit));
+                    return Err(format!("sandbox limit: execution fuel exhausted (limit {} steps)", self.fuel_limit));
                 }
                 self.fuel = Some(left - 1);
             }
             let code = &bc.funcs[fi].code;
             if pc >= code.len() {
-                return Err(format!("函数 `{}` 的执行指针越界（缺少 RET）", bc.funcs[fi].name));
+                return Err(format!("execution pointer for function `{}` out of bounds (missing RET)", bc.funcs[fi].name));
             }
             let ins = code[pc];
             if ins.op > OP_MAX {
-                return Err(format!("未知操作码 {}", ins.op));
+                return Err(format!("unknown opcode {}", ins.op));
             }
 
             // CALL：需要同时访问 vm 与 builtin，单独处理
@@ -222,11 +222,11 @@ impl Vm {
                 self.frames.last_mut().unwrap().pc += 1;
                 let name = match bc.consts.get(ins.b as usize) {
                     Some(Const::Str(s)) => s.clone(),
-                    _ => return Err("CALL 的操作数不是函数名常量".to_string()),
+                    _ => return Err("CALL operand is not a function name constant".to_string()),
                 };
                 let argc = ins.c as usize;
                 if self.stack.len() < argc {
-                    return Err("CALL 参数栈下溢".to_string());
+                    return Err("CALL argument stack underflow".to_string());
                 }
                 let args = self.stack.split_off(self.stack.len() - argc);
                 if let Some(idx) = bc.funcs.iter().position(|f| f.name == name) {
@@ -240,7 +240,7 @@ impl Vm {
                     let v = stdlib::call_builtin(self, &name, args).map_err(|e| {
                         let chain: Vec<String> = self.frames.iter()
                             .map(|f| bc.funcs[f.func_idx].name.clone()).collect();
-                        format!("调用链 `{}`（调用 `{}`）：{}", chain.join(" -> "), name, e)
+                        format!("call chain `{}` (calling `{}`): {}", chain.join(" -> "), name, e)
                     })?;
                     self.stack.push(v);
                 }
@@ -251,9 +251,9 @@ impl Vm {
                 let ret = self.stack.pop().unwrap_or(Value::Unit);
                 let fd = self.frames.last().unwrap().stack_depth;
                 if self.stack.len() != fd && self.frames.len() < 200 {
-                    eprintln!("[调试] 栈不平衡：函数 `{}` 调用前深度={}，返回后深度={}",
+                    eprintln!("[debug] stack imbalance: function `{}` depth={} before call, depth={} after return",
                         bc.funcs[fi].name, fd, self.stack.len());
-                    return Err(format!("内部错误：函数 `{}` 操作数栈不平衡", bc.funcs[fi].name));
+                    return Err(format!("internal error: operand stack imbalance in function `{}`", bc.funcs[fi].name));
                 }
                 self.frames.pop();
                 if self.frames.is_empty() {
@@ -271,13 +271,13 @@ impl Vm {
 
             macro_rules! pop {
                 () => {{
-                    if stack.is_empty() { return Err("虚拟机操作数栈下溢".to_string()); }
+                    if stack.is_empty() { return Err("VM operand stack underflow".to_string()); }
                     stack.pop().unwrap()
                 }};
             }
             macro_rules! push {
                 ($v:expr) => {{
-                    if stack.len() >= MAX_STACK { return Err("虚拟机操作数栈溢出".to_string()); }
+                    if stack.len() >= MAX_STACK { return Err("VM operand stack overflow".to_string()); }
                     stack.push($v);
                 }};
             }
@@ -287,7 +287,7 @@ impl Vm {
                 OP_NOP => {}
                 OP_PUSH_CONST => {
                     let c = bc.consts.get(ins.b as usize)
-                        .ok_or_else(|| "常量池索引越界".to_string())?;
+                        .ok_or_else(|| "constant pool index out of bounds".to_string())?;
                     let v = match c {
                         Const::Int(i) => Value::Int(*i),
                         Const::Bool(b) => Value::Bool(*b),
@@ -298,20 +298,20 @@ impl Vm {
                 }
                 OP_LOAD => {
                     let v = frame.locals.get(ins.a as usize)
-                        .cloned().ok_or_else(|| "局部槽位越界".to_string())?;
+                        .cloned().ok_or_else(|| "local slot out of bounds".to_string())?;
                     push!(v);
                 }
                 OP_STORE => {
                     let v = pop!();
                     if ins.a as usize >= frame.locals.len() {
-                        return Err("局部槽位越界".to_string());
+                        return Err("local slot out of bounds".to_string());
                     }
                     frame.locals[ins.a as usize] = v;
                 }
                 OP_GLOAD => {
                     let name = match bc.consts.get(ins.b as usize) {
                         Some(Const::Str(s)) => s.as_str(),
-                        _ => return Err("GLOAD 的名字常量无效".to_string()),
+                        _ => return Err("invalid name constant for GLOAD".to_string()),
                     };
                     let v = globals.get(name).cloned().unwrap_or(Value::Unit);
                     push!(v);
@@ -319,14 +319,14 @@ impl Vm {
                 OP_GSTORE => {
                     let name = match bc.consts.get(ins.b as usize) {
                         Some(Const::Str(s)) => s.clone(),
-                        _ => return Err("GSTORE 的名字常量无效".to_string()),
+                        _ => return Err("invalid name constant for GSTORE".to_string()),
                     };
                     let v = pop!();
                     globals.insert(name, v);
                 }
                 OP_POP => { pop!(); }
                 OP_DUP => {
-                    let v = stack.last().cloned().ok_or("DUP 时栈为空")?;
+                    let v = stack.last().cloned().ok_or("stack is empty on DUP")?;
                     push!(v);
                 }
                 OP_ADD => {
@@ -341,30 +341,30 @@ impl Vm {
                             Value::bytes(out)
                         }
                         _ => Value::Int(a.as_int()?.checked_add(b.as_int()?)
-                            .ok_or("整数加法溢出")?),
+                            .ok_or("integer addition overflow")?),
                     };
                     push!(v);
                 }
                 OP_SUB => {
                     let b = pop!(); let a = pop!();
                     push!(Value::Int(a.as_int()?.checked_sub(b.as_int()?)
-                        .ok_or("整数减法溢出")?));
+                        .ok_or("integer subtraction overflow")?));
                 }
                 OP_MUL => {
                     let b = pop!(); let a = pop!();
                     push!(Value::Int(a.as_int()?.checked_mul(b.as_int()?)
-                        .ok_or("整数乘法溢出")?));
+                        .ok_or("integer multiplication overflow")?));
                 }
                 OP_DIV => {
                     let b = pop!(); let a = pop!();
                     let d = b.as_int()?;
-                    if d == 0 { return Err("除数为零".to_string()); }
+                    if d == 0 { return Err("division by zero".to_string()); }
                     push!(Value::Int(a.as_int()? / d));
                 }
                 OP_MOD => {
                     let b = pop!(); let a = pop!();
                     let d = b.as_int()?;
-                    if d == 0 { return Err("取模除数为零".to_string()); }
+                    if d == 0 { return Err("modulo by zero".to_string()); }
                     push!(Value::Int(a.as_int()? % d));
                 }
                 OP_NEG => {
@@ -394,7 +394,7 @@ impl Vm {
                         Value::Bytes(b) => b.borrow().len() as i64,
                         Value::List(l) => l.borrow().len() as i64,
                         Value::Map(m) => m.borrow().len() as i64,
-                        _ => return Err(format!("`{}` 类型不支持 len()", a.type_name())),
+                        _ => return Err(format!("`{}` does not support len()", a.type_name())),
                     };
                     push!(Value::Int(n));
                 }
@@ -409,13 +409,13 @@ impl Vm {
                 }
                 OP_MAKE_LIST => {
                     let n = ins.c as usize;
-                    if stack.len() < n { return Err("MAKE_LIST 栈下溢".to_string()); }
+                    if stack.len() < n { return Err("MAKE_LIST stack underflow".to_string()); }
                     let items = stack.split_off(stack.len() - n);
                     push!(Value::list(items));
                 }
                 OP_MAKE_MAP => {
                     let n = ins.c as usize;
-                    if stack.len() < n * 2 { return Err("MAKE_MAP 栈下溢".to_string()); }
+                    if stack.len() < n * 2 { return Err("MAKE_MAP stack underflow".to_string()); }
                     let flat = stack.split_off(stack.len() - n * 2);
                     let mut pairs = Vec::with_capacity(n);
                     for pair in flat.chunks_exact(2) {
@@ -429,7 +429,7 @@ impl Vm {
                     // 有界展开，避免误写 0..1000000000 直接 OOM
                     let count = end - start;
                     if count < 0 || count > 1_000_000 {
-                        return Err(format!("区间 {}..{} 长度非法或超过 1000000", start, end));
+                        return Err(format!("range {}..{} has an invalid length or exceeds 1000000", start, end));
                     }
                     let items = (start..end).map(Value::Int).collect();
                     push!(Value::list(items));
@@ -437,22 +437,22 @@ impl Vm {
                 OP_PUSH_TRUE => push!(Value::Bool(true)),
                 OP_PUSH_FALSE => push!(Value::Bool(false)),
                 OP_PUSH_UNIT => push!(Value::Unit),
-                _ => return Err(format!("未实现的操作码 {}", ins.op)),
+                _ => return Err(format!("unimplemented opcode {}", ins.op)),
             }
             Ok(())
             })();
             if let Err(e) = __op_result {
-                return Err(format!("函数 `{}` 第 {} 条指令：{}", bc.funcs[fi].name, pc, e));
+                return Err(format!("function `{}` instruction {}: {}", bc.funcs[fi].name, pc, e));
             }
         }
     }
 
     fn enter_func_with(&mut self, bc: &Bytecode, idx: usize, args: Vec<Value>) -> Result<(), String> {
         if self.frames.len() >= MAX_FRAMES {
-            return Err("调用栈过深（可能无限递归，上限 2048 层）".to_string());
+            return Err("call stack too deep (possible infinite recursion, limit 2048)".to_string());
         }
         let local_count = bc.funcs.get(idx)
-            .ok_or_else(|| "入口函数索引无效".to_string())?.local_count as usize;
+            .ok_or_else(|| "invalid entry function index".to_string())?.local_count as usize;
         let mut locals = vec![Value::Unit; local_count];
         for (i, a) in args.into_iter().enumerate() {
             if i < locals.len() {
@@ -471,7 +471,7 @@ fn cmp_order(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
         (Value::Bool(x), Value::Bool(y)) => Ok(x.cmp(y)),
         (Value::Int(x), Value::Bool(y)) => Ok(x.cmp(&i64::from(*y))),
         (Value::Bool(x), Value::Int(y)) => Ok(i64::from(*x).cmp(y)),
-        _ => Err(format!("无法比较 `{}` 与 `{}`", a.type_name(), b.type_name())),
+        _ => Err(format!("cannot compare `{}` and `{}`", a.type_name(), b.type_name())),
     }
 }
 
@@ -481,7 +481,7 @@ pub fn index_get(target: &Value, idx: &Value) -> Result<Value, String> {
             let i = idx.as_int()?;
             let b = l.borrow();
             if i < 0 || i as usize >= b.len() {
-                return Err(format!("列表下标 {} 越界（长度 {}）", i, b.len()));
+                return Err(format!("list index {} out of bounds (length {})", i, b.len()));
             }
             Ok(b[i as usize].clone())
         }
@@ -489,7 +489,7 @@ pub fn index_get(target: &Value, idx: &Value) -> Result<Value, String> {
             let i = idx.as_int()?;
             let chars: Vec<char> = s.chars().collect();
             if i < 0 || i as usize >= chars.len() {
-                return Err(format!("字符串字符下标 {} 越界（长度 {}）", i, chars.len()));
+                return Err(format!("string character index {} out of bounds (length {})", i, chars.len()));
             }
             Ok(Value::str(chars[i as usize].to_string()))
         }
@@ -497,7 +497,7 @@ pub fn index_get(target: &Value, idx: &Value) -> Result<Value, String> {
             let i = idx.as_int()?;
             let b = b.borrow();
             if i < 0 || i as usize >= b.len() {
-                return Err(format!("字节下标 {} 越界（长度 {}）", i, b.len()));
+                return Err(format!("bytes index {} out of bounds (length {})", i, b.len()));
             }
             Ok(Value::Int(b[i as usize] as i64))
         }
@@ -505,7 +505,7 @@ pub fn index_get(target: &Value, idx: &Value) -> Result<Value, String> {
             let k = idx.as_key();
             Ok(m.borrow().get(&k).cloned().unwrap_or(Value::Unit))
         }
-        _ => Err(format!("`{}` 类型不支持下标访问", target.type_name())),
+        _ => Err(format!("`{}` does not support indexing", target.type_name())),
     }
 }
 
@@ -515,7 +515,7 @@ pub fn index_set(target: &Value, idx: &Value, val: &Value) -> Result<(), String>
             let i = idx.as_int()?;
             let mut b = l.borrow_mut();
             if i < 0 || i as usize >= b.len() {
-                return Err(format!("列表下标 {} 越界（长度 {}）", i, b.len()));
+                return Err(format!("list index {} out of bounds (length {})", i, b.len()));
             }
             b[i as usize] = val.clone();
             Ok(())
@@ -524,7 +524,7 @@ pub fn index_set(target: &Value, idx: &Value, val: &Value) -> Result<(), String>
             let i = idx.as_int()?;
             let mut b = b.borrow_mut();
             if i < 0 || i as usize >= b.len() || val.as_int()? < 0 || val.as_int()? > 255 {
-                return Err("字节写入越界或值不在 0..255".to_string());
+                return Err("bytes write out of bounds or value not in 0..=255".to_string());
             }
             b[i as usize] = val.as_int()? as u8;
             Ok(())
@@ -533,7 +533,7 @@ pub fn index_set(target: &Value, idx: &Value, val: &Value) -> Result<(), String>
             m.borrow_mut().insert(idx.as_key(), val.clone());
             Ok(())
         }
-        Value::Str(_) => Err("字符串不可变，不能按下标写入（请使用 bytes）".to_string()),
-        _ => Err(format!("`{}` 类型不支持下标写入", target.type_name())),
+        Value::Str(_) => Err("strings are immutable and cannot be assigned by index (use bytes)".to_string()),
+        _ => Err(format!("`{}` does not support indexed assignment", target.type_name())),
     }
 }

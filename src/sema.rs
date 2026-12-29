@@ -22,7 +22,7 @@ const KNOWN_EFFECTS: &[&str] = &[
     "std::net", "std::task", "std::assert",
 ];
 
-/// 校验程序，返回中文诊断列表（空表示通过）。
+/// Validate a program and return English diagnostics (empty means success).
 pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<Diag> {
     let mut diags = Vec::new();
     let mut funcs: HashMap<String, (usize, Vec<(String, String)>, Option<String>)> = HashMap::new();
@@ -35,7 +35,7 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
         match prog.get(id) {
             Node::Use { path } => {
                 if !KNOWN_EFFECTS.contains(&path.as_str()) && !path.starts_with("std::") {
-                    diags.push(Diag { line, col, message: format!("未知标准库模块 `{}`", path) });
+                    diags.push(Diag { line, col, message: format!("unknown standard library module `{}`", path) });
                 }
                 uses.insert(path.clone());
                 if let Some(short) = path.rsplit("::").next() {
@@ -44,24 +44,24 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
             }
             Node::Let { name, ty, .. } => {
                 if globals.contains_key(name) {
-                    diags.push(Diag { line, col, message: format!("全局量 `{}` 重复定义", name) });
+                    diags.push(Diag { line, col, message: format!("global variable `{}` is already defined", name) });
                 }
                 if let Some(t) = ty {
                     if !KNOWN_TYPES.contains(&t.as_str()) {
-                        diags.push(Diag { line, col, message: format!("未知类型 `{}`，可用类型：{}", t, KNOWN_TYPES.join("、")) });
+                    diags.push(Diag { line, col, message: format!("unknown type `{}`; available types: {}", t, KNOWN_TYPES.join(", ")) });
                     }
                 }
                 globals.insert(name.clone(), ty.clone().unwrap_or_else(|| "any".to_string()));
             }
             Node::Fn { name, params, ret, .. } => {
                 if funcs.contains_key(name) {
-                    diags.push(Diag { line, col, message: format!("函数 `{}` 重复定义", name) });
+                    diags.push(Diag { line, col, message: format!("function `{}` is already defined", name) });
                 }
                 for (p, t) in params {
                     if !KNOWN_TYPES.contains(&t.as_str()) {
                         diags.push(Diag {
                             line, col,
-                            message: format!("函数 `{}` 的参数 `{}` 类型 `{}` 未知", name, p, t),
+                            message: format!("function `{}` has parameter `{}` with unknown type `{}`", name, p, t),
                         });
                     }
                 }
@@ -69,7 +69,7 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
                     if !KNOWN_TYPES.contains(&t.as_str()) {
                         diags.push(Diag {
                             line, col,
-                            message: format!("函数 `{}` 的返回类型 `{}` 未知", name, t),
+                            message: format!("function `{}` has unknown return type `{}`", name, t),
                         });
                     }
                 }
@@ -90,7 +90,7 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
                     if !type_compatible(t, &it) {
                         diags.push(Diag {
                             line, col,
-                            message: format!("全局量类型标注为 `{}`，但初始值类型是 `{}`", t, it),
+                            message: format!("global type annotation is `{}`, but initializer has type `{}`", t, it),
                         });
                     }
                 }
@@ -100,7 +100,7 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
                     if !KNOWN_EFFECTS.contains(&eff.as_str()) {
                         diags.push(Diag {
                             line, col,
-                            message: format!("函数 `{}` 声明了未知能力 `{}`", name, eff),
+                            message: format!("function `{}` declares unknown capability `{}`", name, eff),
                         });
                     }
                 }
@@ -117,7 +117,7 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
                     if r != "unit" && !has_return {
                         diags.push(Diag {
                             line, col,
-                            message: format!("函数 `{}` 声明返回 `{}`，但函数体中没有 `return` 语句", name, r),
+                            message: format!("function `{}` declares return type `{}` but its body has no `return` statement", name, r),
                         });
                     }
                 }
@@ -149,13 +149,13 @@ fn check_stmt(
             let declared = match ty {
                 Some(t) => {
                     if !KNOWN_TYPES.contains(&t.as_str()) {
-                        diags.push(Diag { line, col, message: format!("未知类型 `{}`", t) });
+                        diags.push(Diag { line, col, message: format!("unknown type `{}`", t) });
                     }
                     if let Some(ref actual) = it {
                         if !type_compatible(t, actual) {
                             diags.push(Diag {
                                 line, col,
-                                message: format!("变量 `{}` 标注为 `{}`，但初始值是 `{}`", name, t, actual),
+                                message: format!("variable `{}` is annotated as `{}`, but its initializer has type `{}`", name, t, actual),
                             });
                         }
                     }
@@ -171,7 +171,7 @@ fn check_stmt(
             let tt = infer_type(prog, *target, scope, builtins, funcs, uses, diags);
             if let (Some(t), Some(v)) = (tt, vt) {
                 if !type_compatible(&t, &v) {
-                    diags.push(Diag { line, col, message: format!("不能把 `{}` 赋值给 `{}` 类型的目标", v, t) });
+                    diags.push(Diag { line, col, message: format!("cannot assign `{}` to a target of type `{}`", v, t) });
                 }
             }
         }
@@ -197,7 +197,7 @@ fn check_stmt(
             let it = infer_type(prog, *iter, scope, builtins, funcs, uses, diags);
             if let Some(t) = it {
                 if !matches!(t.as_str(), "list" | "str" | "bytes" | "map") {
-                    diags.push(Diag { line, col, message: format!("`for` 只能遍历 list/str/bytes/map，得到的是 `{}`", t) });
+                    diags.push(Diag { line, col, message: format!("`for` can only iterate over list/str/bytes/map, got `{}`", t) });
                 }
             }
             let mut s = scope.clone();
@@ -214,7 +214,7 @@ fn check_stmt(
                     if !type_compatible(expected, &actual) {
                         diags.push(Diag {
                             line, col,
-                            message: format!("函数声明返回 `{}`，但 `return` 的表达式类型是 `{}`", expected, actual),
+                            message: format!("function declares return type `{}`, but `return` expression has type `{}`", expected, actual),
                         });
                     }
                 }
@@ -242,7 +242,7 @@ fn check_expr_type(
         if !type_compatible(expected, &actual) {
             diags.push(Diag {
                 line, col,
-                message: format!("此处需要 `{}` 类型，但表达式是 `{}`", expected, actual),
+                message: format!("expected type `{}` here, but expression has type `{}`", expected, actual),
             });
         }
     }
@@ -268,7 +268,7 @@ fn infer_type(
         Node::Var(name) => match scope.get(name) {
             Some(t) => Some(t.clone()),
             None => {
-                diags.push(Diag { line, col, message: format!("未定义的变量 `{}`", name) });
+                diags.push(Diag { line, col, message: format!("undefined variable `{}`", name) });
                 None
             }
         },
@@ -309,7 +309,7 @@ fn infer_type(
                 if args.len() != params.len() {
                     diags.push(Diag {
                         line, col,
-                        message: format!("调用 `{}` 需要 {} 个参数，实际给了 {} 个", callee, params.len(), args.len()),
+                        message: format!("call to `{}` expects {} arguments, got {}", callee, params.len(), args.len()),
                     });
                 }
                 return ret.clone();
@@ -319,10 +319,11 @@ fn infer_type(
                     let expect = if *min == *max { format!("{}", min) } else { format!("{}..{}", min, max) };
                     diags.push(Diag {
                         line, col,
-                        message: format!("内置函数 `{}` 需要 {} 个参数，实际给了 {} 个", callee, expect, args.len()),
+                        message: format!("built-in `{}` expects {} arguments, got {}", callee, expect, args.len()),
                     });
                 }
                 return match resolved.as_str() {
+                    "std::fs::read_bytes" => Some("bytes".to_string()),
                     "std::str::join" | "std::encoding::hex_encode" | "std::core::to_str"
                     | "std::encoding::base64_encode" | "std::hash::sha256" | "std::hash::fnv1a"
                     | "std::json::stringify" | "std::time::format_utc" => Some("str".to_string()),
@@ -335,7 +336,7 @@ fn infer_type(
             }
             diags.push(Diag {
                 line, col,
-                message: format!("未定义的函数 `{}`（可用 `ruc ir` 查看符号表）", callee),
+                message: format!("undefined function `{}` (use `ruc ir --symbols` to inspect available functions)", callee),
             });
             None
         }

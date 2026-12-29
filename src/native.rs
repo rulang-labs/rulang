@@ -81,7 +81,7 @@ pub fn analyze(bc: &Bytecode) -> Result<Analysis, String> {
         }
         if !changed { return Ok(Analysis { funcs: result }); }
     }
-    Err("原生后端单态类型推断未收敛".to_string())
+    Err("native backend monomorphic type inference did not converge".to_string())
 }
 
 fn unify(slot: &mut Option<Ty>, actual: Ty, fname: &str, idx: usize) -> Result<(), String> {
@@ -89,7 +89,7 @@ fn unify(slot: &mut Option<Ty>, actual: Ty, fname: &str, idx: usize) -> Result<(
         None => { *slot = Some(actual); Ok(()) }
         Some(want) if want == actual => Ok(()),
         Some(want) => Err(format!(
-            "原生后端要求单态类型：函数 `{}` 第 {} 个参数同时以 `{}` 和 `{}` 调用",
+            "native backend requires monomorphic types: function `{}` argument {} is called with both `{}` and `{}`",
             fname, idx, want.name(), actual.name())),
     }
 }
@@ -109,13 +109,13 @@ fn analyze_fn(
         if let Some(old) = states.get(&pc) {
             if *old == st { continue; }
             return Err(format!(
-                "函数 `{}` 第 {} 条指令的栈类型不一致：{:?} vs {:?}（原生后端要求静态单态）",
+                "stack type mismatch in function `{}` at instruction {}: {:?} vs {:?} (native backend requires static monomorphism)",
                 f.name, pc, old, st));
         }
         max_stack = max_stack.max(st.len());
         states.insert(pc, st.clone());
         if pc >= f.code.len() {
-            return Err(format!("函数 `{}` 执行指针越界（缺少 RET）", f.name));
+            return Err(format!("execution pointer for function `{}` out of bounds (missing RET)", f.name));
         }
         let ins = f.code[pc];
         let next = pc + 1;
@@ -123,19 +123,19 @@ fn analyze_fn(
             work.push((target, s));
         };
         let pop = |st: &mut Vec<Ty>, op: &str| -> Result<Ty, String> {
-            st.pop().ok_or_else(|| format!("函数 `{}` 第 {} 条指令 `{}` 栈下溢", f.name, pc, op))
+            st.pop().ok_or_else(|| format!("stack underflow in function `{}` at instruction {} `{}`", f.name, pc, op))
         };
 
         match ins.op {
             OP_NOP => push_state(next, st),
             OP_PUSH_CONST => {
                 let c = bc.consts.get(ins.b as usize)
-                    .ok_or_else(|| "常量池索引越界".to_string())?;
+                    .ok_or_else(|| "constant pool index out of bounds".to_string())?;
                 let ty = match c {
                     Const::Int(_) => Ty::I64,
                     Const::Bool(_) => Ty::Bool,
                     Const::Str(_) => Ty::Str,
-                    Const::Bytes(_) => return Err("原生 AOT 后端不支持 bytes 常量，请用 `ruc run` 运行".to_string()),
+                    Const::Bytes(_) => return Err("native AOT backend does not support bytes constants; use `ruc run`".to_string()),
                 };
                 st.push(ty);
                 push_state(next, st);
@@ -157,11 +157,11 @@ fn analyze_fn(
                 push_state(next, st);
             }
             OP_GLOAD | OP_GSTORE => {
-                return Err("原生 AOT 后端暂不支持顶层全局变量，请改用局部变量或用 `ruc run` 运行".to_string());
+                return Err("native AOT backend does not support top-level globals yet; use locals or `ruc run`".to_string());
             }
             OP_POP => { let _ = pop(&mut st, "POP")?; push_state(next, st); }
             OP_DUP => {
-                let v = st.last().copied().ok_or("DUP 时栈为空")?;
+                let v = st.last().copied().ok_or("stack is empty on DUP")?;
                 st.push(v);
                 push_state(next, st);
             }
@@ -176,7 +176,7 @@ fn analyze_fn(
                 } else if a.is_num() && b.is_num() {
                     Ty::I64
                 } else {
-                    return Err(format!("原生 AOT 后端不支持 `{} + {}`", a.name(), b.name()));
+                    return Err(format!("native AOT backend does not support `{} + {}`", a.name(), b.name()));
                 };
                 st.push(ty);
                 push_state(next, st);
@@ -185,14 +185,14 @@ fn analyze_fn(
                 let b = pop(&mut st, "ARITH")?;
                 let a = pop(&mut st, "ARITH")?;
                 if !a.is_num() || !b.is_num() {
-                    return Err("原生 AOT 后端算术运算要求 int/bool 操作数".to_string());
+                    return Err("native AOT backend arithmetic requires int/bool operands".to_string());
                 }
                 st.push(Ty::I64);
                 push_state(next, st);
             }
             OP_NEG => {
                 let a = pop(&mut st, "NEG")?;
-                if !a.is_num() { return Err("原生 AOT 后端取负要求 int/bool 操作数".to_string()); }
+                if !a.is_num() { return Err("native AOT backend negation requires an int/bool operand".to_string()); }
                 st.push(Ty::I64);
                 push_state(next, st);
             }
@@ -210,7 +210,7 @@ fn analyze_fn(
                 let a = pop(&mut st, "ORDER")?;
                 let ok = (a.is_num() && b.is_num()) || (a == Ty::Str && b == Ty::Str);
                 if !ok {
-                    return Err(format!("原生 AOT 后端不支持 `{}` 与 `{}` 的有序比较", a.name(), b.name()));
+                    return Err(format!("native AOT backend does not support ordered comparison of `{}` and `{}`", a.name(), b.name()));
                 }
                 st.push(Ty::Bool);
                 push_state(next, st);
@@ -225,28 +225,28 @@ fn analyze_fn(
             OP_LEN => {
                 let a = pop(&mut st, "LEN")?;
                 if a != Ty::Str {
-                    return Err("原生 AOT 后端的 len() 仅支持 str，请用 `ruc run` 运行".to_string());
+                    return Err("native AOT backend len() supports only str; use `ruc run`".to_string());
                 }
                 st.push(Ty::I64);
                 push_state(next, st);
             }
             OP_INDEX | OP_INDEX_SET | OP_MAKE_LIST | OP_MAKE_MAP | OP_RANGE => {
-                return Err(format!("原生 AOT 后端不支持指令 {}，请用 `ruc run` 运行",
+                return Err(format!("native AOT backend does not support instruction {}; use `ruc run`",
                     Instr::mnemonic(ins.op)));
             }
             OP_CALL => {
                 let name = match bc.consts.get(ins.b as usize) {
                     Some(Const::Str(s)) => s.as_str(),
-                    _ => return Err("CALL 的操作数不是函数名常量".to_string()),
+                    _ => return Err("CALL operand is not a function name constant".to_string()),
                 };
                 let argc = ins.c as usize;
                 if st.len() < argc {
-                    return Err(format!("函数 `{}` 调用 `{}` 参数栈下溢", f.name, name));
+                    return Err(format!("argument stack underflow in function `{}` calling `{}`", f.name, name));
                 }
                 let args = st.split_off(st.len() - argc);
                 if let Some(ti) = bc.funcs.iter().position(|x| x.name == name) {
                     if argc != bc.funcs[ti].param_count as usize {
-                        return Err(format!("调用 `{}` 参数个数不符", name));
+                        return Err(format!("argument count mismatch calling `{}`", name));
                     }
                     for (i, a) in args.iter().enumerate() {
                         unify(&mut param_sigs[ti][i], *a, name, i)?;
@@ -257,25 +257,25 @@ fn analyze_fn(
                     match b {
                         Builtin::Print { .. } => { st.push(Ty::Unit); }
                         Builtin::ToStr => {
-                            if argc != 1 { return Err("str() 需要 1 个参数".to_string()); }
+                            if argc != 1 { return Err("str() expects 1 argument".to_string()); }
                             st.push(Ty::Str);
                         }
                         Builtin::StrLen => {
                             if argc != 1 || args[0] != Ty::Str {
-                                return Err("原生 AOT 后端的 len() 仅支持 str".to_string());
+                                return Err("native AOT backend len() supports only str".to_string());
                             }
                             st.push(Ty::I64);
                         }
                     }
                 } else {
                     return Err(format!(
-                        "原生 AOT 后端暂不支持内置函数 `{}`，请用 `ruc run` 运行", name));
+                        "native AOT backend does not support builtin `{}` yet; use `ruc run`", name));
                 }
                 push_state(next, st);
             }
             OP_RET => {
                 if st.len() != 1 {
-                    return Err(format!("函数 `{}` 的 RET 要求栈顶恰有 1 个返回值（实际 {} 个）",
+                    return Err(format!("RET in function `{}` requires exactly 1 return value on the stack (found {})",
                         f.name, st.len()));
                 }
                 let r = st[0];
@@ -283,12 +283,12 @@ fn analyze_fn(
                     ret_sigs[fi] = Some(r);
                     *changed = true;
                 } else if ret_sigs[fi] != Some(r) {
-                    return Err(format!("函数 `{}` 的返回类型不一致：{:?} vs {:?}",
+                    return Err(format!("return type mismatch in function `{}`: {:?} vs {:?}",
                         f.name, ret_sigs[fi], r));
                 }
                 ret_ty = Some(r);
             }
-            _ => return Err(format!("未知操作码 {}", ins.op)),
+            _ => return Err(format!("unknown opcode {}", ins.op)),
         }
     }
 
@@ -364,29 +364,29 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                 OP_NOP => {}
                 OP_PUSH_CONST => {
                     let c = bc.consts.get(ins.b as usize)
-                        .ok_or_else(|| "常量池索引越界".to_string())?;
+                        .ok_or_else(|| "constant pool index out of bounds".to_string())?;
                     match c {
                         Const::Int(v) => a.mov_imm64(RET, *v as u64),
                         Const::Bool(b) => a.mov_imm64(RET, u64::from(*b)),
                         Const::Str(_) => {
                             let id = self.rt.const_str_ids[ins.b as usize]
-                                .ok_or("字符串常量未登记")?;
+                                .ok_or("string constant is not registered")?;
                             a.mov_imm64(RET, id as u64);
                         }
-                        Const::Bytes(_) => return Err("原生后端不支持 bytes 常量".to_string()),
+                        Const::Bytes(_) => return Err("native backend does not support bytes constants".to_string()),
                     }
                     a.store_base(FP, ss(sp), RET);
                 }
                 OP_LOAD => {
                     let slot = ins.a as usize;
                     if slot >= locals {
-                        return Err("原生后端局部槽位越界".to_string());
+                        return Err("native backend local slot out of bounds".to_string());
                     }
                     a.load_base(RET, FP, ls(ins.a));
                     a.store_base(FP, ss(sp), RET);
                 }
                 OP_STORE => {
-                    if ins.a as usize >= locals { return Err("原生后端局部槽位越界".to_string()); }
+                    if ins.a as usize >= locals { return Err("native backend local slot out of bounds".to_string()); }
                     a.load_base(RET, FP, ss(sp - 1));
                     a.store_base(FP, ls(ins.a), RET);
                 }
@@ -513,13 +513,13 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                 OP_CALL => {
                     let name = match bc.consts.get(ins.b as usize) {
                         Some(Const::Str(s)) => s.as_str(),
-                        _ => return Err("CALL 的操作数不是函数名常量".to_string()),
+                        _ => return Err("CALL operand is not a function name constant".to_string()),
                     };
                     let argc = ins.c as usize;
                     if let Some(ti) = bc.funcs.iter().position(|x| x.name == name) {
                         let reg_n = self.abi.reg_arg_count();
                         if argc > reg_n {
-                            return Err(format!("原生后端暂不支持函数 `{}` 的 {} 个参数（寄存器上限 {}）", name, argc, reg_n));
+                            return Err(format!("native backend does not support function `{}` with {} arguments (register limit {})", name, argc, reg_n));
                         }
                         let arg_regs = self.abi.arg_regs();
                         for i in 0..argc {
@@ -533,13 +533,13 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                         a.store_base(FP, ss(sp - argc), RET);
                     } else {
                         let b = builtin(name)
-                            .ok_or_else(|| format!("原生后端不支持内置函数 `{}`", name))?;
+                            .ok_or_else(|| format!("native backend does not support builtin `{}`", name))?;
                         match b {
                             Builtin::Print { newline } => {
                                 if newline {
                                     self.emit_println(&mut a, base, st, sp, argc, ss)?;
                                 } else {
-                                    if argc != 1 { return Err("print() 需要 1 个参数".to_string()); }
+                                    if argc != 1 { return Err("print() expects 1 argument".to_string()); }
                                     a.mov_imm64(A0, st[sp - 1].tag());
                                     a.load_base(A1, FP, ss(sp - 1));
                                     a.mov_imm64(A2, 0);
@@ -548,14 +548,14 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 a.store_base(FP, ss(sp - argc), RET);
                             }
                             Builtin::ToStr => {
-                                if argc != 1 { return Err("str() 需要 1 个参数".to_string()); }
+                                if argc != 1 { return Err("str() expects 1 argument".to_string()); }
                                 a.mov_imm64(A0, st[sp - 1].tag());
                                 a.load_base(A1, FP, ss(sp - 1));
                                 let p = a.call(); a.patch_branch(p, self.l.to_str as i64 - base as i64);
                                 a.store_base(FP, ss(sp - 1), RET);
                             }
                             Builtin::StrLen => {
-                                if argc != 1 { return Err("len() 需要 1 个参数".to_string()); }
+                                if argc != 1 { return Err("len() expects 1 argument".to_string()); }
                                 a.load_base(A0, FP, ss(sp - 1));
                                 let p = a.call(); a.patch_branch(p, self.l.str_len as i64 - base as i64);
                                 a.store_base(FP, ss(sp - 1), RET);
@@ -565,14 +565,14 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                 }
                 OP_RET => {
                     if st[sp - 1] != ft.ret_type {
-                        return Err("原生后端返回值类型与静态分析不一致".to_string());
+                        return Err("native backend return value type does not match static analysis".to_string());
                     }
                     a.load_base(RET, FP, ss(sp - 1));
                     let p = a.call(); a.patch_branch(p, self.l.leave as i64 - base as i64);
                     a.leave_frame(frame_size);
                     a.ret();
                 }
-                _ => return Err(format!("原生后端未实现操作码 {}", Instr::mnemonic(ins.op))),
+                _ => return Err(format!("native backend does not implement opcode {}", Instr::mnemonic(ins.op))),
             }
             self.pc_offsets.insert((f.name.clone(), pc), pc_off);
         }
@@ -634,7 +634,7 @@ impl Target {
             "macos-x86_64" | "macos-x64" | "darwin-x86_64" => Ok(Target::MacosX86_64),
             "macos-aarch64" | "macos-arm64" | "darwin-aarch64" | "darwin-arm64" => Ok(Target::MacosAarch64),
             _ => Err(format!(
-                "不支持的目标平台 `{}`（可选 windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64）",
+                "unsupported target platform `{}` (expected windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64)",
                 s
             )),
         }
@@ -701,7 +701,7 @@ fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
     // 回填函数内跳转
     for (patch, fname, target_pc) in g.jump_fixups {
         let target = *g.pc_offsets.get(&(fname.clone(), target_pc))
-            .ok_or_else(|| format!("函数 `{}` 跳转目标 PC={} 越界或尚未生成", fname, target_pc))?;
+            .ok_or_else(|| format!("function `{}` jump target PC={} is out of bounds or not generated yet", fname, target_pc))?;
         M::patch_code(g.img.text_mut(), patch, target as i64);
     }
     g.img.build()

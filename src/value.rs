@@ -63,14 +63,14 @@ impl Value {
         match self {
             Value::Int(i) => Ok(*i),
             Value::Bool(b) => Ok(i64::from(*b)),
-            _ => Err(format!("期望 int，实际是 `{}`", self.type_name())),
+            _ => Err(format!("expected int, got `{}`", self.type_name())),
         }
     }
 
     pub fn as_str(&self) -> Result<String, String> {
         match self {
             Value::Str(s) => Ok((**s).clone()),
-            _ => Err(format!("期望 str，实际是 `{}`", self.type_name())),
+            _ => Err(format!("expected str, got `{}`", self.type_name())),
         }
     }
 

@@ -61,11 +61,11 @@ pub enum TokKind {
 }
 
 impl TokKind {
-    pub fn name_zh(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
-            TokKind::Ident => "标识符",
-            TokKind::Int => "整数",
-            TokKind::Str => "字符串",
+            TokKind::Ident => "identifier",
+            TokKind::Int => "integer",
+            TokKind::Str => "string",
             TokKind::Fn => "fn",
             TokKind::Let => "let",
             TokKind::Var => "var",
@@ -81,7 +81,7 @@ impl TokKind {
             TokKind::Needs => "needs",
             TokKind::True => "true",
             TokKind::False => "false",
-            TokKind::Attr => "属性",
+            TokKind::Attr => "attribute",
             TokKind::Plus => "+",
             TokKind::Minus => "-",
             TokKind::Star => "*",
@@ -110,7 +110,7 @@ impl TokKind {
             TokKind::Dot => ".",
             TokKind::DotDot => "..",
             TokKind::Arrow => "->",
-            TokKind::Eof => "文件结尾",
+            TokKind::Eof => "end of file",
         }
     }
 }
@@ -126,14 +126,14 @@ pub struct Token {
 impl Token {
     pub fn desc(&self) -> String {
         if self.kind == TokKind::Ident || self.kind == TokKind::Int || self.kind == TokKind::Str {
-            format!("{} `{}`", self.kind.name_zh(), self.lexeme)
+            format!("{} `{}`", self.kind.name(), self.lexeme)
         } else {
-            format!("`{}`", self.kind.name_zh())
+            format!("`{}`", self.kind.name())
         }
     }
 }
 
-/// 词法错误：带行列与中文说明。
+/// Lexer error with source line, column, and an English ASCII message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LexError {
     pub line: u32,
@@ -177,7 +177,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                         return Err(LexError {
                             line,
                             col,
-                            message: format!("块注释嵌套超过 {} 层，请拆开书写", MAX_BLOCK_COMMENT_DEPTH),
+                            message: format!("block comment nesting exceeds {} levels", MAX_BLOCK_COMMENT_DEPTH),
                         });
                     }
                     i += 2;
@@ -204,7 +204,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                 return Err(LexError {
                     line: start_line,
                     col: start_col,
-                    message: "块注释未闭合，缺少 `*/`".to_string(),
+                    message: "unterminated block comment; expected `*/`".to_string(),
                 });
             }
             continue;
@@ -240,7 +240,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                     return Err(LexError {
                         line: tok_line,
                         col: tok_col,
-                        message: "字符串字面量不能跨行，使用 `\\n` 表示换行".to_string(),
+                        message: "string literal cannot span lines; use `\\n` for a newline".to_string(),
                     });
                 }
                 if c == '\\' {
@@ -250,7 +250,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                         return Err(LexError {
                             line: line,
                             col: col,
-                            message: "字符串转义序列不完整".to_string(),
+                            message: "incomplete string escape sequence".to_string(),
                         });
                     }
                     let (_, esc) = chars[i];
@@ -268,7 +268,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                                 return Err(LexError {
                                     line,
                                     col,
-                                    message: "Unicode 转义格式为 `\\u{十六进制}`".to_string(),
+                                    message: "Unicode escape must use the form `\\u{hex}`".to_string(),
                                 });
                             }
                             i += 2;
@@ -283,7 +283,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                                 return Err(LexError {
                                     line,
                                     col,
-                                    message: "Unicode 转义缺少右花括号 `}`".to_string(),
+                                    message: "Unicode escape is missing closing brace `}`".to_string(),
                                 });
                             }
                             i += 1;
@@ -291,12 +291,12 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                             let code = u32::from_str_radix(&hex, 16).map_err(|_| LexError {
                                 line,
                                 col,
-                                message: format!("非法的 Unicode 码点 `{}`", hex),
+                                message: format!("invalid Unicode code point `{}`", hex),
                             })?;
                             let c = char::from_u32(code).ok_or_else(|| LexError {
                                 line,
                                 col,
-                                message: format!("Unicode 码点 `{}` 不是有效字符", hex),
+                                message: format!("Unicode code point `{}` is not a valid character", hex),
                             })?;
                             value.push(c);
                             continue;
@@ -305,7 +305,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                             return Err(LexError {
                                 line,
                                 col,
-                                message: format!("未知转义 `\\{}`，支持 \\n \\t \\r \\0 \\\" \\\\ \\u{{...}}", other),
+                                message: format!("unknown escape `\\{}`; supported:  \\n \\t \\r \\0 \\\" \\\\ \\u{{...}}", other),
                             });
                         }
                     }
@@ -321,7 +321,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                 return Err(LexError {
                     line: tok_line,
                     col: tok_col,
-                    message: "字符串未闭合，缺少 `\"`".to_string(),
+                    message: "unterminated string literal; expected `\"`".to_string(),
                 });
             }
             out.push(Token { kind: TokKind::Str, lexeme: value, line: tok_line, col: tok_col });
@@ -351,7 +351,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                         '\'' => '\'', '"' => '"', '\\' => '\\',
                         _ => return Err(LexError {
                             line, col,
-                            message: format!("字符字面量中未知转义 `\\{}`", esc),
+                            message: format!("unknown character literal escape `\\{}`", esc),
                         }),
                     };
                     value.push(mapped);
@@ -367,7 +367,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                 return Err(LexError {
                     line: tok_line,
                     col: tok_col,
-                    message: "字符字面量必须恰好包含一个字符，例如 `'中'` 或 `'a'`".to_string(),
+                    message: "character literal must contain exactly one character, for example `'a'`".to_string(),
                 });
             }
             out.push(Token { kind: TokKind::Str, lexeme: value, line: tok_line, col: tok_col });
@@ -397,7 +397,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                 i += 1;
             }
             if !closed {
-                return Err(LexError { line: tok_line, col: tok_col, message: "属性 `#[` 未闭合".to_string() });
+                return Err(LexError { line: tok_line, col: tok_col, message: "unterminated attribute; expected `#[`".to_string() });
             }
             out.push(Token { kind: TokKind::Attr, lexeme: body.trim().to_string(), line: tok_line, col: tok_col });
             continue;
@@ -435,7 +435,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                 return Err(LexError {
                     line: tok_line,
                     col: tok_col,
-                    message: "数字字面量缺少有效数字".to_string(),
+                    message: "integer literal is missing digits".to_string(),
                 });
             }
             let raw: String = chars[start..i].iter().map(|(_, c)| *c).filter(|c| *c != '_').collect();
@@ -443,7 +443,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
             let val = i64::from_str_radix(digits, radix).map_err(|_| LexError {
                 line: tok_line,
                 col: tok_col,
-                message: format!("整数 `{}` 超出 64 位范围或格式非法", raw),
+                message: format!("integer `{}` is outside the 64-bit range or malformed", raw),
             })?;
             // `..` 留给区间运算符
             if i < n && chars[i].1 == '.' && i + 1 < n && chars[i + 1].1 == '.' {
@@ -454,7 +454,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                 return Err(LexError {
                     line,
                     col,
-                    message: "暂不支持浮点数，请使用整数或比值表达".to_string(),
+                    message: "floating-point literals are not supported; use integers or ratios".to_string(),
                 });
             }
             out.push(Token { kind: TokKind::Int, lexeme: val.to_string(), line: tok_line, col: tok_col });
@@ -525,7 +525,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                     return Err(LexError {
                         line: tok_line,
                         col: tok_col,
-                        message: format!("无法识别的字符 `{}`（U+{:04X}）", ch, ch as u32),
+                        message: format!("unrecognized character `{}` (U+{:04X})", ch, ch as u32),
                     });
                 }
             },

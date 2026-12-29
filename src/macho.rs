@@ -107,7 +107,7 @@ impl MachOBuilder {
 
     pub fn build(&self) -> Result<Vec<u8>, String> {
         if CODE_OFF + self.text.len() > TEXT_VSIZE {
-            return Err("Mach-O __TEXT 段超过虚拟容量".to_string());
+            return Err("Mach-O __TEXT segment exceeds virtual capacity".to_string());
         }
         let text_vsize = TEXT_VSIZE;
         // 文件布局保持紧凑：__TEXT 文件长度只到实际代码末尾（页对齐），
@@ -128,7 +128,7 @@ impl MachOBuilder {
         let sizeofcmds = seg_pagezero_size + seg_text_size + seg_data_size + seg_linkedit_size
             + 24 + dylinker_size + 24 + 16;
         if 32 + sizeofcmds > CODE_OFF {
-            return Err("Mach-O load commands 超过代码区预留空间".to_string());
+            return Err("Mach-O load commands exceed reserved code space".to_string());
         }
 
         // 先填好除签名外的全部字节，再计算覆盖 [0, sig_off) 的 ad-hoc 签名。
@@ -408,7 +408,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sha256与标准向量一致() {
+    fn sha256_matches_standard_vector() {
         assert_eq!(hex(&sha256(b"")),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
         assert_eq!(hex(&sha256(b"abc")),
@@ -416,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn 数据基址不随代码长度变化() {
+    fn data_base_independent_of_code_length() {
         // RuntimeLayout 在 text 为空时就会预填静态字符串指针，data_base 必须已是最终值
         let mut img = MachOBuilder::new_arm64();
         let base = img.data_base();
@@ -426,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn macho头与签名结构正确() {
+    fn macho_header_and_signature_structure() {
         let mut img = MachOBuilder::new_arm64();
         img.entry_offset = 0;
         img.text = vec![0x1F, 0x20, 0x03, 0xD5]; // NOP
@@ -437,7 +437,7 @@ mod tests {
         assert_eq!(u32::from_le_bytes(out[12..16].try_into().unwrap()), MH_EXECUTE);
         assert_eq!(u32::from_le_bytes(out[16..20].try_into().unwrap()), 8);
         assert_eq!(u32::from_le_bytes(out[24..28].try_into().unwrap()), MH_PIE | MH_DYLDLINK,
-            "arm64 内核要求 MH_DYLDLINK，否则 exec 直接 SIGKILL");
+            "arm64 kernel requires MH_DYLDLINK; otherwise exec is killed with SIGKILL");
         // 首段必须是 4GB __PAGEZERO
         assert_eq!(&out[32 + 8..32 + 24], b"__PAGEZERO\0\0\0\0\0\0");
         let sizeofcmds = u32::from_le_bytes(out[20..24].try_into().unwrap()) as usize;

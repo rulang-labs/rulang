@@ -47,17 +47,17 @@ fn 计算(数值: int) -> int {
 }
 
 #[test]
-fn 中文诊断信息() {
+fn 编译器诊断使用英文消息() {
     let src = "fn main() { let x: int = \"文字\"; }";
     let (ok, _, err) = run_cli(&["check", temp_file("bad_type.ru", src).to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("第 1 行"), "诊断应带行列：{}", err);
-    assert!(err.contains("标注为 `int`"), "诊断应为中文且说明原因：{}", err);
+    assert!(err.contains("line 1, column 13: semantic:"), "diagnostic should include location and category: {}", err);
+    assert!(err.contains("semantic: variable `x` is annotated as `int`"), "diagnostic should explain the issue: {}", err);
 
     let src2 = "fn main() { println(未知变量); }";
     let (ok, _, err) = run_cli(&["check", temp_file("bad_var.ru", src2).to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("未定义的变量 `未知变量`"), "{}", err);
+    assert!(err.contains("semantic: undefined variable `未知变量`"), "{}", err);
 }
 
 #[test]
@@ -78,17 +78,17 @@ fn 默认安全检查整数溢出与越界() {
     let p = temp_file("overflow.ru", "fn main() { let x = 9223372036854775807 + 1; }");
     let (ok, _, err) = run_cli(&["run", p.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("溢出"), "{}", err);
+    assert!(err.contains("integer addition overflow"), "{}", err);
 
     let p = temp_file("oob.ru", "fn main() { let xs = [1, 2]; println(str(get(xs, 9))); }");
     let (ok, _, err) = run_cli(&["run", p.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("越界"), "{}", err);
+    assert!(err.contains("out of bounds"), "{}", err);
 
     let p = temp_file("div0.ru", "fn main() { let x = 10 / 0; }");
     let (ok, _, err) = run_cli(&["run", p.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("除数为零"), "{}", err);
+    assert!(err.contains("division by zero"), "{}", err);
 }
 
 #[test]
@@ -104,6 +104,9 @@ fn main() {
     needs { std::hash, std::encoding, std::json, std::assert, std::rand }
     let j = json::parse("{\"a\":1,\"b\":[2,3]}");
     assert::eq(json::stringify(j), "{\"a\":1,\"b\":[2,3]}");
+    let emoji = json::parse("\"\\ud83d\\ude00\"");
+    assert::eq(emoji, "😀");
+    assert::eq(json::stringify(emoji), "\"😀\"");
     assert::eq(hash::sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     assert::eq(encoding::base64_encode("ru"), "cnU=");
     let r = rand::int(10, 20);
@@ -112,6 +115,17 @@ fn main() {
 "#);
     let (ok, _, err) = run_cli(&["run", p.to_str().unwrap()]);
     assert!(ok, "标准库测试应通过：{}", err);
+
+    let p = temp_file("json_bad_surrogate.ru", r#"
+use std::json;
+fn main() {
+    needs { std::json }
+    json::parse("\"\\ud83dX\"");
+}
+"#);
+    let (ok, _, err) = run_cli(&["run", p.to_str().unwrap()]);
+    assert!(!ok, "孤立 JSON 高代理项必须报错");
+    assert!(err.contains("high surrogate"), "{}", err);
 }
 
 #[test]
@@ -125,7 +139,7 @@ fn main() {
 "#);
     let (ok, _, err) = run_cli(&["run", "--sandbox", p.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("沙箱未授予 `std::rand`"), "{}", err);
+    assert!(err.contains("sandbox did not grant `std::rand`"), "{}", err);
 
     let (ok, _, err) = run_cli(&["run", "--sandbox", "--allow", "std::rand", p.to_str().unwrap()]);
     assert!(ok, "显式授权后应通过：{}", err);
@@ -134,7 +148,7 @@ fn main() {
     let p2 = temp_file("sandbox_no_needs.ru", "use std::rand;\nfn main() { println(str(rand::int(1, 10))); }");
     let (ok, _, err) = run_cli(&["run", "--sandbox", "--allow", "std::rand", p2.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("未在 needs 中声明"), "{}", err);
+    assert!(err.contains("in needs"), "{}", err);
 }
 
 #[test]
@@ -143,7 +157,7 @@ fn 执行步数预算限制死循环与计算放大() {
     let p = temp_file("fuel_loop.ru", "fn main() { while true { } }");
     let (ok, _, err) = run_cli(&["run", "--sandbox", "--fuel", "10000", p.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("执行步数预算耗尽（上限 10000 步）"), "{}", err);
+    assert!(err.contains("execution fuel exhausted (limit 10000 steps)"), "{}", err);
 
     // 预算足够时正常完成
     let p2 = temp_file("fuel_ok.ru", "fn main() { println(\"预算内完成\"); }");
@@ -155,7 +169,7 @@ fn 执行步数预算限制死循环与计算放大() {
     let p3 = temp_file("fuel_rec.ru", "fn 递归(n: int) -> int { return 递归(n + 1); }\nfn main() { 递归(0); }");
     let (ok, _, err) = run_cli(&["run", "--sandbox", "--fuel", "5000", p3.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("执行步数预算耗尽"), "{}", err);
+    assert!(err.contains("execution fuel exhausted"), "{}", err);
 
     // 子任务继承同一预算上限
     let p4 = temp_file("fuel_task.ru", r#"
@@ -169,15 +183,15 @@ fn main() {
 "#);
     let (ok, _, err) = run_cli(&["run", "--sandbox", "--allow", "std::task", "--fuel", "20000", p4.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("执行步数预算耗尽"), "{}", err);
+    assert!(err.contains("execution fuel exhausted"), "{}", err);
 
     // 非法参数给出中文诊断
     let (ok, _, err) = run_cli(&["run", "--fuel", "abc", p2.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("--fuel 需要非负整数"), "{}", err);
+    assert!(err.contains("--fuel expects a non-negative integer"), "{}", err);
     let (ok, _, err) = run_cli(&["run", "--fuel", "0", p2.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("必须大于 0"), "{}", err);
+    assert!(err.contains("must be greater than 0"), "{}", err);
 }
 
 #[test]
@@ -234,14 +248,14 @@ fn main() {
         "use std::task;\nfn main() { needs { std::task } let ch = task::chan(); }");
     let (ok, _, err) = run_cli(&["run", "--sandbox", p2.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("沙箱未授予 `std::task`"), "{}", err);
+    assert!(err.contains("sandbox did not grant `std::task`"), "{}", err);
 
     // 非法通道号给出中文诊断
     let p3 = temp_file("channels_bad.ru",
         "use std::task;\nfn main() { needs { std::task } task::send(999, 1); }");
     let (ok, _, err) = run_cli(&["run", p3.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("通道 #999 不存在"), "{}", err);
+    assert!(err.contains("channel #999 does not exist"), "{}", err);
 }
 
 #[test]
@@ -249,7 +263,7 @@ fn 守护缓存与并行编译() {
     let dir = root().join("examples");
     let (ok, out, err) = run_cli(&["bench", dir.to_str().unwrap(), "--threads", "4"]);
     assert!(ok, "{}", err);
-    assert!(out.contains("热缓存"), "{}", out);
+    assert!(out.contains("warm cache"), "{}", out);
 }
 
 #[test]
@@ -454,8 +468,8 @@ fn 原生AOT静态诊断() {
 fn 自编译不动点() {
     let (ok, out, err) = run_cli(&["self-host"]);
     assert!(ok, "自举验证失败：{}\n{}", out, err);
-    assert!(out.contains("Stage1 与 Stage0 对全部示例逐字节一致"), "{}", out);
-    assert!(out.contains("自编译不动点成立"), "{}", out);
+    assert!(out.contains("Stage 1 and Stage 0 produce identical bytecode for all examples"), "{}", out);
+    assert!(out.contains("PASS: compiler fixed point reached"), "{}", out);
     let b1 = fs::read(root().join("stage1.rubc")).unwrap();
     let b2 = fs::read(root().join("stage2.rubc")).unwrap();
     let b3 = fs::read(root().join("stage3.rubc")).unwrap();
@@ -565,17 +579,17 @@ fn main() {
 }
 
 #[test]
-fn Stage1中文语义诊断() {
+fn Stage1语义诊断使用英文消息() {
     let stage1 = root().join(".ruc").join("test").join("stage1_diag_test.rubc");
     let (ok, _, err) = run_cli(&["build", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]);
     assert!(ok, "构建 Stage1 失败：{}", err);
     let cases: &[(&str, &str, &str)] = &[
-        ("stage1_bad_var.ru", "fn main() { println(未知变量); }\n", "未定义的变量 `未知变量`"),
-        ("stage1_bad_type.ru", "fn main() { let x: int = \"文字\"; }\n", "标注为 `int`"),
-        ("stage1_bad_arity.ru", "fn f(a: int) -> int { return a; }\nfn main() { f(); }\n", "需要 1 个参数，实际给了 0"),
-        ("stage1_bad_fn.ru", "fn main() { 不存在(); }\n", "未定义的函数 `不存在`"),
-        ("stage1_bad_mod.ru", "use foo::bar;\nfn main() {}\n", "未知标准库模块"),
-        ("stage1_bad_ret.ru", "fn f() -> int { let x = 1; }\nfn main() {}\n", "没有 `return`"),
+        ("stage1_bad_var.ru", "fn main() { println(未知变量); }\n", "semantic: undefined variable `未知变量`"),
+        ("stage1_bad_type.ru", "fn main() { let x: int = \"文字\"; }\n", "semantic: variable `x` is annotated as `int`"),
+        ("stage1_bad_arity.ru", "fn f(a: int) -> int { return a; }\nfn main() { f(); }\n", "semantic: call to `f` expects 1 arguments, got 0"),
+        ("stage1_bad_fn.ru", "fn main() { 不存在(); }\n", "semantic: undefined function `不存在`"),
+        ("stage1_bad_mod.ru", "use foo::bar;\nfn main() {}\n", "semantic: unknown standard library module"),
+        ("stage1_bad_ret.ru", "fn f() -> int { let x = 1; }\nfn main() {}\n", "semantic: function `f` declares return type `int` but its body has no `return` statement"),
     ];
     for (name, src, needle) in cases {
         let p = temp_file(name, src);
@@ -586,7 +600,7 @@ fn Stage1中文语义诊断() {
         ]);
         let all = format!("{}{}", out, err);
         assert!(!ok, "Stage1 应拒绝非法源码 {}：{}", name, all);
-        assert!(all.contains("错误：第 "), "诊断应带中文行列 {}：{}", name, all);
+        assert!(all.contains("line ") && all.contains(", column "), "诊断应带行列 {}：{}", name, all);
         assert!(all.contains(needle), "诊断应说明原因 {}：{}", name, all);
         assert!(!out_bc.exists(), "诊断失败时不应写出字节码 {}", name);
     }
@@ -632,7 +646,7 @@ fn main() {
     let (ok, out, err) = run_cli(&["run-bc", s1, "--", "check", p_s]);
     let all = format!("{}{}", out, err);
     assert!(ok, "Stage1 check 应通过：{}", all);
-    assert!(all.contains("检查通过"), "{}", all);
+    assert!(all.contains("check passed"), "{}", all);
 
     for flag in ["--symbols", "--json"] {
         let (ok0, o0, e0) = run_cli(&["ir", p_s, flag]);
@@ -646,5 +660,41 @@ fn main() {
     let (ok, out, err) = run_cli(&["run-bc", s1, "--", "ir", p_s]);
     let all = format!("{}{}", out, err);
     assert!(!ok, "Stage1 ir 无选项应拒绝：{}", all);
-    assert!(all.contains("仅支持"), "{}", all);
+    assert!(all.contains("supports only"), "{}", all);
+}
+
+#[test]
+fn 两代编译器正确处理全局与局部遮蔽() {
+    let p = temp_file("shadow_global.ru", r#"
+let 基数 = 10;
+var 全局 = 基数 + 2;
+fn 修改(全局: int) -> int {
+    全局 = 全局 + 1;
+    if true {
+        var 基数 = 20;
+        基数 = 基数 + 2;
+        println(str(基数));
+    }
+    return 全局;
+}
+fn main() {
+    var 基数 = 30;
+    基数 = 基数 + 3;
+    println(str(修改(4)) + "," + str(基数) + "," + str(全局));
+}
+"#);
+    let dir = root().join(".ruc").join("test");
+    let stage1 = dir.join("shadow_stage1.rubc");
+    let seed = dir.join("shadow_seed.rubc");
+    let compiled = dir.join("shadow_compiled.rubc");
+    let (ok, _, err) = run_cli(&["build", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]);
+    assert!(ok, "构建 Stage1 失败：{}", err);
+    let (ok, _, err) = run_cli(&["build", p.to_str().unwrap(), "-o", seed.to_str().unwrap()]);
+    assert!(ok, "Stage0 编译失败：{}", err);
+    let (ok, out, err) = run_cli(&["run-bc", stage1.to_str().unwrap(), "--", "build", p.to_str().unwrap(), "-o", compiled.to_str().unwrap()]);
+    assert!(ok, "Stage1 编译失败：{}{}", out, err);
+    assert_eq!(fs::read(&seed).unwrap(), fs::read(&compiled).unwrap());
+    let (ok, out, err) = run_cli(&["run-bc", compiled.to_str().unwrap()]);
+    assert!(ok, "执行失败：{}", err);
+    assert_eq!(out.replace("\r\n", "\n"), "22\n5,33,12\n");
 }

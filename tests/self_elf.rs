@@ -1,0 +1,117 @@
+//! 检查 rulang ELF 映像封装器的固定布局与可复现性。
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn 执行(args: &[&str]) {
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn 自托管elf封装可复现() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_elf");
+    fs::create_dir_all(&dir).unwrap();
+    let code = dir.join("code.bin");
+    let first = dir.join("first.elf");
+    let second = dir.join("second.elf");
+    // Linux x86-64 的 exit(42) 指令序列。
+    let machine = [0xb8, 60, 0, 0, 0, 0xbf, 42, 0, 0, 0, 0x0f, 0x05];
+    fs::write(&code, machine).unwrap();
+    for out in [&first, &second] {
+        执行(&["run", "bootstrap/aot_linux_x64/main.ru", "--",
+            code.to_str().unwrap(), out.to_str().unwrap()]);
+    }
+    let image = fs::read(first).unwrap();
+    assert_eq!(image, fs::read(second).unwrap());
+    assert_eq!(&image[..7], &[0x7f, b'E', b'L', b'F', 2, 1, 1]);
+    assert_eq!(u16::from_le_bytes(image[16..18].try_into().unwrap()), 3);
+    assert_eq!(u16::from_le_bytes(image[18..20].try_into().unwrap()), 62);
+    assert_eq!(u64::from_le_bytes(image[24..32].try_into().unwrap()), 120);
+    assert_eq!(u16::from_le_bytes(image[56..58].try_into().unwrap()), 1);
+    assert_eq!(&image[120..], &machine);
+}
+
+#[test]
+fn 自托管整数后端生成elf() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_native");
+    fs::create_dir_all(&dir).unwrap();
+    let bc = dir.join("input.rubc");
+    let first = dir.join("first.elf");
+    let second = dir.join("second.elf");
+    执行(&["build", "examples/native_integer.ru", "-o", bc.to_str().unwrap()]);
+    for out in [&first, &second] {
+        执行(&["run", "bootstrap/native_x64/main.ru", "--",
+            bc.to_str().unwrap(), out.to_str().unwrap()]);
+    }
+    let image = fs::read(&first).unwrap();
+    assert_eq!(image, fs::read(second).unwrap());
+    assert_eq!(&image[..7], &[0x7f, b'E', b'L', b'F', 2, 1, 1]);
+    assert_eq!(u16::from_le_bytes(image[18..20].try_into().unwrap()), 62);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&first, fs::Permissions::from_mode(0o755)).unwrap();
+        let native = Command::new(first).output().unwrap();
+        assert!(native.status.success());
+        let reference = Command::new(env!("CARGO_BIN_EXE_ruc"))
+            .args(["run-bc", bc.to_str().unwrap()]).output().unwrap();
+        assert_eq!(native.stdout, reference.stdout);
+    }
+}
+
+#[test]
+fn 自托管原生文件与参数() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_native_io");
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("main.ru");
+    let bc = dir.join("input.rubc");
+    let image = dir.join("program.elf");
+    fs::write(&source, r#"
+fn main() {
+    needs { std::io, std::fs }
+    let 参数 = args();
+    if len(参数) != 2 { return; }
+    let 内容 = read_file(参数[0]);
+    write_file(参数[1], 内容);
+    append_file(参数[1], "追加");
+    if !file_exists(参数[1]) { exit(1); }
+    if file_exists(参数[1] + ".不存在") { exit(1); }
+    let 临时路径 = 参数[1] + ".删除测试";
+    write_file(临时路径, "临时内容");
+    remove_file(临时路径);
+    if file_exists(临时路径) { exit(1); }
+    let 临时目录 = 参数[1] + ".目录测试";
+    mkdir(临时目录);
+    if !file_exists(临时目录) { exit(1); }
+    remove_file(临时目录);
+    if file_exists(临时目录) { exit(1); }
+    println(read_file(参数[1]));
+}
+"#).unwrap();
+    执行(&["build", source.to_str().unwrap(), "-o", bc.to_str().unwrap()]);
+    执行(&["run", "bootstrap/native_x64/main.ru", "--",
+        bc.to_str().unwrap(), image.to_str().unwrap()]);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o755)).unwrap();
+        let input = dir.join("输入.txt");
+        let native_out = dir.join("原生.txt");
+        let vm_out = dir.join("参考.txt");
+        fs::write(&input, "你好，rulang！\n").unwrap();
+        let native = Command::new(&image).arg(&input).arg(&native_out).output().unwrap();
+        let reference = Command::new(env!("CARGO_BIN_EXE_ruc"))
+            .args(["run-bc", bc.to_str().unwrap(), "--"])
+            .arg(&input).arg(&vm_out).output().unwrap();
+        assert!(native.status.success());
+        assert!(reference.status.success());
+        assert_eq!(native.stdout, reference.stdout);
+        assert_eq!(fs::read(native_out).unwrap(), fs::read(&vm_out).unwrap());
+        assert_eq!(fs::read(&vm_out).unwrap(), "你好，rulang！\n追加".as_bytes());
+    }
+}

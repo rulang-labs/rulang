@@ -33,7 +33,14 @@ pub enum Node {
     Binary { op: BinOp, lhs: NodeId, rhs: NodeId },
     Range { start: NodeId, end: NodeId },
     // ── 语句 ──
-    Let { name: String, ty: Option<String>, init: NodeId, mutable: bool },
+    Let {
+        name: String,
+        ty: Option<String>,
+        init: NodeId,
+        /// 保留声明种类供 AST 导出使用。
+        #[allow(dead_code)]
+        mutable: bool,
+    },
     Assign { target: NodeId, value: NodeId },
     If { cond: NodeId, then_body: Vec<NodeId>, else_body: Vec<NodeId> },
     While { cond: NodeId, body: Vec<NodeId> },

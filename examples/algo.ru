@@ -5,41 +5,41 @@ use std::assert;
 /// 快速排序（函数级独立编译单元示例）
 fn quicksort(arr: list, lo: int, hi: int) -> unit {
     if lo >= hi { return; }
-    let 基准 = get(arr, hi);
+    let benchmark = get(arr, hi);
     var i = lo;
     var j = lo;
     while j < hi {
-        if get(arr, j) < 基准 {
-            let 临时 = get(arr, i);
+        if get(arr, j) < benchmark {
+            let temporary = get(arr, i);
             set(arr, i, get(arr, j));
-            set(arr, j, 临时);
+            set(arr, j, temporary);
             i = i + 1;
         }
         j = j + 1;
     }
-    let 临时 = get(arr, i);
+    let temporary = get(arr, i);
     set(arr, i, get(arr, hi));
-    set(arr, hi, 临时);
+    set(arr, hi, temporary);
     quicksort(arr, lo, i - 1);
     quicksort(arr, i + 1, hi);
 }
 
 fn main() {
     needs { std::io }
-    var 数组 = [9, 3, 7, 1, 8, 2, 5, 4, 6];
-    quicksort(数组, 0, len(数组) - 1);
-    println("排序结果 = " + str(数组));
+    var array = [9, 3, 7, 1, 8, 2, 5, 4, 6];
+    quicksort(array, 0, len(array) - 1);
+    println("sorted = " + str(array));
 
     // 映射与键的确定性顺序
-    let 表 = {"乙": 2, "甲": 1, "丙": 3};
-    println("映射 = " + str(表));
-    println("键 = " + str(keys(表)));
+    let table = {"乙": 2, "甲": 1, "丙": 3};
+    println("mapping = " + str(table));
+    println("keys = " + str(keys(table)));
 
     // 短路逻辑
     if 1 < 2 && 3 < 4 {
-        println("短路与成立");
+        println("short-circuit AND works");
     }
     if false || true {
-        println("短路或成立");
+        println("short-circuit OR works");
     }
 }

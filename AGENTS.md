@@ -8,7 +8,7 @@
 
 ## 1. 三条铁律
 
-1. **中文注释优先**：`.ru` 文件的行注释 `//`、文档注释 `///`、测试函数名与错误信息一律用简体中文。变量名允许中文标识符（UTF-8 一等公民）。
+1. **命名与文本约定**：编译器、运行时、标准库等核心源码中的函数名、变量名和类型名使用英文 ASCII；核心工具的诊断、用法、状态和生成的示例输出也使用英文。用户 `.ru` 源码仍支持 Unicode 标识符，示例默认用英文并可专门展示中文标识符。行注释 `//`、文档注释 `///` 和设计说明使用简体中文。
 2. **显式声明副作用**：任何使用文件、网络、随机数、时间、环境变量、并发的函数，必须在函数体开头写 `needs { std::xxx }`。运行者可用 `--sandbox` 强制校验；未声明的能力会被拒绝。
 3. **禁止隐式魔法**：没有宏、proc-macro、隐式类型转换、全局可变状态、指针运算。所有展开与副作用在源码中肉眼可见。
 
@@ -140,13 +140,13 @@ temp/                    # blood / rattle / gpucc 参考源码（只读，不要
 **修改编译器时的自举纪律**：
 1. `src/opcode.rs` 的操作码编号与 16B 布局是 Rust 编译器与 `.ru` 自编译器的共同契约，**任何改动必须同步两边**。
 2. `src/bc.rs` 的 `.rubc` 序列化顺序、常量池首次出现去重规则不可随意更改；改格式要提升 magic 版本号。
-3. 每次改动后运行 `ruc self-host` 验证 `stage1.rubc == stage2.rubc == stage3.rubc`（逐字节不动点），并确认 Stage 1 与 Stage 0 对 `examples/`、`std/collections.ru` 的字节码逐字节一致；当前已达成（Stage 1 自举产物 165,707 B，指纹 `1d245d4f03062681`）。Stage 1 已包含与 Stage 0 对齐的语义检查与中文行列诊断（出错不写出字节码），并自托管 `build` / `check` / `ir --symbols` / `ir --json` 子命令（输出与 Stage 0 逐字节一致），改语言语义或工具链输出时须同步 `bootstrap/stage1/main.ru`。
+3. 每次改动后运行 `ruc self-host` 验证 `stage1.rubc == stage2.rubc == stage3.rubc`（逐字节不动点），并确认 Stage 1 与 Stage 0 对 `examples/`、`std/collections.ru` 的字节码逐字节一致；当前已达成（Stage 1 自举产物 165,948 B，指纹 `2b173bf843fc8eeb`）。Stage 1 已包含与 Stage 0 对齐的语义检查与行列诊断；词法诊断现已使用英文 ASCII；词法、语法和语义诊断正文现为英文 ASCII；部分 CLI 错误仍待迁移。Stage 1 自托管 `build` / `check` / `ir --symbols` / `ir --json` 子命令（输出与 Stage 0 逐字节一致），改语言语义或工具链输出时须同步 `bootstrap/stage1/main.ru`。
 4. 安全基线：`--sandbox` 默认只允许纯计算与 `std::io`，副作用须同时在 `needs` 声明并由 `--allow` 授权。
 5. 修改 `src/` 后运行 `cargo test --offline` 与 `ruc test examples std`；不要修改 `temp/` 下参考仓库。
 
 ---
 
-## 7. 错误诊断约定
+## 7. Diagnostic convention
 
-编译器所有错误为简体中文，格式：`第 <行> 行第 <列> 列：<类别>：<说明>`。
-遇到诊断时优先按提示修复源码，而不是绕过检查；用 `ruc ir --symbols` 查看可用函数与签名。
+Compiler diagnostics use English ASCII and include source location, category, and explanation, for example `line <n>, column <n>: <category>: <message>`.
+Fix the reported source issue instead of bypassing the check. Use `ruc ir --symbols` to inspect available functions and signatures.

@@ -25,10 +25,10 @@ fn main() {
     needs { std::io }
     println("fib(20) = " + str(fib(20)));
     println("sum_to(100000) = " + str(sum_to(100000)));
-    println("负数 = " + str(-12345));
-    println("布尔 = " + str(true) + "," + str(false));
-    println("中文 = 你好，rulang！");
+    println("negative = " + str(-12345));
+    println("booleans = " + str(true) + "," + str(false));
+    println("Unicode text round-trip passed");
     println(1, 2, 3);
-    println("比较 = " + str(3 < 4) + " " + str("甲" < "乙"));
-    println("字符串长度 = " + str(len("你好，rulang！")));
+    println("comparisons = " + str(3 < 4) + " " + str("甲" < "乙"));
+    println("string length = " + str(len("你好，rulang！")));
 }

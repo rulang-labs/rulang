@@ -1,0 +1,3123 @@
+// 用 rulang 执行 RUBC0001 字节码。宿主提供基础值操作与标准库原语。
+use std::fs;
+use std::io;
+use std::bytes;
+
+fn make_unit_value() -> unit { }
+
+fn read_number(data: bytes, cursor: map, count: int) -> int {
+    let start = get(cursor, "pos");
+    if count > len(data) - start { panic("unexpected end of bytecode"); }
+    var n = 0;
+    var i = count;
+    while i > 0 {
+        i = i - 1;
+        n = n * 256 + get(data, start + i);
+    }
+    set(cursor, "pos", start + count);
+    return n;
+}
+
+fn read_integer(data: bytes, cursor: map) -> int {
+    let start = get(cursor, "pos");
+    if 8 > len(data) - start { panic("unexpected end of integer bytecode"); }
+    var n = get(data, start + 7);
+    if n >= 128 { n = n - 256; }
+    var i = 7;
+    while i > 0 {
+        i = i - 1;
+        n = n * 256 + get(data, start + i);
+    }
+    set(cursor, "pos", start + 8);
+    return n;
+}
+
+fn read_slice(data: bytes, cursor: map, count: int) -> bytes {
+    let start = get(cursor, "pos");
+    if count < 0 || count > len(data) - start { panic("invalid bytecode segment length"); }
+    set(cursor, "pos", start + count);
+    return std::bytes::slice(data, start, start + count);
+}
+
+fn decode_program(data: bytes) -> map {
+    let cursor = {"pos": 0};
+    if text_of(read_slice(data, cursor, 8)) != "RUBC0001" { panic("invalid bytecode header"); }
+    let consts = [];
+    let count = read_number(data, cursor, 4);
+    var i = 0;
+    while i < count {
+        let tag = read_number(data, cursor, 1);
+        if tag == 0 { push(consts, {"tag": 0, "integer": read_integer(data, cursor), "bool": false, "text": "", "bytes": bytes_of("")}); }
+        else if tag == 1 { push(consts, {"tag": 1, "integer": 0, "bool": read_number(data, cursor, 1) != 0, "text": "", "bytes": bytes_of("")}); }
+        else if tag == 2 || tag == 3 {
+            let length = read_number(data, cursor, 4);
+            let segment = read_slice(data, cursor, length);
+            if tag == 2 { push(consts, {"tag": 2, "integer": 0, "bool": false, "text": text_of(segment), "bytes": bytes_of("")}); }
+            else { push(consts, {"tag": 3, "integer": 0, "bool": false, "text": "", "bytes": segment}); }
+        } else { panic("unknown constant tag " + str(tag)); }
+        i = i + 1;
+    }
+    let funcs = [];
+    let index_table = {};
+    let func_count = read_number(data, cursor, 4);
+    i = 0;
+    while i < func_count {
+        let name = get(get(consts, read_number(data, cursor, 4)), "text");
+        let params = read_number(data, cursor, 2);
+        let locals = read_number(data, cursor, 2);
+        let instr_count = read_number(data, cursor, 4);
+        let code = read_slice(data, cursor, instr_count * 16);
+        set(index_table, name, i);
+        push(funcs, {"name": name, "params": params, "locals": locals, "code": code});
+        i = i + 1;
+    }
+    let entry = read_number(data, cursor, 4);
+    let effect_count = read_number(data, cursor, 4);
+    i = 0;
+    while i < effect_count {
+        read_number(data, cursor, 4);
+        read_number(data, cursor, 4);
+        i = i + 1;
+    }
+    return {"consts": consts, "funcs": funcs, "index": index_table, "entry": entry};
+}
+
+
+// Linux x86-64 静态 PIE 映像封装。输入为已生成的位置无关机器码。
+fn write_integer(out: bytes, value: int, byte_count: int) -> unit {
+    var v = value;
+    var i = 0;
+    while i < byte_count {
+        var b = v % 256;
+        if b < 0 { b = b + 256; }
+        push(out, b);
+        v = (v - b) / 256;
+        i = i + 1;
+    }
+}
+
+/// 生成单个只读可执行段，入口位于机器码首字节。
+fn wrap_elf_image(code: bytes) -> bytes {
+    let out = bytes_of("");
+    for b in [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0] {
+        push(out, b);
+    }
+    write_integer(out, 3, 2);  // 静态 PIE
+    write_integer(out, 62, 2); // x86-64
+    write_integer(out, 1, 4);
+    write_integer(out, 120, 8); // ELF 头和一个程序头之后
+    write_integer(out, 64, 8);
+    write_integer(out, 0, 8);
+    write_integer(out, 0, 4);
+    write_integer(out, 64, 2);
+    write_integer(out, 56, 2);
+    write_integer(out, 1, 2);
+    write_integer(out, 0, 2);
+    write_integer(out, 0, 2);
+    write_integer(out, 0, 2);
+    // PT_LOAD 覆盖文件头与代码，虚拟地址与文件偏移一致。
+    write_integer(out, 1, 4);
+    write_integer(out, 5, 4);
+    write_integer(out, 0, 8);
+    write_integer(out, 0, 8);
+    write_integer(out, 0, 8);
+    write_integer(out, 120 + len(code), 8);
+    write_integer(out, 120 + len(code), 8);
+    write_integer(out, 4096, 8);
+    var i = 0;
+    while i < len(code) { push(out, get(code, i)); i = i + 1; }
+    return out;
+}
+
+// x86-64 原生后端支持整数、布尔值、字符串和局部量。
+fn emit_bytes(code: bytes, sequence: list) -> unit {
+    for b in sequence { push(code, b); }
+}
+
+fn read_operand(code: bytes, start: int, count: int) -> int {
+    var n = 0;
+    var i = count;
+    while i > 0 { i = i - 1; n = n * 256 + get(code, start + i); }
+    return n;
+}
+
+fn patch_branch(code: bytes, pos: int, target: int) -> unit {
+    var v = target - pos - 4;
+    if v < -2147483648 || v > 2147483647 { panic("relative jump out of range"); }
+    var i = 0;
+    while i < 4 {
+        var b = v % 256;
+        if b < 0 { b = b + 256; }
+        set(code, pos + i, b);
+        v = (v - b) / 256;
+        i = i + 1;
+    }
+}
+
+fn emit_branch(code: bytes, prefix: list) -> int {
+    emit_bytes(code, prefix);
+    let pos = len(code);
+    write_integer(code, 0, 4);
+    return pos;
+}
+
+// 字面量标记仅用于识别映射字段，运行时仍使用普通字符串。
+fn base_type(kind: str) -> str {
+    if starts_with(kind, "s#") { return "str"; }
+    if starts_with(kind, "i#") { return "int"; }
+    if starts_with(kind, "@") {
+        let settled = get(list_binding, slice(kind, 1, len(kind)));
+        if settled != "" { return base_type(settled); }
+        return kind;
+    }
+    if starts_with(kind, "record:") {
+        return "record:" + str(root_record(int(slice(kind, 7, len(kind)))));
+    }
+    if starts_with(kind, "list:") || starts_with(kind, "map:") {
+        let length = 4;
+        if starts_with(kind, "list:") {
+            return "list:" + base_type(slice(kind, 5, len(kind)));
+        }
+        return "map:" + base_type(slice(kind, length, len(kind)));
+    }
+    return kind;
+}
+
+fn get_original_type(stack: list) -> str {
+    if len(stack) == 0 { panic("native compilation operand stack underflow"); }
+    return pop(stack);
+}
+
+fn take_type(stack: list, expected: str) -> str {
+    let actual = base_type(get_original_type(stack));
+    if expected != "any" { return merge_types(actual, expected); }
+    return actual;
+}
+
+fn record_field_types_equal(a: list, b: list) -> bool {
+    if len(a) != len(b) { return false; }
+    var i = 0;
+    while i < len(a) {
+        if get(a, i) != get(b, i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn map_value_types_equal(a: map, b: map) -> bool {
+    if len(a) != len(b) { return false; }
+    let field_name_table: list = keys(a);
+    for name in field_name_table {
+        if !has(b, name) || get(a, name) != get(b, name) { return false; }
+    }
+    return true;
+}
+
+fn normalize_stack(stack: list) -> list {
+    let result = [];
+    for kind in stack { push(result, base_type(kind)); }
+    return result;
+}
+
+var merge_context = "normal";
+
+fn merge_type_tables(left: list, right: list) -> list {
+    if len(left) != len(right) { panic("type table length mismatch"); }
+    let result = [];
+    var i = 0;
+    let old_context = merge_context;
+    merge_context = old_context + " params";
+    while i < len(left) {
+        push(result, merge_types(get(left, i), get(right, i)));
+        i = i + 1;
+    }
+    merge_context = old_context;
+    return result;
+}
+
+// 哨兵记录固定元素类型为 map；编号 0 不分配给源码记录。
+let record_type = [{"": ""}];
+let record_parent = [0];
+let open_record = {};
+let tuple_type = [];
+let analysis_chain = [];
+
+fn root_record(id: int) -> int {
+    var i = id;
+    while get(record_parent, i) != i { i = get(record_parent, i); }
+    return i;
+}
+
+// 同一类记录可以在初始化后补充字段。合并后已有别名也指向合并后的字段表。
+fn merge_types(left: str, right: str) -> str {
+    let a = base_type(left);
+    let b = base_type(right);
+    if a == "" { return b; }
+    if b == "" { return a; }
+    if a == b { return a; }
+    if starts_with(a, "@") {
+        set(list_binding, slice(a, 1, len(a)), b);
+        return b;
+    }
+    if starts_with(b, "@") {
+        set(list_binding, slice(b, 1, len(b)), a);
+        return a;
+    }
+    if starts_with(a, "record:") && starts_with(b, "record:") {
+        let ai = int(slice(a, 7, len(a)));
+        let bi = int(slice(b, 7, len(b)));
+        if ai < 0 || ai >= len(record_type) || bi < 0 || bi >= len(record_type) {
+            panic("record type id out of bounds: " + str(ai) + " and " + str(bi));
+        }
+        let af: map = get(record_type, ai);
+        let bf: map = get(record_type, bi);
+        set(record_parent, bi, ai);
+        if has(open_record, str(ai)) || has(open_record, str(bi)) { set(open_record, str(ai), true); }
+        let field_name_table: list = keys(bf);
+        for k in field_name_table {
+            if has(af, k) {
+                merge_context = "record field " + k + "，record:" + str(ai) + " and record:" + str(bi);
+                set(af, k, merge_types(get(af, k), get(bf, k)));
+                merge_context = "normal";
+            }
+            else { set(af, k, get(bf, k)); }
+        }
+        return a;
+    }
+    if starts_with(a, "tuple:") && starts_with(b, "tuple:") {
+        let ai = int(slice(a, 6, len(a)));
+        let bi = int(slice(b, 6, len(b)));
+        let af = get(tuple_type, ai);
+        let bf = get(tuple_type, bi);
+        if len(af) != len(bf) { panic("tuple field count mismatch"); }
+        var i = 0;
+        while i < len(af) {
+            let kind = merge_types(get(af, i), get(bf, i));
+            set(af, i, kind);
+            set(bf, i, kind);
+            i = i + 1;
+        }
+        return a;
+    }
+    if starts_with(a, "list:") && starts_with(b, "list:") {
+        return "list:" + merge_types(slice(a, 5, len(a)), slice(b, 5, len(b)));
+    }
+    if starts_with(a, "map:") && starts_with(b, "map:") {
+        return "map:" + merge_types(slice(a, 4, len(a)), slice(b, 4, len(b)));
+    }
+    panic("type mismatch: " + a + " and " + b + ", at " + merge_context);
+    return "";
+}
+
+fn is_map_type(kind: str) -> bool {
+    return starts_with(kind, "map:") || starts_with(kind, "record:");
+}
+
+fn is_list_type(kind: str) -> bool {
+    return starts_with(kind, "list:") || starts_with(kind, "tuple:");
+}
+
+fn tuple_type(field: list) -> str {
+    var i = 0;
+    while i < len(tuple_type) {
+        if record_field_types_equal(get(tuple_type, i), field) { return "tuple:" + str(i); }
+        i = i + 1;
+    }
+    push(tuple_type, field);
+    return "tuple:" + str(i);
+}
+
+fn tuple_field_type(kind: str, key: str, consts: list) -> list {
+    if !starts_with(key, "i#") { panic("heterogeneous list requires a literal integer index"); }
+    let field = get(tuple_type, int(slice(kind, 6, len(kind))));
+    let index = get(get(consts, int(slice(key, 2, len(key)))), "integer");
+    if index < 0 || index >= len(field) { panic("heterogeneous list index out of bounds"); }
+    return [field, index];
+}
+
+fn read_list_type(kind: str, key: str, consts: list) -> str {
+    if starts_with(kind, "tuple:") {
+        let item = tuple_field_type(kind, key, consts);
+        return get(get(item, 0), get(item, 1));
+    }
+    return list_element_type(kind);
+}
+
+fn write_list_type(kind: str, key: str, value_kind: str, consts: list) -> unit {
+    if starts_with(kind, "tuple:") {
+        merge_types(read_list_type(kind, key, consts), value_kind);
+    } else { bind_list_element_type(kind, value_kind); }
+}
+
+// 相同字段与类型的记录共用类型编号。
+fn record_type(field: map) -> str {
+    var i = 0;
+    while i < len(record_type) {
+        if root_record(i) == i && map_value_types_equal(get(record_type, i), field) { return "record:" + str(i); }
+        i = i + 1;
+    }
+    push(record_type, field);
+    push(record_parent, i);
+    return "record:" + str(i);
+}
+
+fn new_open_record_type() -> str {
+    let kind = record_type({"__rulang_open_record_type_marker__": "str"});
+    set(open_record, slice(kind, 7, len(kind)), true);
+    return kind;
+}
+
+fn field_table(kind: str) -> map {
+    return get(record_type, root_record(int(slice(kind, 7, len(kind)))));
+}
+
+fn field_name(key: str, consts: list) -> str {
+    if !starts_with(key, "s#") { panic("heterogeneous map requires a literal string field name"); }
+    return get(get(consts, int(slice(key, 2, len(key)))), "text");
+}
+
+fn read_map_type(kind: str, key: str, consts: list) -> str {
+    if starts_with(kind, "record:") {
+        let field = field_name(key, consts);
+        let table = field_table(kind);
+        if !has(table, field) {
+            let id = str(root_record(int(slice(kind, 7, len(kind)))));
+            if !has(open_record, id) { panic("record is missing field " + field); }
+            set(table, field, new_type_variable());
+        }
+        return get(table, field);
+    }
+    return map_value_type(kind);
+}
+
+fn write_map_type(kind: str, key: str, value_kind: str, consts: list) -> unit {
+    if starts_with(kind, "record:") {
+        let name = field_name(key, consts);
+        let table = field_table(kind);
+        if has(table, name) { set(table, name, merge_types(get(table, name), value_kind)); }
+        else { set(table, name, value_kind); }
+    } else { bind_map_value_type(kind, value_kind); }
+}
+
+// 空列表在首次写入时确定元素类型，别名共享同一个类型变量。
+let list_binding = {};
+
+fn new_type_variable() -> str {
+    let id = str(len(list_binding));
+    set(list_binding, id, "");
+    return "@" + id;
+}
+
+fn new_empty_list_type() -> str {
+    return "list:" + new_type_variable();
+}
+
+fn list_element_type(kind: str) -> str {
+    let actual = base_type(kind);
+    if starts_with(actual, "@") {
+        let list_kind = new_empty_list_type();
+        merge_types(actual, list_kind);
+        return list_element_type(list_kind);
+    }
+    if actual != kind { return list_element_type(actual); }
+    if !starts_with(kind, "list:") { panic("expected list, got " + kind); }
+    let element = slice(kind, 5, len(kind));
+    if starts_with(element, "@") {
+        let settled = get(list_binding, slice(element, 1, len(element)));
+        if settled == "" { return element; }
+        return base_type(settled);
+    }
+    return element;
+}
+
+fn bind_list_element_type(kind: str, element: str) -> unit {
+    let actual = base_type(kind);
+    if starts_with(actual, "@") {
+        let list_kind = new_empty_list_type();
+        merge_types(actual, list_kind);
+        bind_list_element_type(list_kind, element);
+        return;
+    }
+    if actual != kind { bind_list_element_type(actual, element); return; }
+    if !starts_with(kind, "list:") { panic("expected list"); }
+    let name = slice(kind, 5, len(kind));
+    if starts_with(name, "@") {
+        let id = slice(name, 1, len(name));
+        let settled = get(list_binding, id);
+        if settled == "" { set(list_binding, id, element); return; }
+        set(list_binding, id, merge_types(settled, element));
+    } else { merge_types(name, element); }
+}
+
+fn new_empty_map_type() -> str {
+    let kind = new_empty_list_type();
+    return "map:" + slice(kind, 5, len(kind));
+}
+
+fn map_value_type(kind: str) -> str {
+    if !starts_with(kind, "map:") { panic("expected map, got " + kind); }
+    return list_element_type("list:" + slice(kind, 4, len(kind)));
+}
+
+fn bind_map_value_type(kind: str, value_kind: str) -> unit {
+    if !starts_with(kind, "map:") { panic("expected map, got " + kind); }
+    bind_list_element_type("list:" + slice(kind, 4, len(kind)), value_kind);
+}
+
+// 每个控制流入口必须具有相同的栈类型。局部槽与函数参数限定为整数。
+fn analyze_function(program: map, id: int, global_types: map, signatures: map, param_types: list) -> map {
+    let f = get(get(program, "funcs"), id);
+    push(analysis_chain, get(f, "name"));
+    let code = get(f, "code");
+    let consts = get(program, "consts");
+    let index_table = get(program, "index");
+    let slot_type = {};
+    var param_index = 0;
+    while param_index < len(param_types) {
+        set(slot_type, str(param_index), get(param_types, param_index));
+        param_index = param_index + 1;
+    }
+    let pending = [[0, []]];
+    let visited = {};
+    var return_type = "";
+    while len(pending) > 0 {
+        let state = pop(pending);
+        let pc = get(state, 0);
+        let stack: list = get(state, 1);
+        let key = str(pc);
+        if has(visited, key) {
+            merge_context = "function " + get(f, "name") + " control flow pc=" + str(pc);
+            merge_type_tables(get(visited, key), normalize_stack(stack));
+            continue;
+        }
+        if pc < 0 || pc >= len(code) / 16 { panic("bytecode jump out of bounds"); }
+        set(visited, key, normalize_stack(stack));
+        let off = pc * 16;
+        let op = get(code, off);
+        merge_context = "analyze function " + get(f, "name") + " pc=" + str(pc) + " op=" + str(op);
+        let a = read_operand(code, off + 2, 2);
+        let b = read_operand(code, off + 4, 4);
+        let c = read_operand(code, off + 8, 4);
+        if op == 0 { }
+        else if op == 1 {
+            let tag = get(get(consts, b), "tag");
+            var kind = "int";
+            if tag == 1 { kind = "bool"; }
+            else if tag == 2 { kind = "str"; }
+            else if tag == 3 { kind = "bytes"; }
+            if kind != "int" && kind != "bool" && kind != "str" { panic("native backend does not support this constant type " + kind); }
+            if kind == "str" { push(stack, "s#" + str(b)); }
+            else if kind == "int" { push(stack, "i#" + str(b)); }
+            else { push(stack, kind); }
+        }
+        else if op == 2 {
+            if a >= get(f, "locals") { panic("local slot out of bounds"); }
+            if !has(slot_type, str(a)) { panic("local slot is not initialized"); }
+            push(stack, get(slot_type, str(a)));
+        }
+        else if op == 3 {
+            if a >= get(f, "locals") { panic("local slot out of bounds"); }
+            let kind = take_type(stack, "any");
+            if kind == "unit" { panic("local slot does not support unit"); }
+            if has(slot_type, str(a)) { set(slot_type, str(a), merge_types(get(slot_type, str(a)), kind)); }
+            else { set(slot_type, str(a), kind); }
+        }
+        else if op == 4 {
+            let name = get(get(consts, b), "text");
+            if !has(global_types, name) { panic("global variable is not initialized " + name); }
+            push(stack, get(global_types, name));
+        }
+        else if op == 5 {
+            let name = get(get(consts, b), "text");
+            let kind = take_type(stack, "any");
+            if kind == "unit" { panic("global variable does not support unit"); }
+            if has(global_types, name) { set(global_types, name, merge_types(get(global_types, name), kind)); }
+            else { set(global_types, name, kind); }
+        }
+        else if op == 6 { take_type(stack, "any"); }
+        else if op == 7 {
+            let kind = get_original_type(stack);
+            push(stack, kind); push(stack, kind);
+        }
+        else if op == 8 {
+            let right = take_type(stack, "any");
+            let left = take_type(stack, "any");
+            if left == "str" || right == "str" {
+                if (left != "str" && left != "int" && left != "bool" && !starts_with(left, "@"))
+                    || (right != "str" && right != "int" && right != "bool" && !starts_with(right, "@")) {
+                    panic("string concatenation does not support " + left + " and " + right + ", at " + merge_context);
+                }
+                push(stack, "str");
+            } else {
+                if left != "int" || right != "int" { panic("addition requires int"); }
+                push(stack, "int");
+            }
+        }
+        else if op >= 9 && op <= 12 {
+            take_type(stack, "int"); take_type(stack, "int"); push(stack, "int");
+        }
+        else if op == 13 { take_type(stack, "int"); push(stack, "int"); }
+        else if op == 14 || op == 15 {
+            let right = take_type(stack, "any");
+            take_type(stack, right);
+            if right != "int" && right != "bool" && right != "str" { panic("native backend does not support comparison: " + right + ", at " + merge_context); }
+            push(stack, "bool");
+        }
+        else if op >= 16 && op <= 19 {
+            let right = take_type(stack, "any");
+            if right != "int" && right != "str" { panic("ordered comparison requires int or str"); }
+            take_type(stack, right); push(stack, "bool");
+        }
+        else if op == 20 { take_type(stack, "bool"); push(stack, "bool"); }
+        else if op == 21 {
+            let key_original = get_original_type(stack);
+            let key_kind = base_type(key_original);
+            var container = take_type(stack, "any");
+            if starts_with(container, "@") && starts_with(key_original, "s#") {
+                merge_types(container, new_open_record_type());
+                container = base_type(container);
+            }
+            if is_map_type(container) {
+                merge_types(key_kind, "str");
+                push(stack, read_map_type(container, key_original, consts));
+            } else if container == "bytes" {
+                merge_types(key_kind, "int");
+                push(stack, "int");
+            } else {
+                merge_types(key_kind, "int");
+                push(stack, read_list_type(container, key_original, consts));
+            }
+        }
+        else if op == 22 {
+            let value_kind = take_type(stack, "any");
+            let key_original = get_original_type(stack);
+            let key_kind = base_type(key_original);
+            var container = take_type(stack, "any");
+            if starts_with(container, "@") && starts_with(key_original, "s#") {
+                merge_types(container, new_open_record_type());
+                container = base_type(container);
+            }
+            if is_map_type(container) {
+                merge_types(key_kind, "str");
+                merge_context = "map field write";
+                write_map_type(container, key_original, value_kind, consts);
+                merge_context = "normal";
+            } else if container == "bytes" {
+                merge_types(key_kind, "int"); merge_types(value_kind, "int");
+            } else {
+                merge_types(key_kind, "int");
+                write_list_type(container, key_original, value_kind, consts);
+            }
+            push(stack, value_kind);
+        }
+        else if op == 23 {
+            let kind = take_type(stack, "any");
+            if !is_list_type(kind) && !is_map_type(kind) && kind != "str" && kind != "bytes" && !starts_with(kind, "@") { panic("len does not support " + kind + ", at " + merge_context); }
+            push(stack, "int");
+        }
+        else if op == 24 {
+            push(pending, [b, stack]);
+            continue;
+        }
+        else if op == 25 || op == 26 {
+            take_type(stack, "bool");
+            push(pending, [b, slice(stack, 0, len(stack))]);
+        }
+        else if op == 27 {
+            let name = get(get(consts, b), "text");
+            merge_context = "analyze call: " + name + ", function " + get(f, "name") + " pc=" + str(pc);
+            if has(index_table, name) {
+                let target = get(index_table, name);
+                if target == get(program, "entry") { panic("native entry cannot be called as a normal function"); }
+                if c != get(get(get(program, "funcs"), target), "params") { panic("function argument count mismatch"); }
+                let formal_params = split("", "|");
+                var i = c;
+                while i > 0 { push(formal_params, ""); i = i - 1; }
+                i = c;
+                while i > 0 { i = i - 1; set(formal_params, i, take_type(stack, "any")); }
+                push(stack, infer_types(program, target, global_types, signatures, join(formal_params, "|")));
+            } else if name == "abs" || name == "std::math::abs" {
+                if c != 1 { panic("abs expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "int");
+            } else if name == "min" || name == "std::math::min" || name == "max" || name == "std::math::max" {
+                if c != 2 { panic("min/max expect two arguments"); }
+                take_type(stack, "int"); take_type(stack, "int");
+                push(stack, "int");
+            } else if name == "clamp" || name == "std::math::clamp" {
+                if c != 3 { panic("clamp expects three arguments"); }
+                take_type(stack, "int"); take_type(stack, "int"); take_type(stack, "int");
+                push(stack, "int");
+            } else if name == "pow" || name == "std::math::pow" {
+                if c != 2 { panic("pow expects two arguments"); }
+                take_type(stack, "int"); take_type(stack, "int");
+                push(stack, "int");
+            } else if name == "gcd" || name == "std::math::gcd" {
+                if c != 2 { panic("gcd expects two arguments"); }
+                take_type(stack, "int"); take_type(stack, "int");
+                push(stack, "int");
+            } else if name == "sqrt" || name == "std::math::sqrt" {
+                if c != 1 { panic("sqrt expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "int");
+            } else if name == "len" || name == "std::str::len" {
+                if c != 1 { panic("len expects one argument"); }
+                let kind = take_type(stack, "any");
+                if kind != "str" && kind != "bytes" && !is_list_type(kind) && !is_map_type(kind) && !starts_with(kind, "@") { panic("len does not support " + kind + ", at " + merge_context); }
+                push(stack, "int");
+            } else if name == "get" || name == "std::core::get" || name == "std::bytes::get" {
+                if c != 2 { panic("get expects two arguments"); }
+                let key_original = get_original_type(stack);
+                let key_kind = base_type(key_original);
+                var container = take_type(stack, "any");
+                if starts_with(container, "@") && starts_with(key_original, "s#") {
+                    merge_types(container, new_open_record_type());
+                    container = base_type(container);
+                }
+                merge_context = "analyze get: container=" + container + ", key=" + key_original + ", key type=" + key_kind;
+                if is_map_type(container) {
+                    merge_types(key_kind, "str");
+                    push(stack, read_map_type(container, key_original, consts));
+                    merge_context = "normal";
+                } else if container == "bytes" {
+                    merge_types(key_kind, "int");
+                    push(stack, "int");
+                } else {
+                    merge_types(key_kind, "int");
+                    push(stack, read_list_type(container, key_original, consts));
+                }
+            } else if name == "set" || name == "std::core::set" || name == "std::bytes::set" {
+                if c != 3 { panic("set expects three arguments"); }
+                let value_kind = take_type(stack, "any");
+                let key_original = get_original_type(stack);
+                let key_kind = base_type(key_original);
+                let container = take_type(stack, "any");
+                if is_map_type(container) {
+                    merge_types(key_kind, "str");
+                    merge_context = "map field write";
+                    write_map_type(container, key_original, value_kind, consts);
+                    merge_context = "normal";
+                } else if container == "bytes" {
+                    merge_types(key_kind, "int"); merge_types(value_kind, "int");
+                } else {
+                    merge_types(key_kind, "int");
+                    write_list_type(container, key_original, value_kind, consts);
+                }
+                push(stack, "unit");
+            } else if name == "has" || name == "std::core::has" {
+                if c != 2 { panic("has expects two arguments"); }
+                take_type(stack, "str");
+                let container = take_type(stack, "any");
+                if starts_with(container, "@") { merge_types(container, new_empty_map_type()); }
+                else if !is_map_type(container) { panic("has expects map, got " + container + ", at " + merge_context); }
+                push(stack, "bool");
+            } else if name == "del" || name == "std::core::del" {
+                if c != 2 { panic("del expects two arguments"); }
+                take_type(stack, "str");
+                let container = take_type(stack, "any");
+                if !is_map_type(container) { panic("del expects map, got " + container + ", at " + merge_context); }
+                push(stack, "unit");
+            } else if name == "keys" || name == "std::core::keys" {
+                if c != 1 { panic("keys expects one argument"); }
+                let container = take_type(stack, "any");
+                if starts_with(container, "@") { merge_types(container, new_empty_map_type()); }
+                else if !is_map_type(container) { panic("keys expects map, got " + container); }
+                push(stack, "list:str");
+            } else if name == "push" || name == "std::core::push" || name == "std::bytes::push" {
+                if c != 2 { panic("push expects two arguments"); }
+                let value_kind = take_type(stack, "any");
+                let container = take_type(stack, "any");
+                if container == "bytes" {
+                    if value_kind != "int" { panic("bytes append requires an integer"); }
+                } else { bind_list_element_type(container, value_kind); }
+                push(stack, "unit");
+            } else if name == "bytes_of" || name == "std::bytes::from_str" {
+                if c != 1 { panic("bytes_of expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "bytes");
+            } else if name == "text_of" || name == "std::bytes::to_str" {
+                if c != 1 { panic("text_of expects one argument"); }
+                take_type(stack, "bytes");
+                push(stack, "str");
+            } else if name == "chars" || name == "std::str::chars" {
+                if c != 1 { panic("chars expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "list:str");
+            } else if name == "trim" || name == "std::str::trim" {
+                if c != 1 { panic("trim expects one argument"); }
+                take_type(stack, "str"); push(stack, "str");
+            } else if name == "split" || name == "std::str::split" {
+                if c != 2 { panic("split expects two arguments"); }
+                take_type(stack, "str"); take_type(stack, "str"); push(stack, "list:str");
+            } else if name == "join" || name == "std::str::join" {
+                if c != 2 { panic("join expects two arguments"); }
+                take_type(stack, "str"); take_type(stack, "list:str"); push(stack, "str");
+            } else if name == "ord" || name == "std::str::ord" || name == "chr" || name == "std::str::chr" {
+                if c != 1 { panic("code point conversion expects one argument"); }
+                if name == "ord" || name == "std::str::ord" {
+                    take_type(stack, "str"); push(stack, "int");
+                } else { take_type(stack, "int"); push(stack, "str"); }
+            } else if name == "args" || name == "std::io::args" {
+                if c != 0 { panic("args takes no arguments"); }
+                push(stack, "list:str");
+            } else if name == "exit" || name == "std::io::exit" {
+                if c != 1 { panic("exit expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "unit");
+            } else if name == "panic" || name == "std::core::panic" {
+                if c != 1 { panic("panic expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "unit");
+            } else if name == "read_file" || name == "std::fs::read_file" || name == "std::fs::read_bytes" {
+                if c != 1 { panic("file read expects one argument"); }
+                take_type(stack, "str");
+                if name == "std::fs::read_bytes" { push(stack, "bytes"); }
+                else { push(stack, "str"); }
+            } else if name == "file_exists" || name == "std::fs::exists" {
+                if c != 1 { panic("file existence check expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "bool");
+            } else if name == "append_file" || name == "std::fs::append_file" {
+                if c != 2 { panic("file append expects two arguments"); }
+                take_type(stack, "str");
+                take_type(stack, "str");
+                push(stack, "unit");
+            } else if name == "remove_file" || name == "std::fs::remove" {
+                if c != 1 { panic("file removal expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "unit");
+            } else if name == "mkdir" || name == "std::fs::mkdir" {
+                if c != 1 { panic("directory creation expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "unit");
+            } else if name == "write_file" || name == "std::fs::write_file" || name == "write_bytes" || name == "std::fs::write_bytes" {
+                if c != 2 { panic("file write expects two arguments"); }
+                if name == "write_bytes" || name == "std::fs::write_bytes" { take_type(stack, "bytes"); }
+                else { take_type(stack, "str"); }
+                take_type(stack, "str");
+                push(stack, "unit");
+            } else if name == "replace" || name == "std::str::replace" {
+                if c != 3 { panic("replace expects three arguments"); }
+                take_type(stack, "str"); take_type(stack, "str"); take_type(stack, "str");
+                push(stack, "str");
+            } else if name == "find" || name == "std::str::find" || name == "starts_with" || name == "std::str::starts_with"
+                || name == "ends_with" || name == "std::str::ends_with" || name == "contains" || name == "std::str::contains" {
+                if c != 2 { panic("string find expects two arguments"); }
+                take_type(stack, "str"); take_type(stack, "str");
+                if name == "find" || name == "std::str::find" { push(stack, "int"); }
+                else { push(stack, "bool"); }
+            } else if name == "slice" || name == "std::core::slice" || name == "std::bytes::slice" || name == "std::str::slice" {
+                if c != 3 { panic("slice expects three arguments"); }
+                take_type(stack, "int"); take_type(stack, "int");
+                let kind = take_type(stack, "any");
+                if kind != "str" && kind != "bytes" && !starts_with(kind, "list:") { panic("slice expects str, bytes, or a homogeneous list"); }
+                push(stack, kind);
+            } else if name == "std::bytes::concat" || name == "std::core::concat" {
+                if c != 2 { panic("concat expects two arguments"); }
+                let kind = take_type(stack, "any");
+                take_type(stack, kind);
+                if kind != "bytes" && !starts_with(kind, "list:") { panic("concat expects bytes or list"); }
+                push(stack, kind);
+            } else if name == "pop" || name == "std::core::pop" {
+                if c != 1 { panic("pop expects one argument"); }
+                push(stack, list_element_type(take_type(stack, "any")));
+            } else if name == "type_of" || name == "std::core::type_of" {
+                if c != 1 { panic("type_of expects one argument"); }
+                take_type(stack, "any");
+                push(stack, "str");
+            } else if name == "str" || name == "std::core::to_str" {
+                if c != 1 { panic("str expects one argument"); }
+                let kind = take_type(stack, "any");
+                if kind != "int" && kind != "str" && kind != "bool" { panic("native str does not support this type"); }
+                push(stack, "str");
+            } else if name == "int" || name == "std::core::to_int" {
+                if c != 1 { panic("int expects one argument"); }
+                let kind = take_type(stack, "any");
+                if kind != "int" && kind != "str" && kind != "bool" { panic("native int supports only int, str, and bool"); }
+                push(stack, "int");
+            } else if name == "print" || name == "std::io::print" || name == "println" || name == "std::io::println" {
+                if c != 1 { panic("native print/println expect one argument"); }
+                let kind = take_type(stack, "any");
+                if kind != "int" && kind != "str" && kind != "bool" { panic("print/println does not support this type"); }
+                push(stack, "unit");
+            } else if name == "std::assert::that" {
+                if c != 1 { panic("assert::that expects one argument"); }
+                take_type(stack, "bool");
+                push(stack, "unit");
+            } else if name == "std::assert::eq" {
+                if c != 2 { panic("assert::eq expects two arguments"); }
+                let right = take_type(stack, "any");
+                take_type(stack, right);
+                if right != "int" && right != "bool" && right != "str" { panic("native assert::eq supports only int, bool, and str"); }
+                push(stack, "unit");
+            } else if name == "std::assert::fail" {
+                if c != 1 { panic("assert::fail expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "unit");
+            } else if name == "std::time::now_ms" || name == "std::time::now_sec" {
+                if c != 0 { panic("now_ms/now_sec take no arguments"); }
+                push(stack, "int");
+            } else if name == "std::time::sleep_ms" {
+                if c != 1 { panic("sleep_ms expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "unit");
+            } else if name == "input" || name == "std::io::input" {
+                if c > 1 { panic("input accepts at most one prompt string"); }
+                if c == 1 { take_type(stack, "str"); }
+                push(stack, "str");
+            } else if name == "fnv1a" || name == "std::hash::fnv1a" {
+                if c != 1 { panic("fnv1a expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "str");
+            } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
+                if c != 1 { panic("hex_encode expects one argument"); }
+                let kind = take_type(stack, "any");
+                if kind != "str" && kind != "int" && kind != "bool" { panic("native hex_encode supports only int, bool, and str"); }
+                push(stack, "str");
+            } else if name == "hex_decode" || name == "std::encoding::hex_decode" {
+                if c != 1 { panic("hex_decode expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "bytes");
+            } else if name == "base64_encode" || name == "std::encoding::base64_encode" {
+                if c != 1 { panic("base64_encode expects one argument"); }
+                let kind = take_type(stack, "any");
+                if kind != "str" && kind != "int" && kind != "bool" { panic("native base64_encode supports only int, bool, and str"); }
+                push(stack, "str");
+            } else if name == "base64_decode" || name == "std::encoding::base64_decode" {
+                if c != 1 { panic("base64_decode expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "bytes");
+            } else { panic("integer backend does not support call " + name); }
+        }
+        else if op == 28 {
+            let return_kind = take_type(stack, "any");
+            if len(stack) != 0 { panic("operand stack is unbalanced at return"); }
+            if return_type != "" { return_type = merge_types(return_type, return_kind); }
+            else { return_type = return_kind; }
+            continue;
+        }
+        else if op == 31 || op == 32 { push(stack, "bool"); }
+        else if op == 33 { push(stack, "unit"); }
+        else if op == 29 {
+            var i = 0;
+            var kind = "int";
+            var heterogeneous = false;
+            let field = [];
+            while i < c { push(field, ""); i = i + 1; }
+            i = c;
+            while i > 0 {
+                i = i - 1;
+                let current = take_type(stack, "any");
+                set(field, i, current);
+                if i == c - 1 { kind = current; }
+                else if current != kind { heterogeneous = true; }
+            }
+            if heterogeneous { push(stack, tuple_type(field)); }
+            else if c == 0 { push(stack, new_empty_list_type()); }
+            else { push(stack, "list:" + kind); }
+        }
+        else if op == 30 {
+            var i = 0;
+            var value_kind = "";
+            var heterogeneous = false;
+            var literal_field = true;
+            let field = {};
+            while i < c {
+                let current = take_type(stack, "any");
+                let key_original = get_original_type(stack);
+                if base_type(key_original) != "str" { panic("map key must be str"); }
+                if starts_with(key_original, "s#") {
+                    let name = field_name(key_original, consts);
+                    if !has(field, name) { set(field, name, current); }
+                } else { literal_field = false; }
+                if i == 0 { value_kind = current; }
+                else if current != value_kind { heterogeneous = true; }
+                i = i + 1;
+            }
+            if c == 0 { push(stack, new_empty_map_type()); }
+            else if heterogeneous {
+                if !literal_field { panic("heterogeneous map requires a literal field"); }
+                push(stack, record_type(field));
+            }
+            else { push(stack, "map:" + value_kind); }
+        }
+        else if op == 34 {
+            take_type(stack, "int"); take_type(stack, "int");
+            push(stack, "list:int");
+        }
+        else { panic("integer backend does not support opcode " + str(op)); }
+        push(pending, [pc + 1, stack]);
+    }
+    if return_type == "" { panic("function has no reachable return"); }
+    pop(analysis_chain);
+    return {"state": visited, "slot_type": slot_type, "return": return_type};
+}
+
+// 从入口沿调用关系推断单态签名。递归调用的返回类型由函数体返回路径收敛。
+fn infer_types(program: map, id: int, global_types: map, signatures: map, param_encoding: str) -> str {
+    let param_types = split(param_encoding, "|");
+    if param_encoding == "" { pop(param_types); }
+    let key = str(id);
+    if has(signatures, key) {
+        let existing = get(signatures, key);
+        let existing_encoding = get(existing, "params");
+        let existing_params = split(existing_encoding, "|");
+        if existing_encoding == "" { pop(existing_params); }
+        if existing_encoding != param_encoding {
+            merge_context = "function signature " + key;
+            let after_merge = merge_type_tables(existing_params, param_types);
+            merge_context = "normal";
+            set(existing, "params", join(after_merge, "|"));
+        }
+        if get(existing, "state") == 1 {
+            set(existing, "recursive", true);
+            return "@r" + key;
+        }
+        return get(existing, "return");
+    }
+    let return_binding = "r" + key;
+    if !has(list_binding, return_binding) { set(list_binding, return_binding, ""); }
+    let item = {"params": param_encoding, "state": 1, "recursive": false, "return": "int"};
+    set(signatures, key, item);
+    let result = analyze_function(program, id, global_types, signatures, param_types);
+    let return_value = base_type(get(result, "return"));
+    if get(item, "recursive") && starts_with(return_value, "@") { panic("cannot infer return type of recursive function"); }
+    set(item, "return", return_value);
+    set(item, "analysis", result);
+    set(item, "state", 2);
+    return return_value;
+}
+
+fn slot_address(code: bytes, instruction: list, shift: int) -> unit {
+    emit_bytes(code, instruction);
+    write_integer(code, shift, 4);
+}
+
+fn add_relocation(table: list, pos: int, target: int) -> unit {
+    push(table, [pos, target]);
+}
+
+fn emit_overflow_check(code: bytes, relocations: list) -> unit {
+    add_relocation(relocations, emit_branch(code, [15, 128]), -2); // jo
+}
+
+// 解析带可选正负号的十进制 UTF-8 字符串，溢出或非法字符走统一失败出口。
+fn emit_integer_parse(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 139, 8, 72, 141, 112, 8, 72, 49, 210, 69, 49, 201, 72, 133, 201]); // 长度、内容、累加器、符号
+    add_relocation(relocations, emit_branch(code, [15, 132]), -2);
+    emit_bytes(code, [68, 15, 182, 6, 65, 128, 248, 45]); // 首字节是否为 '-'
+    let non_negative = emit_branch(code, [15, 133]);
+    emit_bytes(code, [65, 185, 1, 0, 0, 0]);
+    let skip_sign = emit_branch(code, [233]);
+    patch_branch(code, non_negative, len(code));
+    emit_bytes(code, [65, 128, 248, 43]); // 可选 '+'
+    let unsigned = emit_branch(code, [15, 133]);
+    patch_branch(code, skip_sign, len(code));
+    emit_bytes(code, [72, 255, 198, 72, 255, 201]); // 消费符号
+    patch_branch(code, unsigned, len(code));
+    add_relocation(relocations, emit_branch(code, [15, 132]), -2);
+    let loop = len(code);
+    emit_bytes(code, [68, 15, 182, 6, 65, 131, 232, 48, 65, 131, 248, 9]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [72, 107, 210, 10]); // imul rdx,rdx,10
+    add_relocation(relocations, emit_branch(code, [15, 128]), -2);
+    emit_bytes(code, [77, 133, 201]);
+    let positive = emit_branch(code, [15, 132]);
+    emit_bytes(code, [76, 41, 194]); // 负数用负向累加，允许 i64::MIN
+    let digit_end = emit_branch(code, [233]);
+    patch_branch(code, positive, len(code));
+    emit_bytes(code, [76, 1, 194]);
+    patch_branch(code, digit_end, len(code));
+    add_relocation(relocations, emit_branch(code, [15, 128]), -2);
+    emit_bytes(code, [72, 255, 198, 72, 255, 201]);
+    let done = emit_branch(code, [15, 132]);
+    let loop_back = emit_branch(code, [233]);
+    patch_branch(code, loop_back, loop);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [72, 137, 208, 195]); // mov rax,rdx; ret
+}
+
+fn emit_function(program: map, id: int, code: bytes, relocations: list, string_relocations: list, global_slots: map, signatures: map) -> unit {
+    let f = get(get(program, "funcs"), id);
+    let bytecode = get(f, "code");
+    let consts = get(program, "consts");
+    let index_table = get(program, "index");
+    let reachable = get(get(get(signatures, str(id)), "analysis"), "state");
+    let locals = get(f, "locals");
+    let params = get(f, "params");
+    emit_bytes(code, [85, 72, 137, 229, 72, 129, 236]); // push rbp，建立栈帧
+    write_integer(code, locals * 8, 4);
+    emit_bytes(code, [49, 192]); // xor eax,eax
+    var i = 0;
+    while i < locals {
+        slot_address(code, [72, 137, 133], -8 * (i + 1));
+        i = i + 1;
+    }
+    i = 0;
+    while i < params {
+        slot_address(code, [72, 139, 133], 16 + 8 * (params - 1 - i));
+        slot_address(code, [72, 137, 133], -8 * (i + 1));
+        i = i + 1;
+    }
+    let address = [];
+    let jump = [];
+    var pc = 0;
+    while pc < len(bytecode) / 16 {
+        push(address, len(code));
+        if has(reachable, str(pc)) {
+            let off = pc * 16;
+            let op = get(bytecode, off);
+            let a = read_operand(bytecode, off + 2, 2);
+            let b = read_operand(bytecode, off + 4, 4);
+            let c = read_operand(bytecode, off + 8, 4);
+            if op == 0 { }
+            else if op == 1 {
+                let record = get(consts, b);
+                let tag = get(record, "tag");
+                if tag == 2 {
+                    // lea rax,[rip+字符串]
+                    push(string_relocations, [emit_branch(code, [72, 141, 5]), b]);
+                } else {
+                    emit_bytes(code, [72, 184]); // mov rax,imm64
+                    if tag == 1 { write_integer(code, int(get(record, "bool")), 8); }
+                    else { write_integer(code, get(record, "integer"), 8); }
+                }
+                push(code, 80);
+            }
+            else if op == 2 {
+                slot_address(code, [72, 139, 133], -8 * (a + 1));
+                push(code, 80);
+            }
+            else if op == 3 {
+                push(code, 88);
+                slot_address(code, [72, 137, 133], -8 * (a + 1));
+            }
+            else if op == 4 || op == 5 {
+                let slot = get(global_slots, get(get(consts, b), "text"));
+                if op == 4 {
+                    slot_address(code, [73, 139, 135], slot * 8); // mov rax,[r15+disp32]
+                    push(code, 80);
+                } else {
+                    push(code, 88);
+                    slot_address(code, [73, 137, 135], slot * 8);
+                }
+            }
+            else if op == 6 { push(code, 88); }
+            else if op == 7 { emit_bytes(code, [88, 80, 80]); }
+            else if op == 21 {
+                let type_stack = normalize_stack(get(reachable, str(pc)));
+                let container = get(type_stack, len(type_stack) - 2);
+                emit_bytes(code, [89, 88]);
+                if is_map_type(container) { add_relocation(relocations, emit_branch(code, [232]), -15); }
+                else { add_relocation(relocations, emit_branch(code, [232]), -9); }
+                push(code, 80);
+            }
+            else if op == 22 {
+                let type_stack = normalize_stack(get(reachable, str(pc)));
+                let container = get(type_stack, len(type_stack) - 3);
+                emit_bytes(code, [90, 89, 88]);
+                if is_map_type(container) {
+                    push(code, 82);
+                    add_relocation(relocations, emit_branch(code, [232]), -16);
+                    push(code, 88);
+                } else if container == "bytes" { add_relocation(relocations, emit_branch(code, [232]), -21); }
+                else { add_relocation(relocations, emit_branch(code, [232]), -10); }
+                push(code, 80);
+            }
+            else if op == 23 {
+                let type_stack = normalize_stack(get(reachable, str(pc)));
+                let kind = get(type_stack, len(type_stack) - 1);
+                push(code, 88);
+                if is_map_type(kind) { emit_bytes(code, [72, 139, 0, 72, 209, 232]); }
+                else if is_list_type(kind) || kind == "bytes" { emit_bytes(code, [72, 139, 0]); }
+                else { add_relocation(relocations, emit_branch(code, [232]), -6); }
+                push(code, 80);
+            }
+            else if op == 29 {
+                emit_bytes(code, [72, 184]); write_integer(code, c, 8);
+                add_relocation(relocations, emit_branch(code, [232]), -11);
+                emit_bytes(code, [72, 139, 80, 16]); // rdx = 元素区
+                var j = c;
+                while j > 0 {
+                    j = j - 1;
+                    push(code, 89);
+                    slot_address(code, [72, 137, 138], j * 8);
+                }
+                push(code, 80);
+            }
+            else if op == 30 {
+                emit_bytes(code, [72, 184]); write_integer(code, 0, 8);
+                add_relocation(relocations, emit_branch(code, [232]), -11);
+                emit_bytes(code, [72, 137, 195]); // rbx 保存新映射
+                var j = 0;
+                while j < c {
+                    emit_bytes(code, [72, 137, 216, 72, 139, 140, 36]);
+                    write_integer(code, 8 * (2 * c - 1 - 2 * j), 4);
+                    emit_bytes(code, [72, 139, 148, 36]);
+                    write_integer(code, 8 * (2 * c - 2 - 2 * j), 4);
+                    add_relocation(relocations, emit_branch(code, [232]), -16);
+                    j = j + 1;
+                }
+                emit_bytes(code, [72, 129, 196]); write_integer(code, 16 * c, 4);
+                emit_bytes(code, [72, 137, 216, 80]);
+            }
+            else if op == 34 {
+                emit_bytes(code, [89, 88]);
+                add_relocation(relocations, emit_branch(code, [232]), -19);
+                push(code, 80);
+            }
+            else if op == 8 && (get(normalize_stack(get(reachable, str(pc))), len(normalize_stack(get(reachable, str(pc)))) - 1) == "str"
+                || get(normalize_stack(get(reachable, str(pc))), len(normalize_stack(get(reachable, str(pc)))) - 2) == "str") {
+                let type_stack = normalize_stack(get(reachable, str(pc)));
+                let right_kind = base_type(get(type_stack, len(type_stack) - 1));
+                let left_kind = base_type(get(type_stack, len(type_stack) - 2));
+                if right_kind != "str" {
+                    push(code, 88);
+                    if right_kind == "int" { add_relocation(relocations, emit_branch(code, [232]), -4); }
+                    else { add_relocation(relocations, emit_branch(code, [232]), -8); }
+                    push(code, 80);
+                }
+                if left_kind != "str" {
+                    emit_bytes(code, [89, 88, 81]); // 暂存右值
+                    if left_kind == "int" { add_relocation(relocations, emit_branch(code, [232]), -4); }
+                    else { add_relocation(relocations, emit_branch(code, [232]), -8); }
+                    emit_bytes(code, [89, 80, 81]);
+                }
+                emit_bytes(code, [89, 88]);
+                add_relocation(relocations, emit_branch(code, [232]), -5);
+                push(code, 80);
+            }
+            else if op >= 8 && op <= 12 {
+                emit_bytes(code, [89, 88]); // pop rcx，pop rax
+                if op == 8 { emit_bytes(code, [72, 1, 200]); emit_overflow_check(code, relocations); }
+                else if op == 9 { emit_bytes(code, [72, 41, 200]); emit_overflow_check(code, relocations); }
+                else if op == 10 { emit_bytes(code, [72, 15, 175, 193]); emit_overflow_check(code, relocations); }
+                else {
+                    emit_bytes(code, [72, 133, 201]); // test rcx,rcx
+                    add_relocation(relocations, emit_branch(code, [15, 132]), -2);
+                    // 最小整数除以 -1 也会溢出。
+                    emit_bytes(code, [72, 131, 249, 255]);
+                    let normal = emit_branch(code, [15, 133]);
+                    emit_bytes(code, [72, 186]);
+                    write_integer(code, -9223372036854775807 - 1, 8);
+                    emit_bytes(code, [72, 57, 208]);
+                    add_relocation(relocations, emit_branch(code, [15, 132]), -2);
+                    patch_branch(code, normal, len(code));
+                    emit_bytes(code, [72, 153, 72, 247, 249]); // cqo，idiv rcx
+                    if op == 12 { emit_bytes(code, [72, 137, 208]); }
+                }
+                push(code, 80);
+            }
+            else if op == 13 {
+                emit_bytes(code, [88, 72, 247, 216]); emit_overflow_check(code, relocations); push(code, 80);
+            }
+            else if op >= 14 && op <= 19 {
+                let type_stack = normalize_stack(get(reachable, str(pc)));
+                if get(type_stack, len(type_stack) - 1) == "str" {
+                    emit_bytes(code, [89, 88]);
+                    add_relocation(relocations, emit_branch(code, [232]), -7);
+                    emit_bytes(code, [72, 133, 192]);
+                } else { emit_bytes(code, [89, 88, 72, 57, 200]); }
+                var cc = 148;
+                if op == 15 { cc = 149; }
+                if op == 16 { cc = 156; }
+                if op == 17 { cc = 158; }
+                if op == 18 { cc = 159; }
+                if op == 19 { cc = 157; }
+                emit_bytes(code, [15, cc, 192, 15, 182, 192, 80]); // setcc al，零扩展
+            }
+            else if op == 20 { emit_bytes(code, [88, 72, 133, 192, 15, 148, 192, 15, 182, 192, 80]); }
+            else if op == 24 { push(jump, [emit_branch(code, [233]), b]); }
+            else if op == 25 || op == 26 {
+                emit_bytes(code, [88, 72, 133, 192]);
+                if op == 25 { push(jump, [emit_branch(code, [15, 132]), b]); }
+                else { push(jump, [emit_branch(code, [15, 133]), b]); }
+            }
+            else if op == 27 {
+                let name = get(get(consts, b), "text");
+                if has(index_table, name) {
+                    add_relocation(relocations, emit_branch(code, [232]), get(index_table, name));
+                    emit_bytes(code, [72, 129, 196]);
+                    write_integer(code, c * 8, 4); // 调用者清理参数
+                    push(code, 80);
+                } else if name == "abs" || name == "std::math::abs" {
+                    emit_bytes(code, [88, 72, 133, 192]);
+                    let non_negative_value = emit_branch(code, [15, 137]);
+                    emit_bytes(code, [72, 247, 216]);
+                    emit_overflow_check(code, relocations);
+                    patch_branch(code, non_negative_value, len(code));
+                    push(code, 80);
+                } else if name == "min" || name == "std::math::min" || name == "max" || name == "std::math::max" {
+                    emit_bytes(code, [89, 88, 72, 57, 200]); // rcx = 右，rax = 左
+                    if name == "min" || name == "std::math::min" { emit_bytes(code, [72, 15, 79, 193]); }
+                    else { emit_bytes(code, [72, 15, 76, 193]); }
+                    push(code, 80);
+                } else if name == "clamp" || name == "std::math::clamp" {
+                    emit_bytes(code, [65, 88, 89, 88]); // r8 = 上界，rcx = 下界，rax = 值
+                    emit_bytes(code, [76, 57, 193]);
+                    add_relocation(relocations, emit_branch(code, [15, 143]), -2); // 下界大于上界
+                    emit_bytes(code, [72, 57, 200, 72, 15, 76, 193]); // 值低于下界时选下界
+                    emit_bytes(code, [76, 57, 192, 73, 15, 79, 192]); // 值高于上界时选上界
+                    push(code, 80);
+                } else if name == "pow" || name == "std::math::pow" {
+                    emit_bytes(code, [89, 88, 72, 133, 201]); // rcx = 指数，rax = 底数
+                    add_relocation(relocations, emit_branch(code, [15, 136]), -2); // 负指数
+                    emit_bytes(code, [72, 49, 210, 72, 255, 194]); // rdx = 1
+                    let power_loop = len(code);
+                    emit_bytes(code, [72, 133, 201]);
+                    let power_complete = emit_branch(code, [15, 132]);
+                    emit_bytes(code, [247, 193, 1, 0, 0, 0]);
+                    let skip_product = emit_branch(code, [15, 132]);
+                    emit_bytes(code, [72, 15, 175, 208]); emit_overflow_check(code, relocations); // result *= base
+                    patch_branch(code, skip_product, len(code));
+                    emit_bytes(code, [72, 209, 233]); // exponent >>= 1
+                    let no_sqrt = emit_branch(code, [15, 132]);
+                    emit_bytes(code, [72, 15, 175, 192]); emit_overflow_check(code, relocations); // base *= base
+                    let reloop = emit_branch(code, [233]);
+                    patch_branch(code, reloop, power_loop);
+                    patch_branch(code, no_sqrt, len(code));
+                    patch_branch(code, power_complete, len(code));
+                    emit_bytes(code, [72, 137, 208]); // rax = result
+                    push(code, 80);
+                } else if name == "gcd" || name == "std::math::gcd" {
+                    emit_bytes(code, [65, 88, 89, 72, 133, 201]); // rcx = 左值，r8 = 右值
+                    let left_non_negative = emit_branch(code, [15, 137]);
+                    emit_bytes(code, [72, 137, 200, 72, 247, 216]); emit_overflow_check(code, relocations);
+                    emit_bytes(code, [72, 137, 193]);
+                    patch_branch(code, left_non_negative, len(code));
+                    emit_bytes(code, [77, 133, 192]);
+                    let right_non_negative = emit_branch(code, [15, 137]);
+                    emit_bytes(code, [76, 137, 192, 72, 247, 216]); emit_overflow_check(code, relocations);
+                    emit_bytes(code, [73, 137, 192]);
+                    patch_branch(code, right_non_negative, len(code));
+                    let gcd_loop = len(code);
+                    emit_bytes(code, [77, 133, 192]);
+                    let gcd_done = emit_branch(code, [15, 132]);
+                    emit_bytes(code, [72, 137, 200, 72, 153, 73, 247, 248]); // rdx = 左值 % 右值
+                    emit_bytes(code, [76, 137, 193, 73, 137, 208]); // 左值 = 右值，右值 = 余数
+                    let gcd_reloop = emit_branch(code, [233]);
+                    patch_branch(code, gcd_reloop, gcd_loop);
+                    patch_branch(code, gcd_done, len(code));
+                    emit_bytes(code, [72, 137, 200]); // rax = gcd
+                    push(code, 80);
+                } else if name == "sqrt" || name == "std::math::sqrt" {
+                    emit_bytes(code, [88, 72, 133, 192]); // rax = 输入
+                    add_relocation(relocations, emit_branch(code, [15, 136]), -2); // 负数
+                    let sqrt_zero = emit_branch(code, [15, 132]);
+                    emit_bytes(code, [73, 137, 192, 72, 137, 193]); // r8 = n，rcx = 当前估计
+                    let sqrt_loop = len(code);
+                    emit_bytes(code, [76, 137, 192, 72, 49, 210, 72, 247, 241]); // rax = n / x
+                    emit_bytes(code, [72, 41, 200, 72, 209, 248, 72, 1, 200, 72, 57, 200]); // x + (q - x) / 2
+                    let sqrt_done = emit_branch(code, [15, 141]); // 新估计不再下降
+                    emit_bytes(code, [72, 137, 193]); // x = 新估计
+                    let sqrt_reloop = emit_branch(code, [233]);
+                    patch_branch(code, sqrt_reloop, sqrt_loop);
+                    patch_branch(code, sqrt_done, len(code));
+                    emit_bytes(code, [72, 137, 200]); // rax = x
+                    let sqrt_skip_zero = emit_branch(code, [233]);
+                    patch_branch(code, sqrt_zero, len(code));
+                    patch_branch(code, sqrt_skip_zero, len(code));
+                    push(code, 80);
+                } else if name == "get" || name == "std::core::get" || name == "std::bytes::get" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    emit_bytes(code, [89, 88]);
+                    if is_map_type(get(type_stack, len(type_stack) - 2)) {
+                        add_relocation(relocations, emit_branch(code, [232]), -15);
+                    } else { add_relocation(relocations, emit_branch(code, [232]), -9); }
+                    push(code, 80);
+                } else if name == "set" || name == "std::core::set" || name == "std::bytes::set" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    emit_bytes(code, [90, 89, 88]);
+                    if is_map_type(get(type_stack, len(type_stack) - 3)) {
+                        add_relocation(relocations, emit_branch(code, [232]), -16);
+                    } else if get(type_stack, len(type_stack) - 3) == "bytes" {
+                        add_relocation(relocations, emit_branch(code, [232]), -21);
+                    } else { add_relocation(relocations, emit_branch(code, [232]), -10); }
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "has" || name == "std::core::has" {
+                    emit_bytes(code, [89, 88]);
+                    add_relocation(relocations, emit_branch(code, [232]), -17);
+                    push(code, 80);
+                } else if name == "del" || name == "std::core::del" {
+                    emit_bytes(code, [89, 88]);
+                    add_relocation(relocations, emit_branch(code, [232]), -53);
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "keys" || name == "std::core::keys" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -18);
+                    push(code, 80);
+                } else if name == "push" || name == "std::core::push" || name == "std::bytes::push" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    emit_bytes(code, [89, 88]);
+                    if get(type_stack, len(type_stack) - 2) == "bytes" {
+                        add_relocation(relocations, emit_branch(code, [232]), -22);
+                        emit_bytes(code, [49, 192]);
+                    } else { add_relocation(relocations, emit_branch(code, [232]), -12); }
+                    push(code, 80);
+                } else if name == "bytes_of" || name == "std::bytes::from_str" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -20);
+                    push(code, 80);
+                } else if name == "text_of" || name == "std::bytes::to_str" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -26);
+                    push(code, 80);
+                } else if name == "int" || name == "std::core::to_int" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    let kind = get(type_stack, len(type_stack) - 1);
+                    push(code, 88);
+                    if kind == "str" { add_relocation(relocations, emit_branch(code, [232]), -52); }
+                    push(code, 80);
+                } else if name == "chars" || name == "std::str::chars" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -40);
+                    push(code, 80);
+                } else if name == "trim" || name == "std::str::trim" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -43);
+                    push(code, 80);
+                } else if name == "split" || name == "std::str::split" || name == "join" || name == "std::str::join" {
+                    emit_bytes(code, [89, 88]);
+                    if name == "split" || name == "std::str::split" { add_relocation(relocations, emit_branch(code, [232]), -46); }
+                    else { add_relocation(relocations, emit_branch(code, [232]), -47); }
+                    push(code, 80);
+                } else if name == "ord" || name == "std::str::ord" || name == "chr" || name == "std::str::chr" {
+                    push(code, 88);
+                    if name == "ord" || name == "std::str::ord" { add_relocation(relocations, emit_branch(code, [232]), -41); }
+                    else { add_relocation(relocations, emit_branch(code, [232]), -42); }
+                    push(code, 80);
+                } else if name == "args" || name == "std::io::args" {
+                    add_relocation(relocations, emit_branch(code, [232]), -32);
+                    push(code, 80);
+                } else if name == "exit" || name == "std::io::exit" {
+                    emit_bytes(code, [95, 184, 60, 0, 0, 0, 15, 5]);
+                    emit_bytes(code, [106, 0]);
+                } else if name == "panic" || name == "std::core::panic" {
+                    emit_bytes(code, [88, 191, 1, 0, 0, 0, 184, 60, 0, 0, 0, 15, 5]);
+                } else if name == "read_file" || name == "std::fs::read_file" || name == "std::fs::read_bytes" {
+                    push(code, 88);
+                    if name == "std::fs::read_bytes" { add_relocation(relocations, emit_branch(code, [232]), -36); }
+                    else { add_relocation(relocations, emit_branch(code, [232]), -39); }
+                    push(code, 80);
+                } else if name == "write_file" || name == "std::fs::write_file" || name == "write_bytes" || name == "std::fs::write_bytes" {
+                    emit_bytes(code, [89, 88]);
+                    if name == "write_bytes" || name == "std::fs::write_bytes" { add_relocation(relocations, emit_branch(code, [232]), -38); }
+                    else { add_relocation(relocations, emit_branch(code, [232]), -37); }
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "file_exists" || name == "std::fs::exists" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -48);
+                    push(code, 80);
+                } else if name == "append_file" || name == "std::fs::append_file" {
+                    emit_bytes(code, [89, 88]);
+                    add_relocation(relocations, emit_branch(code, [232]), -49);
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "remove_file" || name == "std::fs::remove" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -50);
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "mkdir" || name == "std::fs::mkdir" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -51);
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "find" || name == "std::str::find" || name == "starts_with" || name == "std::str::starts_with"
+                    || name == "ends_with" || name == "std::str::ends_with" || name == "contains" || name == "std::str::contains" {
+                    emit_bytes(code, [89, 88]);
+                    var target = -28;
+                    if name == "starts_with" || name == "std::str::starts_with" { target = -29; }
+                    else if name == "ends_with" || name == "std::str::ends_with" { target = -30; }
+                    else if name == "contains" || name == "std::str::contains" { target = -31; }
+                    add_relocation(relocations, emit_branch(code, [232]), target);
+                    push(code, 80);
+                } else if name == "replace" || name == "std::str::replace" {
+                    emit_bytes(code, [90, 89, 88]);
+                    add_relocation(relocations, emit_branch(code, [232]), -56);
+                    push(code, 80);
+                } else if name == "slice" || name == "std::core::slice" || name == "std::bytes::slice" || name == "std::str::slice" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    emit_bytes(code, [90, 89, 88]);
+                    if get(type_stack, len(type_stack) - 3) == "str" {
+                        add_relocation(relocations, emit_branch(code, [232]), -27);
+                    } else { add_relocation(relocations, emit_branch(code, [232]), -23); }
+                    push(code, 80);
+                } else if name == "std::bytes::concat" || name == "std::core::concat" {
+                    emit_bytes(code, [89, 88]);
+                    add_relocation(relocations, emit_branch(code, [232]), -24);
+                    push(code, 80);
+                } else if name == "pop" || name == "std::core::pop" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -13);
+                    push(code, 80);
+                } else if name == "type_of" || name == "std::core::type_of" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    let original_kind = get(type_stack, len(type_stack) - 1);
+                    if starts_with(original_kind, "@") { panic("native argument type for type_of is not determined: " + original_kind); }
+                    var text = original_kind;
+                    if is_map_type(original_kind) { text = "map"; }
+                    else if is_list_type(original_kind) { text = "list"; }
+                    let consts = get(program, "consts");
+                    var index_table = -1;
+                    var i = 0;
+                    while i < len(consts) {
+                        let item = get(consts, i);
+                        if get(item, "tag") == 2 && get(item, "text") == text { index_table = i; break; }
+                        i = i + 1;
+                    }
+                    if index_table < 0 { panic("type_of result constant does not exist: " + text); }
+                    push(string_relocations, [emit_branch(code, [72, 141, 5]), index_table]);
+                    push(code, 80);
+                } else if name == "print" || name == "std::io::print" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    let kind = get(type_stack, len(type_stack) - 1);
+                    push(code, 88);
+                    if kind == "str" { add_relocation(relocations, emit_branch(code, [232]), -55); }
+                    else if kind == "bool" {
+                        add_relocation(relocations, emit_branch(code, [232]), -8);
+                        add_relocation(relocations, emit_branch(code, [232]), -55);
+                    } else { add_relocation(relocations, emit_branch(code, [232]), -54); }
+                    push(code, 80);
+                } else if name == "std::assert::that" {
+                    emit_bytes(code, [88, 72, 133, 192]);
+                    add_relocation(relocations, emit_branch(code, [15, 132]), -2);
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "std::assert::eq" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    let left_kind = get(type_stack, len(type_stack) - 2);
+                    emit_bytes(code, [89, 88]);
+                    if left_kind == "str" {
+                        add_relocation(relocations, emit_branch(code, [232]), -7);
+                        emit_bytes(code, [72, 133, 192]);
+                        add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+                    } else {
+                        emit_bytes(code, [72, 57, 200]);
+                        add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+                    }
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "std::assert::fail" {
+                    emit_bytes(code, [88]);
+                    add_relocation(relocations, emit_branch(code, [233]), -2);
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "std::time::now_ms" {
+                    add_relocation(relocations, emit_branch(code, [232]), -57);
+                    push(code, 80);
+                } else if name == "std::time::now_sec" {
+                    add_relocation(relocations, emit_branch(code, [232]), -58);
+                    push(code, 80);
+                } else if name == "std::time::sleep_ms" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -59);
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "input" || name == "std::io::input" {
+                    if c == 1 {
+                        push(code, 88);
+                        add_relocation(relocations, emit_branch(code, [232]), -55);
+                    }
+                    add_relocation(relocations, emit_branch(code, [232]), -60);
+                    push(code, 80);
+                } else if name == "fnv1a" || name == "std::hash::fnv1a" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -61);
+                    push(code, 80);
+                } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    let kind = get(type_stack, len(type_stack) - 1);
+                    push(code, 88);
+                    if kind == "int" { add_relocation(relocations, emit_branch(code, [232]), -4); }
+                    else if kind == "bool" { add_relocation(relocations, emit_branch(code, [232]), -8); }
+                    add_relocation(relocations, emit_branch(code, [232]), -62);
+                    push(code, 80);
+                } else if name == "hex_decode" || name == "std::encoding::hex_decode" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -63);
+                    push(code, 80);
+                } else if name == "base64_encode" || name == "std::encoding::base64_encode" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    let kind = get(type_stack, len(type_stack) - 1);
+                    push(code, 88);
+                    if kind == "int" { add_relocation(relocations, emit_branch(code, [232]), -4); }
+                    else if kind == "bool" { add_relocation(relocations, emit_branch(code, [232]), -8); }
+                    add_relocation(relocations, emit_branch(code, [232]), -64);
+                    push(code, 80);
+                } else if name == "base64_decode" || name == "std::encoding::base64_decode" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -66);
+                    push(code, 80);
+                } else if name == "len" || name == "std::str::len" {
+                    push(code, 88);
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    let kind = get(type_stack, len(type_stack) - 1);
+                    if is_list_type(kind) || kind == "bytes" { emit_bytes(code, [72, 139, 0]); }
+                    else if is_map_type(kind) { emit_bytes(code, [72, 139, 0, 72, 209, 232]); }
+                    else { add_relocation(relocations, emit_branch(code, [232]), -6); }
+                    push(code, 80);
+                } else if name == "str" || name == "std::core::to_str" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    let kind = get(type_stack, len(type_stack) - 1);
+                    if kind != "str" {
+                        push(code, 88);
+                        if kind == "int" { add_relocation(relocations, emit_branch(code, [232]), -4); }
+                        else { add_relocation(relocations, emit_branch(code, [232]), -8); }
+                        push(code, 80);
+                    }
+                } else {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    let kind = get(type_stack, len(type_stack) - 1);
+                    push(code, 88);
+                    if kind == "bool" {
+                        add_relocation(relocations, emit_branch(code, [232]), -8);
+                        add_relocation(relocations, emit_branch(code, [232]), -3);
+                    } else if kind == "str" { add_relocation(relocations, emit_branch(code, [232]), -3); }
+                    else { add_relocation(relocations, emit_branch(code, [232]), -1); }
+                    emit_bytes(code, [49, 192, 80]);
+                }
+            }
+            else if op == 28 { emit_bytes(code, [88, 201, 195]); } // pop rax，leave，ret
+            else if op == 31 { emit_bytes(code, [106, 1]); }
+            else if op == 32 || op == 33 { emit_bytes(code, [106, 0]); }
+            else { panic("unemitted opcode"); }
+        }
+        pc = pc + 1;
+    }
+    i = 0;
+    while i < len(jump) {
+        let item = get(jump, i);
+        patch_branch(code, get(item, 0), get(address, get(item, 1)));
+        i = i + 1;
+    }
+}
+
+// 把 rax 中的有符号整数转换为十进制并输出，包含换行。
+fn emit_print(code: bytes, newline: bool) -> unit {
+    emit_bytes(code, [72, 131, 236, 40]); // sub rsp,40
+    if newline { emit_bytes(code, [72, 141, 116, 36, 39, 198, 6, 10]); }
+    else { emit_bytes(code, [72, 141, 116, 36, 40]); }
+    emit_bytes(code, [73, 137, 192, 72, 133, 192]); // 保存符号
+    let positive = emit_branch(code, [15, 137]); // jns
+    emit_bytes(code, [72, 247, 216]); // neg，按无符号数处理最小整数
+    patch_branch(code, positive, len(code));
+    emit_bytes(code, [72, 185]); write_integer(code, 10, 8); // rcx = 10
+    let loop = len(code);
+    emit_bytes(code, [49, 210, 72, 247, 241, 128, 194, 48]); // div rcx，余数转字符
+    emit_bytes(code, [72, 255, 206, 136, 22, 72, 133, 192]); // 写入数字
+    let continue_branch = emit_branch(code, [15, 133]);
+    patch_branch(code, continue_branch, loop);
+    emit_bytes(code, [77, 133, 192]); // test r8,r8
+    let no_negative = emit_branch(code, [15, 137]);
+    emit_bytes(code, [72, 255, 206, 198, 6, 45]);
+    patch_branch(code, no_negative, len(code));
+    emit_bytes(code, [72, 141, 84, 36, 40, 72, 41, 242]); // rdx = 结束地址 - rsi
+    emit_bytes(code, [184, 1, 0, 0, 0, 191, 1, 0, 0, 0, 15, 5]); // write
+    emit_bytes(code, [72, 131, 196, 40, 195]);
+}
+
+// 字符串地址指向八字节长度，后接 UTF-8 内容。
+fn emit_string_print(code: bytes, newline: bool) -> unit {
+    emit_bytes(code, [72, 139, 16, 72, 141, 112, 8]); // rdx = 长度，rsi = 内容
+    emit_bytes(code, [184, 1, 0, 0, 0, 191, 1, 0, 0, 0, 15, 5]);
+    if newline {
+        emit_bytes(code, [106, 10, 72, 137, 230, 186, 1, 0, 0, 0]); // 栈上newline
+        emit_bytes(code, [184, 1, 0, 0, 0, 191, 1, 0, 0, 0, 15, 5, 72, 131, 196, 8]);
+    }
+    emit_bytes(code, [195]);
+}
+
+// r13 为堆游标，r14 为堆末地址。字符串布局为长度与 UTF-8 字节。
+fn initialize_heap(code: bytes, relocations: list, global_count: int) -> unit {
+    emit_bytes(code, [73, 137, 228]); // 保存进程初始栈
+    emit_bytes(code, [184, 9, 0, 0, 0, 49, 255, 190, 0, 0, 0, 16]);
+    emit_bytes(code, [186, 3, 0, 0, 0, 65, 186, 34, 0, 0, 0]);
+    emit_bytes(code, [73, 199, 192, 255, 255, 255, 255, 69, 49, 201, 15, 5]);
+    emit_bytes(code, [72, 61, 1, 240, 255, 255]); // mmap 错误范围
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [73, 137, 197, 77, 141, 181, 0, 0, 0, 16]);
+    emit_bytes(code, [73, 137, 199, 73, 129, 197]); // r15 保存全局槽起点
+    write_integer(code, (global_count + 1) * 8, 4);
+    emit_bytes(code, [77, 137, 167]); // mov [r15+disp32],r12
+    write_integer(code, global_count * 8, 4);
+}
+
+fn emit_integer_to_string(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 131, 236, 48, 72, 141, 116, 36, 48]); // 栈上暂存数字
+    emit_bytes(code, [73, 137, 192, 72, 133, 192]);
+    let positive = emit_branch(code, [15, 137]);
+    emit_bytes(code, [72, 247, 216]);
+    patch_branch(code, positive, len(code));
+    emit_bytes(code, [72, 185]); write_integer(code, 10, 8);
+    let loop = len(code);
+    emit_bytes(code, [49, 210, 72, 247, 241, 128, 194, 48, 72, 255, 206, 136, 22, 72, 133, 192]);
+    let continue_branch = emit_branch(code, [15, 133]);
+    patch_branch(code, continue_branch, loop);
+    emit_bytes(code, [77, 133, 192]);
+    let no_negative = emit_branch(code, [15, 137]);
+    emit_bytes(code, [72, 255, 206, 198, 6, 45]);
+    patch_branch(code, no_negative, len(code));
+    emit_bytes(code, [72, 141, 84, 36, 48, 72, 41, 242]); // rdx = 长度
+    emit_bytes(code, [77, 141, 85, 32, 77, 57, 242]); // r10 = 新游标
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [76, 137, 232, 73, 137, 85, 0, 73, 141, 125, 8, 77, 137, 213]);
+    emit_bytes(code, [72, 137, 209, 243, 164, 72, 131, 196, 48, 195]);
+}
+
+fn emit_concat(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 139, 16, 76, 139, 1, 73, 137, 203, 73, 137, 209, 77, 1, 193]);
+    emit_bytes(code, [77, 137, 234, 77, 1, 202, 73, 131, 194, 8, 77, 57, 242]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [76, 137, 239, 76, 137, 15, 72, 141, 112, 8, 76, 137, 232]);
+    emit_bytes(code, [72, 131, 199, 8, 72, 137, 209, 243, 164]);
+    emit_bytes(code, [73, 141, 115, 8, 76, 137, 193, 243, 164, 77, 137, 213, 195]);
+}
+
+fn emit_bool_to_string(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [77, 141, 85, 16, 77, 57, 242]); // 预留十六字节
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [72, 133, 192]);
+    let false_value = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 199, 69, 0, 4, 0, 0, 0, 65, 199, 69, 8, 116, 114, 117, 101]);
+    let done = emit_branch(code, [233]);
+    patch_branch(code, false_value, len(code));
+    emit_bytes(code, [73, 199, 69, 0, 5, 0, 0, 0, 65, 199, 69, 8, 102, 97, 108, 115, 65, 198, 69, 12, 101]);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [76, 137, 232, 77, 137, 213, 195]);
+}
+
+// UTF-8 字符数等于非续字节数。
+fn emit_char_length(code: bytes) -> unit {
+    emit_bytes(code, [72, 139, 16, 72, 141, 112, 8, 49, 201, 69, 49, 192]);
+    let loop = len(code);
+    emit_bytes(code, [73, 57, 208]);
+    let end = emit_branch(code, [15, 131]);
+    emit_bytes(code, [66, 15, 182, 4, 6, 37, 192, 0, 0, 0, 61, 128, 0, 0, 0]);
+    let cont_byte = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 255, 193]);
+    patch_branch(code, cont_byte, len(code));
+    emit_bytes(code, [73, 255, 192]);
+    let next_time = emit_branch(code, [233]);
+    patch_branch(code, next_time, loop);
+    patch_branch(code, end, len(code));
+    emit_bytes(code, [72, 137, 200, 195]);
+}
+
+// UTF-8 字节顺序与 Unicode 码点字典序一致。
+fn emit_string_compare(code: bytes) -> unit {
+    emit_bytes(code, [72, 139, 16, 76, 139, 1, 72, 141, 112, 8, 72, 141, 121, 8]);
+    let loop = len(code);
+    emit_bytes(code, [72, 133, 210]);
+    let left_end = emit_branch(code, [15, 132]);
+    emit_bytes(code, [77, 133, 192]);
+    let right_end = emit_branch(code, [15, 132]);
+    emit_bytes(code, [15, 182, 6, 15, 182, 15, 57, 200]);
+    let small = emit_branch(code, [15, 130]);
+    let large = emit_branch(code, [15, 135]);
+    emit_bytes(code, [72, 255, 198, 72, 255, 199, 72, 255, 202, 73, 255, 200]);
+    let duplicate = emit_branch(code, [233]);
+    patch_branch(code, duplicate, loop);
+    patch_branch(code, left_end, len(code));
+    emit_bytes(code, [77, 133, 192]);
+    let equal = emit_branch(code, [15, 132]);
+    let smaller = len(code);
+    emit_bytes(code, [72, 199, 192, 255, 255, 255, 255, 195]);
+    let larger = len(code);
+    emit_bytes(code, [184, 1, 0, 0, 0, 195]);
+    patch_branch(code, small, smaller);
+    patch_branch(code, large, larger);
+    patch_branch(code, right_end, larger);
+    patch_branch(code, equal, len(code));
+    emit_bytes(code, [49, 192, 195]);
+}
+
+// 整数列表头依次保存长度、容量和元素区指针。
+fn emit_new_list(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [73, 137, 192, 76, 141, 12, 197, 56, 0, 0, 0]);
+    emit_bytes(code, [77, 137, 234, 77, 1, 202, 77, 57, 242]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [76, 137, 232, 77, 137, 69, 0, 77, 141, 72, 4, 77, 137, 77, 8]);
+    emit_bytes(code, [77, 141, 77, 24, 77, 137, 77, 16, 77, 137, 213, 195]);
+}
+
+fn emit_list_operations(code: bytes, relocations: list) -> list {
+    let entry = [];
+    push(entry, len(code)); // get
+    emit_bytes(code, [72, 59, 8]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [72, 139, 80, 16, 72, 139, 4, 202, 195]);
+    push(entry, len(code)); // set
+    emit_bytes(code, [72, 59, 8]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [76, 139, 64, 16, 73, 137, 20, 200, 72, 137, 208, 195]);
+    push(entry, len(code)); // new
+    emit_new_list(code, relocations);
+    push(entry, len(code)); // push
+    emit_bytes(code, [73, 137, 195, 73, 137, 204, 72, 139, 16, 72, 59, 80, 8]);
+    let has_space = emit_branch(code, [15, 130]);
+    emit_bytes(code, [72, 137, 208, 72, 1, 192]);
+    add_relocation(relocations, emit_branch(code, [232]), -11);
+    emit_bytes(code, [73, 139, 11, 73, 139, 115, 16, 72, 139, 120, 16, 243, 72, 165]);
+    emit_bytes(code, [72, 139, 80, 8, 73, 137, 83, 8, 72, 139, 80, 16, 73, 137, 83, 16]);
+    patch_branch(code, has_space, len(code));
+    emit_bytes(code, [73, 139, 11, 73, 139, 83, 16, 76, 137, 36, 202, 73, 255, 3, 49, 192, 195]);
+    push(entry, len(code)); // pop
+    emit_bytes(code, [72, 131, 56, 0]);
+    add_relocation(relocations, emit_branch(code, [15, 132]), -2);
+    emit_bytes(code, [72, 255, 8, 72, 139, 8, 72, 139, 80, 16, 72, 139, 4, 202, 195]);
+    return entry;
+}
+
+// 映射以交替的字符串键和值保存，复用列表的分配与扩容。
+fn emit_map_operations(code: bytes, relocations: list) -> list {
+    let entry = [];
+    push(entry, len(code)); // 查找键，返回槽位或 -1，保留映射和键
+    emit_bytes(code, [73, 137, 195, 73, 137, 204, 69, 49, 210]);
+    let loop = len(code);
+    emit_bytes(code, [77, 59, 19]);
+    let not_found = emit_branch(code, [15, 131]);
+    emit_bytes(code, [73, 139, 83, 16, 74, 139, 4, 210, 76, 137, 225]);
+    add_relocation(relocations, emit_branch(code, [232]), -7);
+    emit_bytes(code, [72, 133, 192]);
+    let found = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 131, 194, 2]);
+    let continue_search = emit_branch(code, [233]);
+    patch_branch(code, continue_search, loop);
+    patch_branch(code, found, len(code));
+    emit_bytes(code, [76, 137, 208, 195]);
+    patch_branch(code, not_found, len(code));
+    emit_bytes(code, [72, 199, 192, 255, 255, 255, 255, 195]);
+
+    push(entry, len(code)); // get
+    add_relocation(relocations, emit_branch(code, [232]), -14);
+    emit_bytes(code, [72, 131, 248, 255]);
+    add_relocation(relocations, emit_branch(code, [15, 132]), -2);
+    emit_bytes(code, [73, 139, 83, 16, 72, 139, 68, 194, 8, 195]);
+
+    push(entry, len(code)); // set
+    emit_bytes(code, [82]);
+    add_relocation(relocations, emit_branch(code, [232]), -14);
+    emit_bytes(code, [90, 72, 131, 248, 255]);
+    let new_key = emit_branch(code, [15, 132]);
+    emit_bytes(code, [77, 139, 67, 16, 73, 137, 84, 192, 8, 49, 192, 195]);
+    patch_branch(code, new_key, len(code));
+    emit_bytes(code, [82, 76, 137, 216, 76, 137, 225]);
+    add_relocation(relocations, emit_branch(code, [232]), -12);
+    emit_bytes(code, [89, 76, 137, 216]);
+    add_relocation(relocations, emit_branch(code, [232]), -12);
+    emit_bytes(code, [49, 192, 195]);
+
+    push(entry, len(code)); // has
+    add_relocation(relocations, emit_branch(code, [232]), -14);
+    emit_bytes(code, [72, 131, 248, 255, 15, 149, 192, 15, 182, 192, 195]);
+
+    push(entry, len(code)); // keys，复制键并按字典序排序
+    emit_bytes(code, [72, 137, 195, 49, 192]);
+    add_relocation(relocations, emit_branch(code, [232]), -11);
+    emit_bytes(code, [73, 137, 196, 69, 49, 210]); // rbx 为映射，r12 为结果列表
+    let copy = len(code);
+    emit_bytes(code, [76, 59, 19]);
+    let copy_complete = emit_branch(code, [15, 131]);
+    emit_bytes(code, [72, 139, 83, 16, 74, 139, 12, 210, 76, 137, 224, 65, 82, 65, 84]);
+    add_relocation(relocations, emit_branch(code, [232]), -12);
+    emit_bytes(code, [65, 92, 65, 90, 73, 131, 194, 2]);
+    let recopy = emit_branch(code, [233]);
+    patch_branch(code, recopy, copy);
+    patch_branch(code, copy_complete, len(code));
+
+    emit_bytes(code, [65, 186, 1, 0, 0, 0]);
+    let sort = len(code);
+    emit_bytes(code, [77, 59, 20, 36]);
+    let sort_complete = emit_branch(code, [15, 131]);
+    emit_bytes(code, [73, 139, 84, 36, 16, 78, 139, 12, 210, 77, 137, 211]);
+    let insert = len(code);
+    emit_bytes(code, [77, 133, 219]);
+    let place = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 139, 84, 36, 16, 74, 139, 68, 218, 248, 76, 137, 201]);
+    add_relocation(relocations, emit_branch(code, [232]), -7);
+    emit_bytes(code, [72, 133, 192]);
+    let in_place = emit_branch(code, [15, 142]);
+    emit_bytes(code, [73, 139, 84, 36, 16, 74, 139, 68, 218, 248, 74, 137, 4, 218, 73, 255, 203]);
+    let continue_insert = emit_branch(code, [233]);
+    patch_branch(code, continue_insert, insert);
+    patch_branch(code, place, len(code));
+    patch_branch(code, in_place, len(code));
+    emit_bytes(code, [73, 139, 84, 36, 16, 78, 137, 12, 218, 73, 255, 194]);
+    let continue_sort = emit_branch(code, [233]);
+    patch_branch(code, continue_sort, sort);
+    patch_branch(code, sort_complete, len(code));
+    emit_bytes(code, [76, 137, 224, 195]);
+
+    push(entry, len(code)); // del，删除键并向前紧凑移动后续键值对
+    add_relocation(relocations, emit_branch(code, [232]), -14);
+    emit_bytes(code, [72, 131, 248, 255]);
+    let missing_delete_key = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 139, 19, 72, 139, 75, 16]); // rbx=映射，rdx=长度，rcx=元素区，rax=键值槽
+    let delete_loop = len(code);
+    emit_bytes(code, [76, 141, 64, 2, 73, 57, 208]);
+    let delete_complete = emit_branch(code, [15, 141]);
+    emit_bytes(code, [78, 139, 12, 193, 76, 137, 12, 193]);
+    emit_bytes(code, [78, 139, 76, 193, 8, 76, 137, 76, 193, 8]);
+    emit_bytes(code, [72, 131, 192, 2]);
+    let continue_delete = emit_branch(code, [233]);
+    patch_branch(code, continue_delete, delete_loop);
+    patch_branch(code, delete_complete, len(code));
+    emit_bytes(code, [72, 131, 43, 2]);
+    patch_branch(code, missing_delete_key, len(code));
+    emit_bytes(code, [49, 192, 195]);
+    return entry;
+}
+
+// 区间展开与参考解释器使用相同的长度上限。
+fn emit_range(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 137, 202, 72, 41, 194]);
+    emit_overflow_check(code, relocations);
+    emit_bytes(code, [72, 129, 250]); write_integer(code, 1000000, 4);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [80, 81, 49, 192]);
+    add_relocation(relocations, emit_branch(code, [232]), -11);
+    emit_bytes(code, [72, 137, 195, 65, 92, 65, 90]);
+    let loop = len(code);
+    emit_bytes(code, [77, 57, 226]);
+    let done = emit_branch(code, [15, 141]);
+    emit_bytes(code, [72, 137, 216, 76, 137, 209, 65, 82, 65, 84]);
+    add_relocation(relocations, emit_branch(code, [232]), -12);
+    emit_bytes(code, [65, 92, 65, 90, 73, 255, 194]);
+    let duplicate = emit_branch(code, [233]);
+    patch_branch(code, duplicate, loop);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [72, 137, 216, 195]);
+}
+
+// 字节容器复用整数列表布局，写入时检查字节范围。
+fn emit_byte_operations(code: bytes, relocations: list) -> list {
+    let entry = [];
+    push(entry, len(code)); // 从 UTF-8 字符串复制原始字节
+    emit_bytes(code, [80, 49, 192]);
+    add_relocation(relocations, emit_branch(code, [232]), -11);
+    emit_bytes(code, [73, 137, 196, 91, 69, 49, 210]);
+    let copy = len(code);
+    emit_bytes(code, [76, 59, 19]);
+    let done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [66, 15, 182, 76, 19, 8, 76, 137, 224, 65, 82, 65, 84]);
+    add_relocation(relocations, emit_branch(code, [232]), -12);
+    emit_bytes(code, [65, 92, 65, 90, 73, 255, 194]);
+    let duplicate = emit_branch(code, [233]);
+    patch_branch(code, duplicate, copy);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [76, 137, 224, 195]);
+
+    push(entry, len(code)); // set
+    emit_bytes(code, [72, 129, 250]); write_integer(code, 255, 4);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    add_relocation(relocations, emit_branch(code, [233]), -10);
+    push(entry, len(code)); // push
+    emit_bytes(code, [72, 129, 249]); write_integer(code, 255, 4);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    add_relocation(relocations, emit_branch(code, [233]), -12);
+
+    push(entry, len(code)); // slice，按长度截断起止位置
+    emit_bytes(code, [72, 137, 195, 81, 82, 49, 192]);
+    add_relocation(relocations, emit_branch(code, [232]), -11);
+    emit_bytes(code, [73, 137, 196, 65, 91, 65, 90, 77, 133, 219]);
+    let end_non_negative = emit_branch(code, [15, 137]);
+    emit_bytes(code, [69, 49, 219]);
+    patch_branch(code, end_non_negative, len(code));
+    emit_bytes(code, [76, 59, 27]);
+    let end_bounded = emit_branch(code, [15, 142]);
+    emit_bytes(code, [76, 139, 27]);
+    patch_branch(code, end_bounded, len(code));
+    emit_bytes(code, [77, 133, 210]);
+    let start_non_negative = emit_branch(code, [15, 137]);
+    emit_bytes(code, [69, 49, 210]);
+    patch_branch(code, start_non_negative, len(code));
+    emit_bytes(code, [77, 57, 218]);
+    let start_bounded = emit_branch(code, [15, 142]);
+    emit_bytes(code, [77, 137, 218]);
+    patch_branch(code, start_bounded, len(code));
+    let copy_segment = len(code);
+    emit_bytes(code, [77, 57, 218]);
+    let segment_complete = emit_branch(code, [15, 141]);
+    emit_bytes(code, [72, 139, 83, 16, 74, 139, 12, 210, 76, 137, 224, 65, 82, 65, 83, 65, 84]);
+    add_relocation(relocations, emit_branch(code, [232]), -12);
+    emit_bytes(code, [65, 92, 65, 91, 65, 90, 73, 255, 194]);
+    let recopy_segment = emit_branch(code, [233]);
+    patch_branch(code, recopy_segment, copy_segment);
+    patch_branch(code, segment_complete, len(code));
+    emit_bytes(code, [76, 137, 224, 195]);
+
+    push(entry, len(code)); // concat
+    emit_bytes(code, [81, 80, 49, 192]);
+    add_relocation(relocations, emit_branch(code, [232]), -11);
+    emit_bytes(code, [89]);
+    add_relocation(relocations, emit_branch(code, [232]), -25);
+    emit_bytes(code, [89]);
+    add_relocation(relocations, emit_branch(code, [232]), -25);
+    emit_bytes(code, [195]);
+
+    push(entry, len(code)); // 向列表追加另一个列表的元素
+    emit_bytes(code, [73, 137, 196, 72, 137, 203, 69, 49, 210]);
+    let append = len(code);
+    emit_bytes(code, [76, 59, 19]);
+    let append_complete = emit_branch(code, [15, 131]);
+    emit_bytes(code, [72, 139, 83, 16, 74, 139, 12, 210, 76, 137, 224, 65, 82, 65, 84]);
+    add_relocation(relocations, emit_branch(code, [232]), -12);
+    emit_bytes(code, [65, 92, 65, 90, 73, 255, 194]);
+    let reappend = emit_branch(code, [233]);
+    patch_branch(code, reappend, append);
+    patch_branch(code, append_complete, len(code));
+    emit_bytes(code, [76, 137, 224, 195]);
+    return entry;
+}
+
+fn compare_and_branch(code: bytes, compare: list, value: int, condition: list) -> int {
+    emit_bytes(code, compare);
+    write_integer(code, value, 4);
+    return emit_branch(code, condition);
+}
+
+// 将字节转换为 UTF-8 字符串，非法序列按参考运行时替换为 U+FFFD。
+fn emit_bytes_to_string(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [76, 139, 8, 72, 139, 80, 16]); // r9 为长度，rdx 为元素区
+    emit_bytes(code, [77, 137, 202, 79, 141, 20, 82, 73, 131, 194, 15, 73, 131, 226, 248]);
+    emit_bytes(code, [77, 1, 234, 77, 57, 242]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 137, 235, 77, 141, 101, 8, 77, 137, 213, 69, 49, 210]);
+    let loop = len(code);
+    emit_bytes(code, [77, 57, 202]);
+    let done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [74, 139, 12, 210]); // rcx 为首字节
+    let single_byte = compare_and_branch(code, [129, 249], 127, [15, 134]);
+    let invalid_first_byte = compare_and_branch(code, [129, 249], 194, [15, 130]);
+    let two_bytes = compare_and_branch(code, [129, 249], 223, [15, 134]);
+    let three_bytes = compare_and_branch(code, [129, 249], 239, [15, 134]);
+    let invalid_last_first = compare_and_branch(code, [129, 249], 244, [15, 135]);
+    emit_bytes(code, [65, 184, 4, 0, 0, 0]);
+    let four_byte_check = emit_branch(code, [233]);
+    patch_branch(code, two_bytes, len(code));
+    emit_bytes(code, [65, 184, 2, 0, 0, 0]);
+    let two_byte_check = emit_branch(code, [233]);
+    patch_branch(code, three_bytes, len(code));
+    emit_bytes(code, [65, 184, 3, 0, 0, 0]);
+    patch_branch(code, four_byte_check, len(code));
+    patch_branch(code, two_byte_check, len(code));
+    emit_bytes(code, [184, 1, 0, 0, 0]);
+    let check = len(code);
+    emit_bytes(code, [76, 57, 192]);
+    let valid = emit_branch(code, [15, 131]);
+    emit_bytes(code, [76, 137, 214, 72, 1, 198, 76, 57, 206]);
+    let truncate = emit_branch(code, [15, 131]);
+    emit_bytes(code, [72, 139, 52, 242]); // rsi 为续字节
+    let invalid_cont_one = compare_and_branch(code, [129, 254], 128, [15, 130]);
+    let invalid_cont_two = compare_and_branch(code, [129, 254], 191, [15, 135]);
+    emit_bytes(code, [72, 131, 248, 1]);
+    let post_check = emit_branch(code, [15, 133]);
+    let error = [truncate, invalid_cont_one, invalid_cont_two];
+    let limit = [[224, 160, [15, 130]], [237, 159, [15, 135]], [240, 144, [15, 130]], [244, 143, [15, 135]]];
+    var i = 0;
+    while i < len(limit) {
+        let item = get(limit, i);
+        let next_item = compare_and_branch(code, [129, 249], get(item, 0), [15, 133]);
+        push(error, compare_and_branch(code, [129, 254], get(item, 1), get(item, 2)));
+        patch_branch(code, next_item, len(code));
+        i = i + 1;
+    }
+    patch_branch(code, post_check, len(code));
+    emit_bytes(code, [72, 255, 192]);
+    let recheck = emit_branch(code, [233]);
+    patch_branch(code, recheck, check);
+    patch_branch(code, single_byte, len(code));
+    emit_bytes(code, [65, 184, 1, 0, 0, 0]);
+    patch_branch(code, valid, len(code));
+    let copy = len(code);
+    emit_bytes(code, [74, 139, 52, 210, 65, 136, 52, 36, 73, 255, 196, 73, 255, 194, 73, 255, 200]);
+    let recopy = emit_branch(code, [15, 133]);
+    patch_branch(code, recopy, copy);
+    let continue_branch = emit_branch(code, [233]);
+    patch_branch(code, continue_branch, loop);
+    patch_branch(code, invalid_first_byte, len(code));
+    patch_branch(code, invalid_last_first, len(code));
+    emit_bytes(code, [184, 1, 0, 0, 0]);
+    i = 0;
+    while i < len(error) { patch_branch(code, get(error, i), len(code)); i = i + 1; }
+    emit_bytes(code, [73, 1, 194, 65, 198, 4, 36, 239, 65, 198, 68, 36, 1, 191, 65, 198, 68, 36, 2, 189]);
+    emit_bytes(code, [73, 131, 196, 3]);
+    let replace_complete = emit_branch(code, [233]);
+    patch_branch(code, replace_complete, loop);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [76, 137, 224, 76, 41, 216, 72, 131, 232, 8, 73, 137, 3, 76, 137, 216, 195]);
+}
+
+// 字符串截取按 Unicode 码点计数，输出独立的 UTF-8 字符串。
+fn emit_string_slice(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 137, 195, 73, 137, 200, 73, 137, 209, 49, 192]);
+    emit_bytes(code, [77, 133, 192, 76, 15, 72, 192, 77, 133, 201, 76, 15, 72, 200]);
+    emit_bytes(code, [77, 57, 200, 77, 15, 79, 193, 69, 49, 210, 69, 49, 219, 69, 49, 228]);
+    let loop = len(code);
+    emit_bytes(code, [77, 57, 195]);
+    let past_start = emit_branch(code, [15, 143]);
+    emit_bytes(code, [77, 137, 212]);
+    patch_branch(code, past_start, len(code));
+    emit_bytes(code, [77, 57, 203]);
+    let to_endpoint = emit_branch(code, [15, 141]);
+    emit_bytes(code, [76, 59, 19]);
+    let to_end = emit_branch(code, [15, 131]);
+    emit_bytes(code, [73, 255, 194, 73, 255, 195]);
+    let jump_cont_byte = len(code);
+    emit_bytes(code, [76, 59, 19]);
+    let next_char = emit_branch(code, [15, 131]);
+    emit_bytes(code, [66, 15, 182, 68, 19, 8, 37, 192, 0, 0, 0, 61, 128, 0, 0, 0]);
+    let continue_byte = emit_branch(code, [15, 133]);
+    emit_bytes(code, [73, 255, 194]);
+    let recont_byte = emit_branch(code, [233]);
+    patch_branch(code, recont_byte, jump_cont_byte);
+    patch_branch(code, continue_byte, loop);
+    patch_branch(code, next_char, loop);
+    patch_branch(code, to_endpoint, len(code));
+    patch_branch(code, to_end, len(code));
+    emit_bytes(code, [76, 137, 210, 76, 41, 226, 77, 141, 84, 21, 8, 77, 57, 242]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [76, 137, 232, 73, 137, 85, 0, 73, 141, 125, 8, 74, 141, 116, 35, 8]);
+    emit_bytes(code, [72, 137, 209, 243, 164, 77, 137, 213, 195]);
+}
+
+// 查找返回 UTF-8 字节偏移，前缀、后缀与包含判断复用同一比较过程。
+fn emit_string_search(code: bytes) -> list {
+    let entry = [];
+    let call = [];
+    let pattern = [0, 1, 2, 0];
+    var i = 0;
+    while i < len(pattern) {
+        push(entry, len(code));
+        emit_bytes(code, [65, 188]); write_integer(code, get(pattern, i), 4);
+        push(call, emit_branch(code, [232]));
+        if i != 0 { emit_bytes(code, [72, 131, 248, 255, 15, 149, 192, 15, 182, 192]); }
+        emit_bytes(code, [195]);
+        i = i + 1;
+    }
+    let find = len(code);
+    i = 0;
+    while i < len(call) { patch_branch(code, get(call, i), find); i = i + 1; }
+    emit_bytes(code, [76, 139, 0, 76, 139, 9, 72, 141, 80, 8, 72, 141, 113, 8, 77, 57, 193]);
+    let fail = [emit_branch(code, [15, 135])];
+    emit_bytes(code, [77, 41, 200, 69, 49, 210, 65, 131, 252, 2]);
+    let from_start = emit_branch(code, [15, 133]);
+    emit_bytes(code, [77, 137, 194]);
+    patch_branch(code, from_start, len(code));
+    let outer_loop = len(code);
+    emit_bytes(code, [69, 49, 219]);
+    let inner_loop = len(code);
+    emit_bytes(code, [77, 57, 203]);
+    let found = emit_branch(code, [15, 132]);
+    emit_bytes(code, [76, 137, 208, 76, 1, 216, 15, 182, 12, 2, 66, 58, 12, 30]);
+    let mismatch = emit_branch(code, [15, 133]);
+    emit_bytes(code, [73, 255, 195]);
+    let recompare = emit_branch(code, [233]);
+    patch_branch(code, recompare, inner_loop);
+    patch_branch(code, mismatch, len(code));
+    emit_bytes(code, [69, 133, 228]);
+    push(fail, emit_branch(code, [15, 133]));
+    emit_bytes(code, [73, 255, 194, 77, 57, 194]);
+    let continue_search = emit_branch(code, [15, 134]);
+    patch_branch(code, continue_search, outer_loop);
+    i = 0;
+    while i < len(fail) { patch_branch(code, get(fail, i), len(code)); i = i + 1; }
+    emit_bytes(code, [72, 199, 192, 255, 255, 255, 255, 195]);
+    patch_branch(code, found, len(code));
+    emit_bytes(code, [76, 137, 208, 195]);
+    return entry;
+}
+
+// 从 Linux 初始栈读取命令行参数，跳过程序路径。
+fn emit_args(code: bytes, relocations: list, global_count: int) -> unit {
+    emit_bytes(code, [73, 139, 159]); write_integer(code, global_count * 8, 4);
+    emit_bytes(code, [72, 139, 3, 72, 255, 200]);
+    add_relocation(relocations, emit_branch(code, [232]), -11);
+    emit_bytes(code, [73, 137, 196, 69, 49, 210]);
+    let param_loop = len(code);
+    emit_bytes(code, [77, 59, 20, 36]);
+    let done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [74, 139, 116, 211, 16, 49, 201]);
+    let length_loop = len(code);
+    emit_bytes(code, [128, 60, 14, 0]);
+    let end_length = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 255, 193]);
+    let recount = emit_branch(code, [233]);
+    patch_branch(code, recount, length_loop);
+    patch_branch(code, end_length, len(code));
+    emit_bytes(code, [77, 141, 92, 13, 8, 77, 57, 243]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [76, 137, 232, 73, 137, 77, 0, 73, 141, 125, 8, 243, 164, 77, 137, 221]);
+    emit_bytes(code, [73, 139, 84, 36, 16, 74, 137, 4, 210, 73, 255, 194]);
+    let reparam = emit_branch(code, [233]);
+    patch_branch(code, reparam, param_loop);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [76, 137, 224, 195]);
+}
+
+fn emit_file_operations(code: bytes, relocations: list) -> list {
+    let entry = [];
+    push(entry, len(code)); // 将字节列表复制到连续区域
+    emit_bytes(code, [76, 139, 8, 72, 139, 80, 16, 77, 137, 235, 77, 137, 234]);
+    emit_bytes(code, [77, 1, 202, 73, 131, 194, 15, 73, 131, 226, 248, 77, 57, 242]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 137, 213, 77, 137, 11, 69, 49, 210]);
+    let copy = len(code);
+    emit_bytes(code, [77, 57, 202]);
+    let copy_finished = emit_branch(code, [15, 131]);
+    emit_bytes(code, [74, 139, 12, 210, 67, 136, 76, 19, 8, 73, 255, 194]);
+    let recopy = emit_branch(code, [233]);
+    patch_branch(code, recopy, copy);
+    patch_branch(code, copy_finished, len(code));
+    emit_bytes(code, [76, 137, 216, 195]);
+
+    push(entry, len(code)); // 将路径转换为以零结尾的字节串
+    emit_bytes(code, [72, 139, 16, 77, 141, 84, 21, 1, 77, 57, 242]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 137, 235, 72, 137, 198, 72, 131, 198, 8, 76, 137, 239, 72, 137, 209]);
+    emit_bytes(code, [243, 164, 198, 7, 0, 77, 137, 213, 76, 137, 222, 195]);
+
+    push(entry, len(code)); // 读取原始文件内容
+    add_relocation(relocations, emit_branch(code, [232]), -34);
+    emit_bytes(code, [184, 1, 1, 0, 0, 191, 156, 255, 255, 255, 49, 210, 69, 49, 210, 15, 5]);
+    emit_bytes(code, [72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 136]), -2);
+    emit_bytes(code, [73, 137, 196, 77, 137, 235, 76, 137, 235, 73, 131, 197, 8]);
+    let read = len(code);
+    emit_bytes(code, [76, 137, 231, 76, 137, 238, 76, 137, 242, 76, 41, 234, 72, 133, 210]);
+    add_relocation(relocations, emit_branch(code, [15, 132]), -2);
+    emit_bytes(code, [49, 192, 15, 5, 72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 136]), -2);
+    let file_end = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 1, 197]);
+    let reread = emit_branch(code, [233]);
+    patch_branch(code, reread, read);
+    patch_branch(code, file_end, len(code));
+    emit_bytes(code, [76, 137, 231, 184, 3, 0, 0, 0, 15, 5]);
+    emit_bytes(code, [76, 137, 232, 72, 41, 216, 72, 131, 232, 8, 72, 137, 3]);
+    emit_bytes(code, [73, 131, 197, 7, 73, 131, 229, 248, 77, 57, 245]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [72, 137, 216, 195]);
+
+    push(entry, len(code)); // read_bytes
+    add_relocation(relocations, emit_branch(code, [232]), -35);
+    add_relocation(relocations, emit_branch(code, [233]), -20);
+
+    push(entry, len(code)); // 写入字符串内容
+    emit_bytes(code, [81]);
+    add_relocation(relocations, emit_branch(code, [232]), -34);
+    emit_bytes(code, [184, 1, 1, 0, 0, 191, 156, 255, 255, 255, 186, 65, 2, 0, 0, 65, 186, 182, 1, 0, 0, 15, 5]);
+    emit_bytes(code, [72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 136]), -2);
+    emit_bytes(code, [73, 137, 196, 91, 72, 139, 19, 72, 141, 115, 8]);
+    let write = len(code);
+    emit_bytes(code, [72, 133, 210]);
+    let write_complete = emit_branch(code, [15, 132]);
+    emit_bytes(code, [76, 137, 231, 184, 1, 0, 0, 0, 15, 5, 72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 142]), -2);
+    emit_bytes(code, [72, 1, 198, 72, 41, 194]);
+    let rewrite = emit_branch(code, [233]);
+    patch_branch(code, rewrite, write);
+    patch_branch(code, write_complete, len(code));
+    emit_bytes(code, [76, 137, 231, 184, 3, 0, 0, 0, 15, 5, 49, 192, 195]);
+
+    push(entry, len(code)); // write_bytes
+    emit_bytes(code, [80, 72, 137, 200]);
+    add_relocation(relocations, emit_branch(code, [232]), -33);
+    emit_bytes(code, [72, 137, 193, 88]);
+    add_relocation(relocations, emit_branch(code, [233]), -37);
+
+    push(entry, len(code)); // read_file 校验 UTF-8
+    add_relocation(relocations, emit_branch(code, [232]), -35);
+    emit_bytes(code, [80]);
+    add_relocation(relocations, emit_branch(code, [232]), -20);
+    add_relocation(relocations, emit_branch(code, [232]), -26);
+    emit_bytes(code, [80, 72, 139, 76, 36, 8]);
+    add_relocation(relocations, emit_branch(code, [232]), -7);
+    emit_bytes(code, [72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [88, 72, 131, 196, 8, 195]);
+
+    push(entry, len(code)); // 检查路径是否存在
+    add_relocation(relocations, emit_branch(code, [232]), -34);
+    emit_bytes(code, [184, 1, 1, 0, 0, 191, 156, 255, 255, 255, 49, 210, 15, 5, 72, 133, 192]);
+    let absent = emit_branch(code, [15, 136]);
+    emit_bytes(code, [72, 137, 199, 184, 3, 0, 0, 0, 15, 5, 184, 1, 0, 0, 0, 195]);
+    patch_branch(code, absent, len(code));
+    emit_bytes(code, [49, 192, 195]);
+
+    push(entry, len(code)); // 追加 UTF-8 文本文件
+    emit_bytes(code, [81]);
+    add_relocation(relocations, emit_branch(code, [232]), -34);
+    emit_bytes(code, [184, 1, 1, 0, 0, 191, 156, 255, 255, 255, 186, 65, 4, 0, 0, 65, 186, 182, 1, 0, 0, 15, 5]);
+    emit_bytes(code, [72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 136]), -2);
+    emit_bytes(code, [73, 137, 196, 91, 72, 139, 19, 72, 141, 115, 8]);
+    let append = len(code);
+    emit_bytes(code, [72, 133, 210]);
+    let append_finished = emit_branch(code, [15, 132]);
+    emit_bytes(code, [76, 137, 231, 184, 1, 0, 0, 0, 15, 5, 72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 142]), -2);
+    emit_bytes(code, [72, 1, 198, 72, 41, 194]);
+    let reappend = emit_branch(code, [233]);
+    patch_branch(code, reappend, append);
+    patch_branch(code, append_finished, len(code));
+    emit_bytes(code, [76, 137, 231, 184, 3, 0, 0, 0, 15, 5, 49, 192, 195]);
+
+    push(entry, len(code)); // 删除普通文件或空目录
+    add_relocation(relocations, emit_branch(code, [232]), -34);
+    emit_bytes(code, [72, 137, 247, 184, 87, 0, 0, 0, 15, 5, 72, 133, 192]);
+    let delete_ok = emit_branch(code, [15, 137]);
+    emit_bytes(code, [72, 137, 247, 184, 84, 0, 0, 0, 15, 5, 72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 136]), -2);
+    patch_branch(code, delete_ok, len(code));
+    emit_bytes(code, [49, 192, 195]);
+
+    push(entry, len(code)); // 创建单层目录
+    add_relocation(relocations, emit_branch(code, [232]), -34);
+    emit_bytes(code, [184, 2, 1, 0, 0, 191, 156, 255, 255, 255, 186, 237, 1, 0, 0, 15, 5, 72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 136]), -2);
+    emit_bytes(code, [49, 192, 195]);
+    return entry;
+}
+
+// 将字符串拆分为 Unicode 字符串列表。
+fn emit_char_list(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 137, 195, 49, 192]);
+    add_relocation(relocations, emit_branch(code, [232]), -11);
+    emit_bytes(code, [73, 137, 196, 69, 49, 210]);
+    let char_loop = len(code);
+    emit_bytes(code, [76, 59, 19]);
+    let done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [77, 137, 209, 73, 255, 194]);
+    let cont_byte_loop = len(code);
+    emit_bytes(code, [76, 59, 19]);
+    let to_end = emit_branch(code, [15, 131]);
+    emit_bytes(code, [66, 15, 182, 68, 19, 8, 37, 192, 0, 0, 0, 61, 128, 0, 0, 0]);
+    let char_end = emit_branch(code, [15, 133]);
+    emit_bytes(code, [73, 255, 194]);
+    let recont_byte = emit_branch(code, [233]);
+    patch_branch(code, recont_byte, cont_byte_loop);
+    patch_branch(code, to_end, len(code));
+    patch_branch(code, char_end, len(code));
+    emit_bytes(code, [76, 137, 210, 76, 41, 202, 77, 141, 92, 21, 8, 77, 57, 243]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [76, 137, 232, 73, 137, 85, 0, 73, 141, 125, 8, 74, 141, 116, 11, 8]);
+    emit_bytes(code, [72, 137, 209, 243, 164, 77, 137, 221, 72, 137, 193, 76, 137, 224, 65, 82, 65, 84]);
+    add_relocation(relocations, emit_branch(code, [232]), -12);
+    emit_bytes(code, [65, 92, 65, 90]);
+    let rechar = emit_branch(code, [233]);
+    patch_branch(code, rechar, char_loop);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [76, 137, 224, 195]);
+}
+
+fn emit_codepoint_conversion(code: bytes, relocations: list) -> list {
+    let entry = [];
+    push(entry, len(code)); // ord 读取首个码点
+    emit_bytes(code, [72, 131, 56, 0]);
+    add_relocation(relocations, emit_branch(code, [15, 132]), -2);
+    emit_bytes(code, [15, 182, 72, 8]);
+    let single_byte = compare_and_branch(code, [129, 249], 127, [15, 134]);
+    let two_bytes = compare_and_branch(code, [129, 249], 223, [15, 134]);
+    let three_bytes = compare_and_branch(code, [129, 249], 239, [15, 134]);
+    emit_bytes(code, [131, 225, 7, 186, 3, 0, 0, 0]);
+    let four_byte_complete = emit_branch(code, [233]);
+    patch_branch(code, two_bytes, len(code));
+    emit_bytes(code, [131, 225, 31, 186, 1, 0, 0, 0]);
+    let two_byte_complete = emit_branch(code, [233]);
+    patch_branch(code, three_bytes, len(code));
+    emit_bytes(code, [131, 225, 15, 186, 2, 0, 0, 0]);
+    patch_branch(code, four_byte_complete, len(code));
+    patch_branch(code, two_byte_complete, len(code));
+    emit_bytes(code, [72, 141, 112, 9]);
+    let decode_program = len(code);
+    emit_bytes(code, [193, 225, 6, 15, 182, 6, 131, 224, 63, 9, 193, 72, 255, 198, 255, 202]);
+    let redecode = emit_branch(code, [15, 133]);
+    patch_branch(code, redecode, decode_program);
+    patch_branch(code, single_byte, len(code));
+    emit_bytes(code, [72, 137, 200, 195]);
+
+    push(entry, len(code)); // chr 编码为 UTF-8
+    emit_bytes(code, [72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 136]), -2);
+    emit_bytes(code, [72, 61]); write_integer(code, 1114111, 4);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [72, 61]); write_integer(code, 55296, 4);
+    let valid = emit_branch(code, [15, 130]);
+    emit_bytes(code, [72, 61]); write_integer(code, 57343, 4);
+    add_relocation(relocations, emit_branch(code, [15, 134]), -2);
+    patch_branch(code, valid, len(code));
+    emit_bytes(code, [73, 137, 192, 72, 61]); write_integer(code, 127, 4);
+    let single_byte = emit_branch(code, [15, 134]);
+    emit_bytes(code, [72, 61]); write_integer(code, 2047, 4);
+    let two_byte_code = emit_branch(code, [15, 134]);
+    emit_bytes(code, [72, 61]); write_integer(code, 65535, 4);
+    let three_byte_code = emit_branch(code, [15, 134]);
+    emit_bytes(code, [65, 185, 4, 0, 0, 0, 65, 186, 240, 0, 0, 0]);
+    let four_byte_end = emit_branch(code, [233]);
+    patch_branch(code, single_byte, len(code));
+    emit_bytes(code, [65, 185, 1, 0, 0, 0, 69, 49, 210]);
+    let single_byte_end = emit_branch(code, [233]);
+    patch_branch(code, two_byte_code, len(code));
+    emit_bytes(code, [65, 185, 2, 0, 0, 0, 65, 186, 192, 0, 0, 0]);
+    let two_byte_end = emit_branch(code, [233]);
+    patch_branch(code, three_byte_code, len(code));
+    emit_bytes(code, [65, 185, 3, 0, 0, 0, 65, 186, 224, 0, 0, 0]);
+    patch_branch(code, four_byte_end, len(code));
+    patch_branch(code, single_byte_end, len(code));
+    patch_branch(code, two_byte_end, len(code));
+    emit_bytes(code, [77, 141, 93, 16, 77, 57, 243]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 137, 235, 73, 131, 197, 16, 77, 137, 11, 73, 255, 201]);
+    let encode = len(code);
+    emit_bytes(code, [77, 133, 201]);
+    let first_byte = emit_branch(code, [15, 132]);
+    emit_bytes(code, [68, 137, 192, 131, 224, 63, 12, 128, 67, 136, 68, 11, 8]);
+    emit_bytes(code, [73, 193, 232, 6, 73, 255, 201]);
+    let reencode = emit_branch(code, [233]);
+    patch_branch(code, reencode, encode);
+    patch_branch(code, first_byte, len(code));
+    emit_bytes(code, [76, 137, 192, 76, 9, 208, 65, 136, 67, 8, 76, 137, 216, 195]);
+    return entry;
+}
+
+// 返回当前位置空白码点的 UTF-8 字节数，非空白返回零。
+fn emit_is_whitespace(code: bytes) -> unit {
+    let whitespace = [9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195,
+        8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288];
+    for dot in whitespace {
+        let sequence = bytes_of(chr(dot));
+        emit_bytes(code, [72, 131, 250, len(sequence)]);
+        let insufficient = emit_branch(code, [15, 130]);
+        let different = [];
+        var i = 0;
+        while i < len(sequence) {
+            emit_bytes(code, [128, 126, i, get(sequence, i)]);
+            push(different, emit_branch(code, [15, 133]));
+            i = i + 1;
+        }
+        emit_bytes(code, [184]); write_integer(code, len(sequence), 4); emit_bytes(code, [195]);
+        patch_branch(code, insufficient, len(code));
+        for pos in different { patch_branch(code, pos, len(code)); }
+    }
+    emit_bytes(code, [49, 192, 195]);
+}
+
+fn emit_trim(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 137, 195, 76, 139, 0, 77, 137, 194, 69, 49, 201, 69, 49, 219]);
+    let scan = len(code);
+    emit_bytes(code, [77, 57, 193]);
+    let done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [74, 141, 116, 11, 8, 76, 137, 194, 76, 41, 202]);
+    add_relocation(relocations, emit_branch(code, [232]), -44);
+    emit_bytes(code, [72, 133, 192]);
+    let non_whitespace = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 1, 193]);
+    let rescan = emit_branch(code, [233]);
+    patch_branch(code, rescan, scan);
+    patch_branch(code, non_whitespace, len(code));
+    emit_bytes(code, [77, 57, 194]);
+    let existing_start = emit_branch(code, [15, 133]);
+    emit_bytes(code, [77, 137, 202]);
+    patch_branch(code, existing_start, len(code));
+    emit_bytes(code, [73, 255, 193, 77, 137, 203]);
+    let rescan_two = emit_branch(code, [233]);
+    patch_branch(code, rescan_two, scan);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [77, 57, 194]);
+    let non_empty_result = emit_branch(code, [15, 133]);
+    emit_bytes(code, [77, 137, 211]);
+    patch_branch(code, non_empty_result, len(code));
+    emit_bytes(code, [77, 137, 208, 76, 137, 218, 76, 41, 210, 77, 141, 84, 21, 8, 77, 57, 242]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [76, 137, 232, 73, 137, 85, 0, 73, 141, 125, 8, 74, 141, 116, 3, 8]);
+    emit_bytes(code, [72, 137, 209, 243, 164, 77, 137, 213, 195]);
+}
+
+// 按 UTF-8 字节范围复制字符串，供 split 与 join 使用。
+fn emit_bytes_slice(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 41, 202, 77, 141, 84, 21, 8, 77, 57, 242]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [72, 141, 116, 8, 8, 76, 137, 232, 73, 137, 85, 0, 73, 141, 125, 8]);
+    emit_bytes(code, [72, 137, 209, 243, 164, 77, 137, 213, 195]);
+}
+
+fn emit_split_join(code: bytes, relocations: list) -> list {
+    let entry = [];
+    push(entry, len(code)); // split
+    emit_bytes(code, [72, 131, 57, 0]);
+    add_relocation(relocations, emit_branch(code, [15, 132]), -40);
+    emit_bytes(code, [72, 131, 236, 48, 72, 137, 4, 36, 72, 137, 76, 36, 8]);
+    emit_bytes(code, [72, 139, 16, 72, 137, 84, 36, 32, 49, 192, 72, 137, 68, 36, 24]);
+    add_relocation(relocations, emit_branch(code, [232]), -11);
+    emit_bytes(code, [72, 137, 68, 36, 16]);
+    let split = len(code);
+    emit_bytes(code, [72, 139, 4, 36, 72, 139, 76, 36, 24, 72, 139, 84, 36, 32]);
+    add_relocation(relocations, emit_branch(code, [232]), -45);
+    emit_bytes(code, [72, 137, 68, 36, 40, 72, 139, 76, 36, 8]);
+    add_relocation(relocations, emit_branch(code, [232]), -28);
+    emit_bytes(code, [72, 131, 248, 255]);
+    let last = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 139, 76, 36, 24, 72, 137, 194, 72, 1, 202]);
+    emit_bytes(code, [76, 139, 68, 36, 8, 77, 139, 0, 73, 1, 208, 76, 137, 68, 36, 24]);
+    emit_bytes(code, [72, 139, 4, 36]);
+    add_relocation(relocations, emit_branch(code, [232]), -45);
+    emit_bytes(code, [72, 137, 193, 72, 139, 68, 36, 16]);
+    add_relocation(relocations, emit_branch(code, [232]), -12);
+    let resplit = emit_branch(code, [233]);
+    patch_branch(code, resplit, split);
+    patch_branch(code, last, len(code));
+    emit_bytes(code, [72, 139, 76, 36, 40, 72, 139, 68, 36, 16]);
+    add_relocation(relocations, emit_branch(code, [232]), -12);
+    emit_bytes(code, [72, 139, 68, 36, 16, 72, 131, 196, 48, 195]);
+
+    push(entry, len(code)); // join
+    emit_bytes(code, [72, 131, 236, 32, 72, 137, 4, 36, 72, 137, 76, 36, 8]);
+    emit_bytes(code, [49, 192, 72, 137, 68, 36, 16, 72, 49, 201, 72, 49, 210, 72, 139, 68, 36, 8]);
+    add_relocation(relocations, emit_branch(code, [232]), -45);
+    emit_bytes(code, [72, 137, 68, 36, 24]);
+    let concat = len(code);
+    emit_bytes(code, [72, 139, 4, 36, 72, 139, 76, 36, 16, 72, 59, 8]);
+    let concat_complete = emit_branch(code, [15, 131]);
+    emit_bytes(code, [72, 133, 201]);
+    let first_item = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 139, 68, 36, 24, 72, 139, 76, 36, 8]);
+    add_relocation(relocations, emit_branch(code, [232]), -5);
+    emit_bytes(code, [72, 137, 68, 36, 24]);
+    patch_branch(code, first_item, len(code));
+    emit_bytes(code, [72, 139, 4, 36, 72, 139, 80, 16, 72, 139, 76, 36, 16, 72, 139, 12, 202]);
+    emit_bytes(code, [72, 139, 68, 36, 24]);
+    add_relocation(relocations, emit_branch(code, [232]), -5);
+    emit_bytes(code, [72, 137, 68, 36, 24, 72, 255, 68, 36, 16]);
+    let reconnect = emit_branch(code, [233]);
+    patch_branch(code, reconnect, concat);
+    patch_branch(code, concat_complete, len(code));
+    emit_bytes(code, [72, 139, 68, 36, 24, 72, 131, 196, 32, 195]);
+    return entry;
+}
+
+// 按 Unicode 字符串的 UTF-8 边界执行全局非重叠替换。
+fn emit_replace(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [83, 65, 84, 65, 87]); // 保存 rbx、r12、r15
+    emit_bytes(code, [72, 137, 195, 73, 137, 201, 73, 137, 210]); // rbx=源，r9=模式，r10=替换值
+    emit_bytes(code, [72, 139, 3, 76, 141, 91, 8, 73, 1, 195]); // r11=源数据末尾
+    emit_bytes(code, [73, 139, 1, 73, 137, 199, 73, 139, 2, 73, 137, 196, 77, 141, 82, 8]);
+    emit_bytes(code, [72, 141, 115, 8, 49, 255, 77, 133, 255]); // rsi=源游标，rdi=输出长度
+    let empty_pattern = emit_branch(code, [15, 132]);
+
+    let count_loop = len(code);
+    emit_bytes(code, [76, 137, 216, 72, 41, 240, 76, 57, 248]);
+    let count_end = emit_branch(code, [15, 130]);
+    emit_bytes(code, [72, 137, 240, 73, 141, 73, 8, 76, 137, 250]);
+    let count_compare = len(code);
+    emit_bytes(code, [68, 138, 0, 68, 58, 1]);
+    let count_mismatch = emit_branch(code, [15, 133]);
+    emit_bytes(code, [72, 255, 192, 72, 255, 193, 72, 255, 202]);
+    let count_recompare = emit_branch(code, [15, 133]);
+    patch_branch(code, count_recompare, count_compare);
+    emit_bytes(code, [76, 1, 231, 76, 1, 254]);
+    let count_rescan = emit_branch(code, [233]);
+    patch_branch(code, count_rescan, count_loop);
+    patch_branch(code, count_mismatch, len(code));
+    emit_bytes(code, [72, 255, 199, 72, 255, 198]);
+    let count_rescan_two = emit_branch(code, [233]);
+    patch_branch(code, count_rescan_two, count_loop);
+    patch_branch(code, count_end, len(code));
+    emit_bytes(code, [76, 137, 216, 72, 41, 240, 72, 1, 199]);
+    let alloc_heap = emit_branch(code, [233]);
+
+    patch_branch(code, empty_pattern, len(code));
+    emit_bytes(code, [72, 139, 59, 77, 49, 255]); // rdi=源字节数，r15=字符数
+    let empty_count = len(code);
+    emit_bytes(code, [76, 57, 222]);
+    let empty_count_complete = emit_branch(code, [15, 131]);
+    emit_bytes(code, [138, 6, 36, 192, 60, 128]);
+    let cont_byte = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 255, 199]);
+    patch_branch(code, cont_byte, len(code));
+    emit_bytes(code, [72, 255, 198]);
+    let empty_count_rescan = emit_branch(code, [233]);
+    patch_branch(code, empty_count_rescan, empty_count);
+    patch_branch(code, empty_count_complete, len(code));
+    emit_bytes(code, [73, 255, 199, 77, 15, 175, 252, 76, 1, 255, 77, 49, 255]);
+
+    patch_branch(code, alloc_heap, len(code));
+    emit_bytes(code, [73, 141, 69, 8, 72, 1, 248, 76, 57, 240]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [65, 85, 73, 137, 125, 0, 73, 141, 125, 8, 73, 137, 197, 77, 133, 255]);
+    let copy_empty_pattern = emit_branch(code, [15, 132]);
+
+    emit_bytes(code, [72, 141, 115, 8]);
+    let copy_loop = len(code);
+    emit_bytes(code, [76, 137, 216, 72, 41, 240, 76, 57, 248]);
+    let copy_end = emit_branch(code, [15, 130]);
+    emit_bytes(code, [72, 137, 240, 73, 141, 73, 8, 76, 137, 250]);
+    let copy_compare = len(code);
+    emit_bytes(code, [68, 138, 0, 68, 58, 1]);
+    let copy_mismatch = emit_branch(code, [15, 133]);
+    emit_bytes(code, [86, 76, 137, 214, 76, 137, 225, 243, 164, 94, 76, 1, 254, 77, 133, 255]);
+    let copy_rescan = emit_branch(code, [233]);
+    patch_branch(code, copy_rescan, copy_loop);
+    patch_branch(code, copy_mismatch, len(code));
+    emit_bytes(code, [138, 6, 136, 7, 72, 255, 198, 72, 255, 199]);
+    let copy_rescan_two = emit_branch(code, [233]);
+    patch_branch(code, copy_rescan_two, copy_loop);
+    patch_branch(code, copy_end, len(code));
+    emit_bytes(code, [76, 137, 217, 72, 41, 241, 243, 164]);
+    let finalize = emit_branch(code, [233]);
+
+    patch_branch(code, copy_empty_pattern, len(code));
+    emit_bytes(code, [72, 141, 115, 8, 86, 76, 137, 214, 76, 137, 225, 243, 164, 94]);
+    let empty_copy_loop = len(code);
+    emit_bytes(code, [76, 57, 222]);
+    let empty_copy_complete = emit_branch(code, [15, 131]);
+    emit_bytes(code, [138, 6, 60, 128]);
+    let width_one = emit_branch(code, [15, 130]);
+    emit_bytes(code, [60, 224]);
+    let width_two = emit_branch(code, [15, 130]);
+    emit_bytes(code, [60, 240]);
+    let width_three = emit_branch(code, [15, 130]);
+    emit_bytes(code, [185, 4, 0, 0, 0]);
+    let copy_char = emit_branch(code, [233]);
+    patch_branch(code, width_three, len(code));
+    emit_bytes(code, [185, 3, 0, 0, 0]);
+    let copy_char_three = emit_branch(code, [233]);
+    patch_branch(code, width_two, len(code));
+    emit_bytes(code, [185, 2, 0, 0, 0]);
+    let copy_char_two = emit_branch(code, [233]);
+    patch_branch(code, width_one, len(code));
+    emit_bytes(code, [185, 1, 0, 0, 0]);
+    patch_branch(code, copy_char, len(code));
+    patch_branch(code, copy_char_three, len(code));
+    patch_branch(code, copy_char_two, len(code));
+    emit_bytes(code, [243, 164, 86, 76, 137, 214, 76, 137, 225, 243, 164, 94]);
+    let empty_copy_rescan = emit_branch(code, [233]);
+    patch_branch(code, empty_copy_rescan, empty_copy_loop);
+    patch_branch(code, empty_copy_complete, len(code));
+    patch_branch(code, finalize, len(code));
+    emit_bytes(code, [88, 65, 95, 65, 92, 91, 195]);
+}
+
+// 使用 clock_gettime(CLOCK_REALTIME) 返回 Unix epoch 毫秒。
+fn emit_now_ms(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 131, 236, 16, 49, 255, 72, 137, 230, 184, 228, 0, 0, 0, 15, 5, 72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 136]), -2);
+    emit_bytes(code, [76, 139, 4, 36, 77, 105, 192, 232, 3, 0, 0]);
+    emit_bytes(code, [72, 139, 68, 36, 8, 49, 210, 185, 64, 66, 15, 0, 72, 247, 241, 76, 1, 192]);
+    emit_bytes(code, [72, 131, 196, 16, 195]);
+}
+
+// 使用同一系统时钟返回完整 Unix 秒。
+fn emit_now_sec(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 131, 236, 16, 49, 255, 72, 137, 230, 184, 228, 0, 0, 0, 15, 5, 72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 136]), -2);
+    emit_bytes(code, [72, 139, 4, 36, 72, 131, 196, 16, 195]);
+}
+
+// 使用 nanosleep 并在 EINTR 后续睡剩余时间。
+fn emit_sleep(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 133, 192]);
+    let return_immediately = emit_branch(code, [15, 142]);
+    emit_bytes(code, [72, 131, 236, 32, 185, 232, 3, 0, 0, 49, 210, 72, 247, 241]);
+    emit_bytes(code, [72, 137, 4, 36, 72, 105, 210, 64, 66, 15, 0, 72, 137, 84, 36, 8]);
+    let resleep = len(code);
+    emit_bytes(code, [184, 35, 0, 0, 0, 72, 137, 231, 72, 141, 116, 36, 16, 15, 5, 72, 133, 192]);
+    let sleep_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 248, 252]);
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [72, 139, 68, 36, 16, 72, 137, 4, 36, 72, 139, 68, 36, 24, 72, 137, 68, 36, 8]);
+    let continue_sleep = emit_branch(code, [233]);
+    patch_branch(code, continue_sleep, resleep);
+    patch_branch(code, sleep_done, len(code));
+    emit_bytes(code, [72, 131, 196, 32, 195]);
+    patch_branch(code, return_immediately, len(code));
+    emit_bytes(code, [195]);
+}
+
+// Read one input line, trim CR/LF suffixes, and return the bytes read at EOF.
+fn emit_input(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [83, 65, 84, 65, 87, 76, 137, 235, 77, 137, 239]);
+    emit_bytes(code, [73, 141, 119, 8, 77, 49, 228]); // rsi=r13+8，r12=长度
+    let read_loop = len(code);
+    emit_bytes(code, [76, 57, 246]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [49, 255, 184, 0, 0, 0, 0, 72, 137, 242, 186, 1, 0, 0, 0, 15, 5]);
+    emit_bytes(code, [72, 131, 248, 252]);
+    let read_again = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 133, 192]);
+    let end_read = emit_branch(code, [15, 142]);
+    emit_bytes(code, [128, 62, 10]);
+    let hit_newline = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 255, 198, 73, 255, 196]);
+    let continue_read = emit_branch(code, [233]);
+    patch_branch(code, continue_read, read_loop);
+    patch_branch(code, read_again, read_loop);
+    patch_branch(code, hit_newline, len(code));
+    patch_branch(code, end_read, len(code));
+
+    let strip_eol = len(code);
+    emit_bytes(code, [77, 133, 228]);
+    let line_end_complete = emit_branch(code, [15, 132]);
+    emit_bytes(code, [128, 126, 255, 13]);
+    let non_cr = emit_branch(code, [15, 133]);
+    emit_bytes(code, [73, 255, 204, 72, 255, 206]);
+    let restrip_eol = emit_branch(code, [233]);
+    patch_branch(code, restrip_eol, strip_eol);
+    patch_branch(code, non_cr, len(code));
+    patch_branch(code, line_end_complete, len(code));
+    emit_bytes(code, [77, 137, 101, 0, 76, 141, 110, 7, 73, 131, 229, 248]);
+    emit_bytes(code, [72, 137, 216, 65, 95, 65, 92, 91, 195]);
+}
+
+// FNV-1a 64 位哈希，输出固定 16 位小写十六进制字符串。
+fn emit_fnv1a(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [83, 65, 84, 65, 87, 72, 187]);
+    write_integer(code, -3750763034362895579, 8);
+    emit_bytes(code, [72, 141, 112, 8, 72, 139, 8]);
+    let scan = len(code);
+    emit_bytes(code, [72, 133, 201]);
+    let hash_complete = emit_branch(code, [15, 132]);
+    emit_bytes(code, [138, 6, 48, 195, 72, 186]);
+    write_integer(code, 1099511628211, 8);
+    emit_bytes(code, [72, 15, 175, 218, 72, 255, 198, 72, 255, 201]);
+    let rescan = emit_branch(code, [233]);
+    patch_branch(code, rescan, scan);
+    patch_branch(code, hash_complete, len(code));
+    emit_bytes(code, [73, 141, 69, 24, 76, 57, 240]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 137, 236, 73, 199, 4, 36, 16, 0, 0, 0]);
+    emit_bytes(code, [73, 141, 124, 36, 24, 185, 16, 0, 0, 0]);
+    let convert = len(code);
+    emit_bytes(code, [72, 137, 216, 131, 224, 15, 131, 248, 9]);
+    let alphanumeric = emit_branch(code, [15, 135]);
+    emit_bytes(code, [4, 48]);
+    let converted = emit_branch(code, [233]);
+    patch_branch(code, alphanumeric, len(code));
+    emit_bytes(code, [4, 87]);
+    patch_branch(code, converted, len(code));
+    emit_bytes(code, [72, 255, 207, 136, 7, 72, 193, 235, 4, 255, 201]);
+    let continue_convert = emit_branch(code, [15, 133]);
+    patch_branch(code, continue_convert, convert);
+    emit_bytes(code, [77, 141, 108, 36, 24, 76, 137, 224, 65, 95, 65, 92, 91, 195]);
+}
+
+// 把 UTF-8 字节编码为固定小写十六进制文本。
+fn generate_hex_encode(code: bytes, links: list) -> unit {
+    emit_bytes(code, [83, 65, 84, 65, 87, 72, 137, 195, 72, 139, 11, 72, 141, 115, 8]);
+    emit_bytes(code, [72, 137, 200, 72, 1, 192, 73, 141, 85, 8, 72, 1, 194, 76, 57, 242]);
+    add_relocation(links, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 137, 236, 73, 137, 4, 36, 73, 141, 124, 36, 8]);
+    let encode_loop = len(code);
+    emit_bytes(code, [72, 133, 201]);
+    let encode_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [15, 182, 6, 73, 137, 199, 72, 137, 194, 193, 234, 4, 137, 208, 131, 224, 15]);
+    emit_bytes(code, [131, 248, 9]);
+    let high_alpha = emit_branch(code, [15, 135]);
+    emit_bytes(code, [4, 48]);
+    let high_done = emit_branch(code, [233]);
+    patch_branch(code, high_alpha, len(code));
+    emit_bytes(code, [4, 87]);
+    patch_branch(code, high_done, len(code));
+    emit_bytes(code, [136, 7, 72, 255, 199, 76, 137, 248, 131, 224, 15, 131, 248, 9]);
+    let low_alpha = emit_branch(code, [15, 135]);
+    emit_bytes(code, [4, 48]);
+    let low_done = emit_branch(code, [233]);
+    patch_branch(code, low_alpha, len(code));
+    emit_bytes(code, [4, 87]);
+    patch_branch(code, low_done, len(code));
+    emit_bytes(code, [136, 7, 72, 255, 199, 72, 255, 198, 72, 255, 201]);
+    let encode_again = emit_branch(code, [233]);
+    patch_branch(code, encode_again, encode_loop);
+    patch_branch(code, encode_done, len(code));
+    emit_bytes(code, [73, 137, 253, 77, 141, 109, 7, 73, 131, 229, 248]);
+    emit_bytes(code, [76, 137, 224, 65, 95, 65, 92, 91, 195]);
+}
+
+// 解析大小写十六进制文本，结果使用 bytes 的整数列表布局。
+fn generate_hex_decode(code: bytes, links: list) -> unit {
+    emit_bytes(code, [83, 65, 84, 65, 85, 65, 86, 65, 87]);
+    emit_bytes(code, [72, 137, 195, 72, 139, 11, 246, 193, 1]);
+    add_relocation(links, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [72, 193, 233, 1, 73, 137, 207, 76, 137, 248]);
+    add_relocation(links, emit_branch(code, [232]), -11);
+    emit_bytes(code, [73, 137, 196, 76, 137, 56, 72, 141, 91, 8, 73, 139, 116, 36, 16]);
+    let decode_loop = len(code);
+    emit_bytes(code, [77, 133, 255]);
+    let decode_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [15, 182, 3, 131, 232, 48, 131, 248, 9]);
+    let high_digit = emit_branch(code, [15, 134]);
+    emit_bytes(code, [15, 182, 3, 131, 200, 32, 131, 232, 97, 131, 248, 5]);
+    add_relocation(links, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [131, 192, 10]);
+    let high_done = emit_branch(code, [233]);
+    patch_branch(code, high_digit, len(code));
+    patch_branch(code, high_done, len(code));
+    emit_bytes(code, [137, 194, 72, 255, 195, 15, 182, 3, 131, 232, 48, 131, 248, 9]);
+    let low_digit = emit_branch(code, [15, 134]);
+    emit_bytes(code, [15, 182, 3, 131, 200, 32, 131, 232, 97, 131, 248, 5]);
+    add_relocation(links, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [131, 192, 10]);
+    let low_done = emit_branch(code, [233]);
+    patch_branch(code, low_digit, len(code));
+    patch_branch(code, low_done, len(code));
+    emit_bytes(code, [193, 226, 4, 9, 208, 72, 137, 6, 72, 131, 198, 8, 72, 255, 195, 73, 255, 207]);
+    let decode_again = emit_branch(code, [233]);
+    patch_branch(code, decode_again, decode_loop);
+    patch_branch(code, decode_done, len(code));
+    emit_bytes(code, [76, 137, 224, 65, 95, 65, 94, 65, 93, 65, 92, 91, 195]);
+}
+
+// 按 UTF-8 字节生成带标准填充符的 Base64 文本。
+fn generate_base64_encode(code: bytes, links: list) -> unit {
+    emit_bytes(code, [83, 65, 84, 65, 87, 72, 137, 195, 72, 139, 11, 72, 141, 115, 8]);
+    emit_bytes(code, [72, 137, 200, 72, 131, 192, 2, 72, 49, 210, 73, 199, 192, 3, 0, 0, 0, 73, 247, 240, 72, 193, 224, 2, 73, 137, 199]);
+    emit_bytes(code, [73, 141, 85, 8, 72, 1, 194, 76, 57, 242]);
+    add_relocation(links, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 137, 236, 77, 137, 60, 36, 73, 141, 124, 36, 8]);
+    let encode_loop = len(code);
+    emit_bytes(code, [72, 133, 201]);
+    let encode_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [68, 15, 182, 6, 69, 49, 201, 69, 49, 210]);
+    emit_bytes(code, [72, 131, 249, 1]);
+    let no_second_byte = emit_branch(code, [15, 134]);
+    emit_bytes(code, [68, 15, 182, 78, 1]);
+    patch_branch(code, no_second_byte, len(code));
+    emit_bytes(code, [72, 131, 249, 2]);
+    let no_third_byte = emit_branch(code, [15, 134]);
+    emit_bytes(code, [68, 15, 182, 86, 2]);
+    patch_branch(code, no_third_byte, len(code));
+    emit_bytes(code, [68, 137, 192, 193, 232, 2]);
+    add_relocation(links, emit_branch(code, [232]), -65);
+    emit_bytes(code, [136, 7, 72, 255, 199]);
+    emit_bytes(code, [68, 137, 192, 131, 224, 3, 193, 224, 4, 68, 137, 202, 193, 234, 4, 9, 208]);
+    add_relocation(links, emit_branch(code, [232]), -65);
+    emit_bytes(code, [136, 7, 72, 255, 199, 72, 131, 249, 1]);
+    let third_padding = emit_branch(code, [15, 134]);
+    emit_bytes(code, [68, 137, 200, 131, 224, 15, 193, 224, 2, 68, 137, 210, 193, 234, 6, 9, 208]);
+    add_relocation(links, emit_branch(code, [232]), -65);
+    emit_bytes(code, [136, 7, 72, 255, 199]);
+    let third_done = emit_branch(code, [233]);
+    patch_branch(code, third_padding, len(code));
+    emit_bytes(code, [198, 7, 61, 72, 255, 199]);
+    patch_branch(code, third_done, len(code));
+    emit_bytes(code, [72, 131, 249, 3]);
+    let fourth_padding = emit_branch(code, [15, 130]);
+    emit_bytes(code, [68, 137, 208, 131, 224, 63]);
+    add_relocation(links, emit_branch(code, [232]), -65);
+    emit_bytes(code, [136, 7, 72, 255, 199]);
+    let fourth_done = emit_branch(code, [233]);
+    patch_branch(code, fourth_padding, len(code));
+    emit_bytes(code, [198, 7, 61, 72, 255, 199]);
+    patch_branch(code, fourth_done, len(code));
+    emit_bytes(code, [72, 131, 198, 3, 72, 131, 249, 3]);
+    let at_least_three_bytes = emit_branch(code, [15, 131]);
+    emit_bytes(code, [49, 201]);
+    let next_group = emit_branch(code, [233]);
+    patch_branch(code, at_least_three_bytes, len(code));
+    emit_bytes(code, [72, 131, 233, 3]);
+    patch_branch(code, next_group, encode_loop);
+    let encode_again = emit_branch(code, [233]);
+    patch_branch(code, encode_again, encode_loop);
+    patch_branch(code, encode_done, len(code));
+    emit_bytes(code, [73, 137, 253, 77, 141, 109, 7, 73, 131, 229, 248, 76, 137, 224, 65, 95, 65, 92, 91, 195]);
+}
+
+// Base64 字符表由独立只读数据区索引，避免分支映射中的隐式字符转换。
+fn generate_base64_table(code: bytes) -> unit {
+    emit_bytes(code, [76, 141, 29]);
+    let table_displacement = len(code);
+    write_integer(code, 0, 4);
+    emit_bytes(code, [65, 15, 182, 4, 3, 195]);
+    let table_bytes = bytes_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+    patch_branch(code, table_displacement, len(code));
+    var i = 0;
+    while i < len(table_bytes) { push(code, get(table_bytes, i)); i = i + 1; }
+}
+
+// 按 VM 规则忽略 ASCII 空白和等号，返回下一个 Base64 六位值。
+fn generate_base64_value(code: bytes, links: list) -> unit {
+    let scan_loop = len(code);
+    emit_bytes(code, [72, 133, 201]);
+    let end_of_input = emit_branch(code, [15, 132]);
+    emit_bytes(code, [15, 182, 6, 72, 255, 198, 72, 255, 201, 131, 248, 61]);
+    let skip_equals = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 32]);
+    let skip_space = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 9]);
+    let skip_tab = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 10]);
+    let skip_newline = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 11]);
+    let skip_vertical_tab = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 12]);
+    let skip_form_feed = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 13]);
+    let skip_carriage_return = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 65]);
+    let not_upper_start = emit_branch(code, [15, 130]);
+    emit_bytes(code, [131, 248, 90]);
+    let not_upper = emit_branch(code, [15, 135]);
+    emit_bytes(code, [131, 232, 65, 195]);
+    patch_branch(code, not_upper, len(code));
+    patch_branch(code, not_upper_start, len(code));
+    emit_bytes(code, [131, 248, 97]);
+    let not_lower = emit_branch(code, [15, 130]);
+    emit_bytes(code, [131, 248, 122]);
+    let not_lower_end = emit_branch(code, [15, 135]);
+    emit_bytes(code, [131, 232, 71, 195]);
+    patch_branch(code, not_lower, len(code));
+    patch_branch(code, not_lower_end, len(code));
+    emit_bytes(code, [131, 248, 48]);
+    let not_digit = emit_branch(code, [15, 130]);
+    emit_bytes(code, [131, 248, 57]);
+    let after_digit = emit_branch(code, [15, 135]);
+    emit_bytes(code, [131, 192, 4, 195]);
+    patch_branch(code, not_digit, len(code));
+    patch_branch(code, after_digit, len(code));
+    emit_bytes(code, [131, 248, 43]);
+    let not_plus = emit_branch(code, [15, 133]);
+    emit_bytes(code, [184, 62, 0, 0, 0, 195]);
+    patch_branch(code, not_plus, len(code));
+    emit_bytes(code, [131, 248, 47]);
+    add_relocation(links, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [184, 63, 0, 0, 0, 195]);
+    patch_branch(code, skip_equals, len(code));
+    patch_branch(code, skip_space, len(code));
+    patch_branch(code, skip_tab, len(code));
+    patch_branch(code, skip_newline, len(code));
+    patch_branch(code, skip_vertical_tab, len(code));
+    patch_branch(code, skip_form_feed, len(code));
+    patch_branch(code, skip_carriage_return, len(code));
+    let scan_again = emit_branch(code, [233]);
+    patch_branch(code, scan_again, scan_loop);
+    patch_branch(code, end_of_input, len(code));
+    emit_bytes(code, [72, 199, 192, 255, 255, 255, 255, 195]);
+}
+
+// 读取 Base64 分组；一个剩余字符属于非法长度。
+fn generate_base64_decode(code: bytes, links: list) -> unit {
+    emit_bytes(code, [83, 65, 84, 65, 87, 72, 137, 195, 72, 139, 11, 72, 141, 115, 8]);
+    emit_bytes(code, [72, 137, 200, 72, 107, 192, 3, 72, 49, 210, 73, 199, 192, 4, 0, 0, 0, 73, 247, 240]);
+    add_relocation(links, emit_branch(code, [232]), -11);
+    emit_bytes(code, [73, 137, 196, 73, 199, 4, 36, 0, 0, 0, 0, 73, 139, 124, 36, 16, 69, 49, 255]);
+    let decode_loop = len(code);
+    add_relocation(links, emit_branch(code, [232]), -67);
+    emit_bytes(code, [72, 131, 248, 255]);
+    let decode_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [65, 137, 192]);
+    add_relocation(links, emit_branch(code, [232]), -67);
+    emit_bytes(code, [72, 131, 248, 255]);
+    add_relocation(links, emit_branch(code, [15, 132]), -2);
+    emit_bytes(code, [65, 137, 193]);
+    add_relocation(links, emit_branch(code, [232]), -67);
+    emit_bytes(code, [72, 131, 248, 255]);
+    let two_values_only = emit_branch(code, [15, 132]);
+    emit_bytes(code, [65, 137, 194]);
+    add_relocation(links, emit_branch(code, [232]), -67);
+    emit_bytes(code, [72, 131, 248, 255]);
+    let three_values_only = emit_branch(code, [15, 132]);
+    emit_bytes(code, [65, 137, 195]);
+    emit_bytes(code, [68, 137, 192, 193, 224, 2, 68, 137, 202, 193, 234, 4, 9, 208, 72, 137, 7, 72, 131, 199, 8, 73, 255, 199]);
+    emit_bytes(code, [68, 137, 200, 193, 224, 4, 68, 137, 210, 193, 234, 2, 9, 208, 37, 255, 0, 0, 0, 72, 137, 7, 72, 131, 199, 8, 73, 255, 199]);
+    emit_bytes(code, [68, 137, 208, 193, 224, 6, 68, 9, 216, 37, 255, 0, 0, 0, 72, 137, 7, 72, 131, 199, 8, 73, 255, 199]);
+    let decode_again = emit_branch(code, [233]);
+    patch_branch(code, decode_again, decode_loop);
+    patch_branch(code, three_values_only, len(code));
+    emit_bytes(code, [68, 137, 192, 193, 224, 2, 68, 137, 202, 193, 234, 4, 9, 208, 72, 137, 7, 72, 131, 199, 8, 73, 255, 199]);
+    emit_bytes(code, [68, 137, 200, 193, 224, 4, 68, 137, 210, 193, 234, 2, 9, 208, 37, 255, 0, 0, 0, 72, 137, 7, 72, 131, 199, 8, 73, 255, 199]);
+    let end_after_three = emit_branch(code, [233]);
+    patch_branch(code, two_values_only, len(code));
+    emit_bytes(code, [68, 137, 192, 193, 224, 2, 68, 137, 202, 193, 234, 4, 9, 208, 72, 137, 7, 72, 131, 199, 8, 73, 255, 199]);
+    let end_after_two = emit_branch(code, [233]);
+    patch_branch(code, end_after_two, len(code));
+    patch_branch(code, end_after_three, len(code));
+    patch_branch(code, decode_done, len(code));
+    emit_bytes(code, [77, 137, 60, 36, 76, 137, 224, 65, 95, 65, 92, 91, 195]);
+}
+
+fn compile_program(program: map) -> bytes {
+    let funcs = get(program, "funcs");
+    let entry = get(program, "entry");
+    if get(get(funcs, entry), "name") != "main" || get(get(funcs, entry), "params") != 0 {
+        panic("integer backend requires a parameterless main entry");
+    }
+    let code = bytes_of("");
+    let relocations = [];
+    let string_relocations = [];
+    let address = [];
+    let global_slots = {};
+    let global_types = {};
+    // 哨兵项固定签名映射值记录的字段类型；真实函数编号不会使用空键。
+    let signatures = {"": {"params": "", "state": 0, "recursive": false, "return": "int"}};
+    let consts = get(program, "consts");
+    let index_table = get(program, "index");
+    var fi = 0;
+    while fi < len(funcs) {
+        let bytecode = get(get(funcs, fi), "code");
+        var pc = 0;
+        while pc < len(bytecode) / 16 {
+            let off = pc * 16;
+            let op = get(bytecode, off);
+            if op == 4 || op == 5 {
+                let name = get(get(consts, read_operand(bytecode, off + 4, 4)), "text");
+                if !has(global_slots, name) { set(global_slots, name, len(global_slots)); }
+            }
+            pc = pc + 1;
+        }
+        fi = fi + 1;
+    }
+    initialize_heap(code, relocations, len(global_slots));
+    if has(index_table, "$init") {
+        let init = get(index_table, "$init");
+        infer_types(program, init, global_types, signatures, "");
+        add_relocation(relocations, emit_branch(code, [232]), init);
+    }
+    infer_types(program, entry, global_types, signatures, "");
+    add_relocation(relocations, emit_branch(code, [232]), entry);
+    emit_bytes(code, [184, 60, 0, 0, 0, 49, 255, 15, 5]); // exit(0)
+    var i = 0;
+    while i < len(funcs) {
+        push(address, len(code));
+        if has(signatures, str(i)) {
+            emit_function(program, i, code, relocations, string_relocations, global_slots, signatures);
+        }
+        i = i + 1;
+    }
+    let print = len(code);
+    emit_print(code, true);
+    let int_print_no_newline = len(code);
+    emit_print(code, false);
+    let print_string = len(code);
+    emit_string_print(code, true);
+    let str_print_no_newline = len(code);
+    emit_string_print(code, false);
+    let int_to_str = len(code);
+    emit_integer_to_string(code, relocations);
+    let join_pieces = len(code);
+    emit_concat(code, relocations);
+    let char_length = len(code);
+    emit_char_length(code);
+    let char_compare = len(code);
+    emit_string_compare(code);
+    let bool_to_str = len(code);
+    emit_bool_to_string(code, relocations);
+    let list_entry = emit_list_operations(code, relocations);
+    let map_entry = emit_map_operations(code, relocations);
+    let range_entry = len(code);
+    emit_range(code, relocations);
+    let byte_entry = emit_byte_operations(code, relocations);
+    let bytes_to_str = len(code);
+    emit_bytes_to_string(code, relocations);
+    let char_slice = len(code);
+    emit_string_slice(code, relocations);
+    let find_entry = emit_string_search(code);
+    let param_entry = len(code);
+    emit_args(code, relocations, len(global_slots));
+    let file_entry = emit_file_operations(code, relocations);
+    let char_list = len(code);
+    emit_char_list(code, relocations);
+    let codepoint_entry = emit_codepoint_conversion(code, relocations);
+    let strip_whitespace = len(code);
+    emit_trim(code, relocations);
+    let whitespace_check = len(code);
+    emit_is_whitespace(code);
+    let bytes_slice_str = len(code);
+    emit_bytes_slice(code, relocations);
+    let split_entry = emit_split_join(code, relocations);
+    let replace_entry = len(code);
+    emit_replace(code, relocations);
+    let millisecond_clock = len(code);
+    emit_now_ms(code, relocations);
+    let second_clock = len(code);
+    emit_now_sec(code, relocations);
+    let sleep_entry = len(code);
+    emit_sleep(code, relocations);
+    let input_entry = len(code);
+    emit_input(code, relocations);
+    let fnv_entry = len(code);
+    emit_fnv1a(code, relocations);
+    let hex_encode_entry = len(code);
+    generate_hex_encode(code, relocations);
+    let hex_decode_entry = len(code);
+    generate_hex_decode(code, relocations);
+    let base64_encode_entry = len(code);
+    generate_base64_encode(code, relocations);
+    let base64_table_entry = len(code);
+    generate_base64_table(code);
+    let base64_decode_entry = len(code);
+    generate_base64_decode(code, relocations);
+    let base64_value_entry = len(code);
+    generate_base64_value(code, relocations);
+    let integer_parse = len(code);
+    emit_integer_parse(code, relocations);
+    let fail = len(code);
+    emit_bytes(code, [184, 60, 0, 0, 0, 191, 1, 0, 0, 0, 15, 5]); // exit(1)
+    i = 0;
+    while i < len(relocations) {
+        let item = get(relocations, i);
+        let target = get(item, 1);
+        var offset = fail;
+        if target == -1 { offset = print; }
+        else if target == -3 { offset = print_string; }
+        else if target == -4 { offset = int_to_str; }
+        else if target == -5 { offset = join_pieces; }
+        else if target == -6 { offset = char_length; }
+        else if target == -7 { offset = char_compare; }
+        else if target == -8 { offset = bool_to_str; }
+        else if target <= -9 && target >= -13 { offset = get(list_entry, -9 - target); }
+        else if target <= -14 && target >= -18 { offset = get(map_entry, -14 - target); }
+        else if target == -19 { offset = range_entry; }
+        else if target <= -20 && target >= -25 { offset = get(byte_entry, -20 - target); }
+        else if target == -26 { offset = bytes_to_str; }
+        else if target == -27 { offset = char_slice; }
+        else if target <= -28 && target >= -31 { offset = get(find_entry, -28 - target); }
+        else if target == -32 { offset = param_entry; }
+        else if target <= -33 && target >= -39 { offset = get(file_entry, -33 - target); }
+        else if target == -40 { offset = char_list; }
+        else if target <= -41 && target >= -42 { offset = get(codepoint_entry, -41 - target); }
+        else if target == -43 { offset = strip_whitespace; }
+        else if target == -44 { offset = whitespace_check; }
+        else if target == -45 { offset = bytes_slice_str; }
+        else if target <= -46 && target >= -47 { offset = get(split_entry, -46 - target); }
+        else if target == -48 { offset = get(file_entry, 7); }
+        else if target == -49 { offset = get(file_entry, 8); }
+        else if target == -50 { offset = get(file_entry, 9); }
+        else if target == -51 { offset = get(file_entry, 10); }
+        else if target == -52 { offset = integer_parse; }
+        else if target == -53 { offset = get(map_entry, 5); }
+        else if target == -54 { offset = int_print_no_newline; }
+        else if target == -55 { offset = str_print_no_newline; }
+        else if target == -56 { offset = replace_entry; }
+        else if target == -57 { offset = millisecond_clock; }
+        else if target == -58 { offset = second_clock; }
+        else if target == -59 { offset = sleep_entry; }
+        else if target == -60 { offset = input_entry; }
+        else if target == -61 { offset = fnv_entry; }
+        else if target == -62 { offset = hex_encode_entry; }
+        else if target == -63 { offset = hex_decode_entry; }
+        else if target == -64 { offset = base64_encode_entry; }
+        else if target == -65 { offset = base64_table_entry; }
+        else if target == -66 { offset = base64_decode_entry; }
+        else if target == -67 { offset = base64_value_entry; }
+        else if target >= 0 { offset = get(address, target); }
+        patch_branch(code, get(item, 0), offset);
+        i = i + 1;
+    }
+    i = 0;
+    while i < len(string_relocations) {
+        let item = get(string_relocations, i);
+        let content = bytes_of(get(get(get(program, "consts"), get(item, 1)), "text"));
+        patch_branch(code, get(item, 0), len(code));
+        write_integer(code, len(content), 8);
+        var j = 0;
+        while j < len(content) { push(code, get(content, j)); j = j + 1; }
+        i = i + 1;
+    }
+    return wrap_elf_image(code);
+}
+
+fn main() {
+    needs { std::io, std::fs }
+    let params = args();
+    if len(params) != 2 {
+        println("usage: native compiler <input.rubc> <output.elf>");
+        exit(1);
+    }
+    let program = decode_program(std::fs::read_bytes(get(params, 0)));
+    write_bytes(get(params, 1), compile_program(program));
+}

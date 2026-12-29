@@ -22,14 +22,14 @@ fn fib(n: int) -> int {
 
 fn main() {
     needs { std::io, std::rand }
-    let 幸运数 = rand::int(1, 100);
-    println("你好，rulang！");
-    println("斐波那契(20) = " + str(fib(20)) + "，幸运数 = " + str(幸运数));
+    let lucky_number = rand::int(1, 100);
+    println("Hello, rulang!");
+    println("Fibonacci(20) = " + str(fib(20)) + ", lucky number = " + str(lucky_number));
 
     // for 循环与区间
-    var 总和 = 0;
+    var sum = 0;
     for i in 0..10 {
-        总和 = 总和 + i;
+        sum = sum + i;
     }
-    println("0 到 9 之和 = " + str(总和));
+    println("sum of 0 through 9 = " + str(sum));
 }

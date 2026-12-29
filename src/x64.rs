@@ -475,8 +475,8 @@ impl Asm {
     #[allow(dead_code)]
     pub fn patch_rel32(&mut self, patch: usize, target_rel: i64) {
         let delta = target_rel - (patch as i64 + 4);
-        let rel = i32::try_from(delta).expect("原生代码跳转距离超过 ±2GB");
-        assert!(patch + 4 <= self.buf.len(), "原生代码回填位置越界");
+        let rel = i32::try_from(delta).expect("native jump distance exceeds +/-2GB");
+        assert!(patch + 4 <= self.buf.len(), "native backpatch position out of bounds");
         self.buf[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
     }
 }
@@ -696,8 +696,8 @@ impl MachineCode for Asm {
     }
     fn patch_code(buf: &mut [u8], patch: usize, target_off: i64) {
         let delta = target_off - (patch as i64 + 4);
-        let rel = i32::try_from(delta).expect("原生代码跳转距离超过 ±2GB");
-        assert!(patch + 4 <= buf.len(), "原生代码回填位置越界");
+        let rel = i32::try_from(delta).expect("native jump distance exceeds +/-2GB");
+        assert!(patch + 4 <= buf.len(), "native backpatch position out of bounds");
         buf[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
     }
 }
