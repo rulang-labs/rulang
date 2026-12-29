@@ -1,6 +1,7 @@
 //! rulang 端到端集成测试（零外部依赖）
 //! 覆盖：中文词法、中文诊断、16B IR 确定性、VM 安全检查、标准库、
-//! 能力沙箱、daemon 缓存与自编译不动点。
+//! 能力沙箱、daemon 缓存、原生 AOT 与自编译不动点。
+#![allow(non_snake_case)]
 
 use std::fs;
 use std::path::PathBuf;
@@ -142,6 +143,44 @@ fn 守护缓存与并行编译() {
     let (ok, out, err) = run_cli(&["bench", dir.to_str().unwrap(), "--threads", "4"]);
     assert!(ok, "{}", err);
     assert!(out.contains("热缓存"), "{}", out);
+}
+
+#[test]
+fn 原生AOT产物确定性与PE头() {
+    let src = root().join("examples").join("native_bench.ru");
+    let a = root().join(".ruc").join("test").join("a_native.exe");
+    let b = root().join(".ruc").join("test").join("b_native.exe");
+    fs::create_dir_all(a.parent().unwrap()).unwrap();
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", a.to_str().unwrap()]).0);
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", b.to_str().unwrap()]).0);
+    let ba = fs::read(&a).unwrap();
+    let bb = fs::read(&b).unwrap();
+    assert_eq!(ba, bb, "同一源码必须产出逐字节一致的 PE64");
+    assert_eq!(&ba[..2], b"MZ");
+    assert_eq!(ba.len() % 512, 0, "PE 文件按 512 字节对齐");
+}
+
+#[test]
+#[cfg(windows)]
+fn 原生AOT与VM输出逐字节一致() {
+    let src = root().join("examples").join("native_bench.ru");
+    let exe = root().join(".ruc").join("test").join("native_bench_test.exe");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", exe.to_str().unwrap()]).0);
+    let vm = Command::new(bin()).current_dir(root())
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    let native = Command::new(&exe).output().unwrap();
+    assert!(vm.status.success() && native.status.success());
+    assert_eq!(vm.stdout, native.stdout, "原生 AOT 与 VM 输出必须逐字节一致");
+}
+
+#[test]
+fn 原生AOT静态诊断() {
+    let p = temp_file("native_unsupported.ru", "fn main() { let xs = [1, 2, 3]; println(str(len(xs))); }");
+    let exe = p.with_extension("exe");
+    let (ok, _, err) = run_cli(&["build", "--native", p.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("ruc run"), "应提示改用 VM 模式：{}", err);
 }
 
 #[test]

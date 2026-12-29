@@ -28,10 +28,14 @@ cargo build --offline            # 编译零依赖自举编译器 ruc（约 3 �
 ./target/debug/ruc.exe bench examples --threads 8       # LPT 并行编译基准
 ./target/debug/ruc.exe serve --port 7878                # 常驻编译服务
 ./target/debug/ruc.exe remote examples/hello.ru         # 请求常驻服务编译
+./target/debug/ruc.exe build --native examples/native_bench.ru -o out.exe  # 原生 AOT（x86-64 PE64）
 ./target/debug/ruc.exe self-host                        # 验证自编译不动点
 ```
 
 文件后缀固定为 `.ru`；字节码产物为 `.rubc`（16B 定长指令，`RUBC0001` 文件头）。
+`--native` 目前支持 Windows x86-64 PE64（零外部工具链、零 libc、逐字节可复现、保留 ASLR）。
+适用子集：`int/bool/str/unit`、局部变量、递归与函数调用、`+ - * / %`、比较、`print/println/str/len`；
+溢出/除零/栈深/字符串容量检查仍然生效。遇到 list/map/全局变量/其它内置模块时给出中文诊断并建议改用 `ruc run`（VM 模式）。
 
 ---
 
@@ -117,6 +121,9 @@ fn main() {
 ru.toml                  # 工程清单（现在固定，暂不拆 Cargo workspace）
 docs/设计目标.md          # 设计目标与反向 GPU 约束
 src/                     # Stage 0：零外部依赖 Rust 自举编译器
+  opcode.rs / ast.rs / lexer.rs / parser.rs / sema.rs / codegen.rs / bc.rs
+  value.rs / vm.rs / stdlib.rs / daemon.rs / ir_dump.rs / main.rs
+  x64.rs / pe.rs / native_rt.rs / native.rs   # x86-64 PE64 原生 AOT 后端
 bootstrap/stage1/main.ru # Stage 1：用 rulang 自己写的编译器
 std/                     # 用 rulang 编写的标准库源码层
 examples/                # 中文注释示例

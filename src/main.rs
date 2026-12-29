@@ -18,7 +18,11 @@ mod codegen;
 mod daemon;
 mod ir_dump;
 mod lexer;
+mod native;
+mod native_rt;
 mod opcode;
+mod pe;
+mod x64;
 mod parser;
 mod sema;
 mod stdlib;
@@ -39,6 +43,7 @@ fn usage() {
     println!("ruc 0.1.0 —— rulang 自举编译器（.ru）");
     println!("  ruc run <file.ru> [--emit out.rubc] [-- args...]   编译并运行");
     println!("  ruc build <file.ru> [-o out.rubc]                   生成字节码");
+    println!("  ruc build --native <file.ru> [-o out.exe]           直接生成 x86-64 原生 EXE（零外部工具链）");
     println!("  ruc run-bc <file.rubc> [args...]                    运行字节码");
     println!("  ruc check <file.ru>                                 仅做检查");
     println!("  ruc ir <file.ru> [--json] [--symbols]               导出 Token/AST/IR");
@@ -156,14 +161,21 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_build(args: &[String]) -> Result<(), String> {
-    let file = args.first().ok_or("用法：ruc build <file.ru> [-o out.rubc]")?;
-    let mut out = Path::new(file).with_extension("rubc").to_string_lossy().to_string();
-    if let Some(p) = args.iter().position(|x| x == "-o" || x == "--output") {
-        out = args.get(p + 1).ok_or("-o 缺少路径")?.clone();
+    let native = args.iter().any(|x| x == "--native");
+    let rest: Vec<String> = args.iter().filter(|x| x.as_str() != "--native").cloned().collect();
+    let file = rest.first().ok_or("用法：ruc build [--native] <file.ru> [-o out.rubc|out.exe]")?;
+    let default_ext = if native { "exe" } else { "rubc" };
+    let mut out = Path::new(file).with_extension(default_ext).to_string_lossy().to_string();
+    if let Some(p) = rest.iter().position(|x| x == "-o" || x == "--output") {
+        out = rest.get(p + 1).ok_or("-o 缺少路径")?.clone();
     }
     let t0 = Instant::now();
     let bc = compile_file(file)?;
-    let bytes = bc.encode();
+    let bytes = if native {
+        native::compile_native(&bc)?
+    } else {
+        bc.encode()
+    };
     fs::write(&out, &bytes).map_err(|e| format!("写入 `{}` 失败：{}", out, e))?;
     println!("已生成 {}（{} 字节，{} 个函数，{} 条 16B 指令，耗时 {} μs）",
         out, bytes.len(), bc.funcs.len(),
