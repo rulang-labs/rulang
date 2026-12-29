@@ -24,6 +24,16 @@ python bootstrap/native_c/bootstrap.py --wsl-distro Debian --out .ruc/native_c_c
 
 此后端使用 C11 编译器作为链接工具，当前 runtime 还没有完整实现标准库、任务并发和全部 CLI，也没有覆盖所有六个目标平台。它证明了 Python Seed 到 rulang 编写的编译器/后端的非 Rust 引导路径，不代表“可移除 Rust”的全部验收门槛已经通过。
 
+### 安全边界
+
+`native_c` 是历史引导路径与对照实现，不是目标发布运行时。发布工具链应使用 rulang 编写的 `native_x64` 与 `native_compiler`，因为 C runtime 仍属于需要信任的 C 代码：
+
+- C 内存安全不能由编译器保证；当前 `runtime.h` 虽有边界、溢出、除零和栈检查，仍需 ASan/UBSan、差分测试和模糊测试才能提高可信度。
+- `bootstrap.py` 仅使用 Python 种子与 C 编译器，不调用 Cargo 或 rustc；Rust 只作为可选的 Stage 0 开发/验证工具，不是 `native_c` 运行时依赖。
+- 只有在单机 Linux x86-64 的引导证据需要时保留它；不应把它作为最终用户必须安装的组件。
+
+
+
 
 
 
