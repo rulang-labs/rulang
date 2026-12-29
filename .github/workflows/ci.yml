@@ -73,6 +73,9 @@ jobs:
       - name: Install QEMU
         run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
 
+      - name: Build Rust compiler
+        run: cargo build --offline
+
       - name: Build AArch64 bare-metal UART example
         run: ./target/debug/ruc build --native --target aarch64-unknown-none examples/embedded_uart.ru -o .ruc/embedded_uart.elf
 
