@@ -29,6 +29,31 @@ jobs:
           file /tmp/bench_macos.out
           otool -l /tmp/bench_macos.out | head -120
           codesign --verify --verbose=4 /tmp/bench_macos.out || true
+          echo "=== 系统 ad-hoc 签名参照 ==="
+          python3 - <<'PY'
+          import struct
+          b = open('/usr/bin/true', 'rb').read()
+          ncmds = struct.unpack_from('<I', b, 16)[0]
+          p = 32
+          cs = None
+          for _ in range(ncmds):
+              cmd, sz = struct.unpack_from('<II', b, p)
+              if cmd == 0x1d:
+                  cs = struct.unpack_from('<II', b, p + 8)
+              p += sz
+          print('LC_CODE_SIGNATURE', cs)
+          so, ss = cs
+          print('super', [hex(x) for x in struct.unpack_from('>III', b, so)])
+          for i in range(struct.unpack_from('>I', b, so + 8)[0]):
+              t, o = struct.unpack_from('>II', b, so + 12 + 8 * i)
+              print('slot', hex(t), 'offset', o, 'magic', hex(struct.unpack_from('>I', b, so + o)[0]))
+              if t in (0, 0x1000):
+                  cd = so + o
+                  f = struct.unpack_from('>9I', b, cd)
+                  print('  cd magic/len/ver/flags/hashOff/identOff/nSpec/nCode/limit', [hex(x) for x in f])
+                  print('  bytes', list(b[cd + 36:cd + 40]),
+                        'spare2/scatter/team', [hex(x) for x in struct.unpack_from('>3I', b, cd + 40)])
+          PY
           /tmp/bench_macos.out > /tmp/bench_macos.native 2> /tmp/bench_macos.err || echo "native exit=$?"
           echo "--- stderr ---"; cat /tmp/bench_macos.err
           echo "--- stdout ---"; head -c 200 /tmp/bench_macos.native
