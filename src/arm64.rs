@@ -23,11 +23,12 @@ const ARM_REGS: [u8; NREG] = [
     X0, 1, 2, 3,         // A0..A3 = X0..X3
     7,                   // RET = X7（独立返回值寄存器，避免与 A0 同为 X0 造成操作数覆盖）
     10, 11, 12, 13, 14,  // T0..T4
-    15, X16, 6, 4,       // T5..T8：全部 caller-saved（X4/X6 与 ARG4 别名，helper 不跨用户调用）
+    15, X8, 6, 4,        // T5..T8：全部 caller-saved（X8 与 Linux syscall 号别名，helper 内不跨 syscall）
     X29, SP,             // FP, SP
     X0, 1, 2, 3, 4, 5,   // ARG0..ARG5（Win64 ARM64 / AAPCS64）
-    X0, 1, 2, 3, 4, 5,   // SYSV_ARG0..SYSV_ARG5（Linux arm64）
-    X8,                  // SYSCALL_NUM
+    X0, 1, 2, 3, 4, 5,   // SYSV_ARG0..SYSV_ARG5（Linux / Darwin arm64）
+    X8,                  // SYSCALL_NUM（Linux arm64）
+    X16,                 // DARWIN_SYSCALL_NUM（Darwin arm64）
 ];
 
 #[inline]

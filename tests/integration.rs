@@ -255,6 +255,59 @@ fn 原生AOT_Windows_AArch64_PE确定性与头校验() {
 }
 
 #[test]
+fn 原生AOT_MachO确定性与头校验() {
+    for (target, cpu) in [("macos-aarch64", 0x0100_000Cu32), ("macos-x86_64", 0x0100_0007u32)] {
+        let src = root().join("examples").join("native_bench.ru");
+        let a = root().join(".ruc").join("test").join(format!("a_{}.macho", target));
+        let b = root().join(".ruc").join("test").join(format!("b_{}.macho", target));
+        fs::create_dir_all(a.parent().unwrap()).unwrap();
+        for out in [&a, &b] {
+            assert!(run_cli(&["build", "--native", "--target", target,
+                src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+        }
+        let ba = fs::read(&a).unwrap();
+        let bb = fs::read(&b).unwrap();
+        assert_eq!(ba, bb, "同一源码必须产出逐字节一致的 Mach-O");
+        assert_eq!(u32::from_le_bytes(ba[0..4].try_into().unwrap()), 0xFEED_FACF, "MH_MAGIC_64");
+        assert_eq!(u32::from_le_bytes(ba[4..8].try_into().unwrap()), cpu, "cputype");
+        assert_eq!(u32::from_le_bytes(ba[12..16].try_into().unwrap()), 2, "MH_EXECUTE");
+        assert_eq!(u32::from_le_bytes(ba[16..20].try_into().unwrap()), 7, "ncmds");
+        let sizeofcmds = u32::from_le_bytes(ba[20..24].try_into().unwrap()) as usize;
+        let cs = 32 + sizeofcmds - 16; // 最后一个 load command 是 LC_CODE_SIGNATURE
+        assert_eq!(u32::from_le_bytes(ba[cs..cs + 4].try_into().unwrap()), 0x1D);
+        let sig_off = u32::from_le_bytes(ba[cs + 8..cs + 12].try_into().unwrap()) as usize;
+        let sig_len = u32::from_le_bytes(ba[cs + 12..cs + 16].try_into().unwrap()) as usize;
+        assert_eq!(sig_off + sig_len, ba.len(), "签名 blob 必须位于文件末尾");
+        assert_eq!(u32::from_le_bytes(ba[sig_off..sig_off + 4].try_into().unwrap()), 0xFADE_0CC0);
+        let cd = sig_off + 20;
+        assert_eq!(u32::from_le_bytes(ba[cd..cd + 4].try_into().unwrap()), 0xFADE_0C02);
+        assert_eq!(u32::from_le_bytes(ba[cd + 32..cd + 36].try_into().unwrap()) as usize, sig_off, "codeLimit");
+        assert_eq!(ba[cd + 37], 2, "SHA-256");
+        assert_eq!(ba[cd + 39], 14, "16KB 页");
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn 原生AOT_MacOS与VM输出逐字节一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = root().join("examples").join("native_bench.ru");
+    let out = root().join(".ruc").join("test").join("native_bench_macos");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    assert!(run_cli(&["build", "--native", "--target", "macos",
+        src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let vm = Command::new(bin()).current_dir(root())
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(vm.status.success() && native.status.success(),
+        "native status={:?}, stdout={:?}, stderr={}",
+        native.status, String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&native.stderr));
+    assert_eq!(vm.stdout, native.stdout, "macOS 原生 AOT 与 VM 输出必须逐字节一致");
+}
+
+#[test]
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 fn 原生AOT_Linux_AArch64与VM输出逐字节一致() {
     use std::os::unix::fs::PermissionsExt;

@@ -1,0 +1,386 @@
+//! 零依赖 macOS Mach-O 64 位映像生成器（x86-64 / ARM64）+ ad-hoc 代码签名。
+//!
+//! - 仅使用系统自带的 `/usr/lib/dyld` 作为动态链接器，不链接 libc 或任何第三方库；
+//!   `rt_start` 通过 Darwin 系统调用直接写 stdout/stderr 并退出；
+//! - `__TEXT`（R+X）、`__DATA`（R+W）、`__LINKEDIT`（R）三个段，16 KB 页对齐，
+//!   同时满足 Apple Silicon 与 Intel macOS 的加载要求；
+//! - 末尾附加符合 Apple 规范的 ad-hoc 代码签名（SuperBlob + SHA-256 CodeDirectory），
+//!   使 Apple Silicon 上无需开发者证书即可执行；
+//! - 所有地址、哈希与长度均确定性计算，逐字节可复现。
+
+use crate::target::Image;
+
+const MH_MAGIC_64: u32 = 0xFEED_FACF;
+const MH_EXECUTE: u32 = 2;
+const MH_PIE: u32 = 0x0020_0000;
+
+const LC_SEGMENT_64: u32 = 0x19;
+const LC_LOAD_DYLINKER: u32 = 0x0E;
+const LC_BUILD_VERSION: u32 = 0x32;
+const LC_MAIN: u32 = 0x8000_0028;
+const LC_CODE_SIGNATURE: u32 = 0x1D;
+
+const CPU_TYPE_X86_64: i32 = 0x0100_0007;
+const CPU_SUBTYPE_X86_64_ALL: i32 = 3;
+const CPU_TYPE_ARM64: i32 = 0x0100_000C;
+const CPU_SUBTYPE_ARM64_ALL: i32 = 0;
+
+const VM_PROT_READ: i32 = 1;
+const VM_PROT_WRITE: i32 = 2;
+const VM_PROT_EXECUTE: i32 = 4;
+
+const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
+const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
+
+/// 16 KB 页：Apple Silicon 的最小页大小，同时也兼容 Intel 4 KB 页。
+const PAGE: usize = 0x4000;
+const PAGE_SHIFT: u8 = 14;
+const TEXT_VMADDR: usize = 0x1_0000_0000;
+/// 头部 + load commands 之后的代码起始文件偏移（页对齐）。
+const CODE_OFF: usize = 0x4000;
+
+const CSMAGIC_EMBEDDED_SIGNATURE: u32 = 0xFADE_0CC0;
+const CSMAGIC_CODEDIRECTORY: u32 = 0xFADE_0C02;
+const CSSLOT_CODEDIRECTORY: u32 = 0;
+const CS_ADHOC: u32 = 0x0000_0002;
+const CS_HASHTYPE_SHA256: u8 = 2;
+const CD_VERSION: u32 = 0x0002_0400;
+const CD_HEADER_SIZE: usize = 56;
+
+pub struct MachOBuilder {
+    pub text: Vec<u8>,
+    pub data: Vec<u8>,
+    pub entry_offset: usize,
+    cputype: i32,
+    cpusubtype: i32,
+    /// 代码签名标识符（NUL 结尾写入 CodeDirectory）
+    identifier: &'static [u8],
+}
+
+impl MachOBuilder {
+    pub fn new_x86_64() -> Self {
+        Self::with_cpu(CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL)
+    }
+    pub fn new_arm64() -> Self {
+        Self::with_cpu(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL)
+    }
+    pub fn with_cpu(cputype: i32, cpusubtype: i32) -> Self {
+        Self {
+            text: Vec::new(), data: Vec::new(), entry_offset: 0,
+            cputype, cpusubtype, identifier: b"ruc\0",
+        }
+    }
+
+    pub fn align_data(&mut self, align: usize) -> usize {
+        let off = align_up(self.data.len(), align);
+        self.data.resize(off, 0);
+        off
+    }
+    pub fn add_data(&mut self, bytes: &[u8]) -> usize {
+        let off = self.data.len();
+        self.data.extend_from_slice(bytes);
+        off
+    }
+    pub fn add_u64_slot(&mut self) -> usize {
+        let off = self.align_data(8);
+        self.add_data(&0u64.to_le_bytes());
+        off
+    }
+
+    pub fn build(&self) -> Result<Vec<u8>, String> {
+        let text_vsize = align_up(CODE_OFF + self.text.len(), PAGE);
+        if TEXT_VMADDR + text_vsize > 0x1_8000_0000 {
+            return Err("Mach-O __TEXT 段超过 2 GB".to_string());
+        }
+        let data_off = text_vsize;
+        let data_vsize = align_up(self.data.len(), PAGE);
+        let data_vmaddr = TEXT_VMADDR + text_vsize;
+        let sig_off = data_off + data_vsize;
+        let linkedit_vmaddr = data_vmaddr + data_vsize;
+
+        // load commands 布局：3 个 segment + main + dylinker + build_version + code_signature
+        let seg_text_size = 72 + 80;
+        let seg_data_size = 72 + 80;
+        let seg_linkedit_size = 72;
+        let dylinker_size = align_up(12 + b"/usr/lib/dyld".len() + 1, 4);
+        let sizeofcmds = seg_text_size + seg_data_size + seg_linkedit_size
+            + 24 + dylinker_size + 24 + 16;
+        if 32 + sizeofcmds > CODE_OFF {
+            return Err("Mach-O load commands 超过代码区预留空间".to_string());
+        }
+
+        // 先填好除签名外的全部字节，再计算覆盖 [0, sig_off) 的 ad-hoc 签名。
+        let mut out = vec![0u8; sig_off];
+        let mut p = 0;
+        put_u32(&mut out, p, MH_MAGIC_64);
+        put_u32(&mut out, p + 4, self.cputype as u32);
+        put_u32(&mut out, p + 8, self.cpusubtype as u32);
+        put_u32(&mut out, p + 12, MH_EXECUTE);
+        put_u32(&mut out, p + 16, 7); // ncmds
+        put_u32(&mut out, p + 20, sizeofcmds as u32);
+        put_u32(&mut out, p + 24, MH_PIE);
+        put_u32(&mut out, p + 28, 0);
+        p += 32;
+
+        // __TEXT：ELF 头与 load commands 也在该段的文件映射范围内
+        write_segment(&mut out, p, b"__TEXT", TEXT_VMADDR, text_vsize, 0, text_vsize,
+            VM_PROT_READ | VM_PROT_EXECUTE, VM_PROT_READ | VM_PROT_EXECUTE, 1, 0);
+        write_section(&mut out, p + 72, b"__text", b"__TEXT",
+            TEXT_VMADDR + CODE_OFF, self.text.len(), CODE_OFF, 2,
+            S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS);
+        p += seg_text_size;
+
+        write_segment(&mut out, p, b"__DATA", data_vmaddr, data_vsize, data_off, data_vsize,
+            VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, 1, 0);
+        write_section(&mut out, p + 72, b"__data", b"__DATA",
+            data_vmaddr, self.data.len(), data_off, 3, 0);
+        p += seg_data_size;
+
+        // 先填 __LINKEDIT 占位（filesize 在签名生成后回填）
+        write_segment(&mut out, p, b"__LINKEDIT", linkedit_vmaddr, PAGE, sig_off, 0,
+            VM_PROT_READ, VM_PROT_READ, 0, 0);
+        let linkedit_cmd = p;
+        p += seg_linkedit_size;
+        let codesig_cmd = 32 + sizeofcmds - 16;
+
+        // LC_MAIN：entryoff 为入口相对文件起始的偏移
+        put_u32(&mut out, p, LC_MAIN);
+        put_u32(&mut out, p + 4, 24);
+        put_u64(&mut out, p + 8, (CODE_OFF + self.entry_offset) as u64);
+        put_u64(&mut out, p + 16, 0);
+        p += 24;
+
+        put_u32(&mut out, p, LC_LOAD_DYLINKER);
+        put_u32(&mut out, p + 4, dylinker_size as u32);
+        put_u32(&mut out, p + 8, 12); // name offset
+        out[p + 12..p + 12 + b"/usr/lib/dyld".len()].copy_from_slice(b"/usr/lib/dyld");
+        p += dylinker_size;
+
+        // LC_BUILD_VERSION：platform=MACOS(1), minos/sdk=11.0
+        put_u32(&mut out, p, LC_BUILD_VERSION);
+        put_u32(&mut out, p + 4, 24);
+        put_u32(&mut out, p + 8, 1);
+        put_u32(&mut out, p + 12, 0x000B_0000);
+        put_u32(&mut out, p + 16, 0x000B_0000);
+        put_u32(&mut out, p + 20, 0);
+        let _ = p;
+
+        // 签名长度只依赖代码区大小，先回填 load commands 与数据，保证页哈希覆盖最终字节。
+        let sig_len = self.signature_len(sig_off);
+        put_u32(&mut out, codesig_cmd, LC_CODE_SIGNATURE);
+        put_u32(&mut out, codesig_cmd + 4, 16);
+        put_u32(&mut out, codesig_cmd + 8, sig_off as u32);
+        put_u32(&mut out, codesig_cmd + 12, sig_len as u32);
+        put_u64(&mut out, linkedit_cmd + 32, align_up(sig_len, PAGE) as u64); // __LINKEDIT vmsize
+        put_u64(&mut out, linkedit_cmd + 48, sig_len as u64);                 // __LINKEDIT filesize
+
+        out[CODE_OFF..CODE_OFF + self.text.len()].copy_from_slice(&self.text);
+        out[data_off..data_off + self.data.len()].copy_from_slice(&self.data);
+
+        let sig = self.adhoc_signature(&out[..sig_off]);
+        debug_assert_eq!(sig.len(), sig_len);
+        out.extend_from_slice(&sig);
+        Ok(out)
+    }
+
+    fn signature_len(&self, code_len: usize) -> usize {
+        let n_slots = code_len / PAGE;
+        let cd_len = CD_HEADER_SIZE + n_slots * 32 + self.identifier.len();
+        align_up(20 + cd_len, 16)
+    }
+
+    /// 生成 `CSMAGIC_EMBEDDED_SIGNATURE` SuperBlob，内含单个 ad-hoc CodeDirectory。
+    fn adhoc_signature(&self, code: &[u8]) -> Vec<u8> {
+        let n_slots = code.len() / PAGE;
+        let cd_len = CD_HEADER_SIZE + n_slots * 32 + self.identifier.len();
+        let total = self.signature_len(code.len());
+        let mut sig = vec![0u8; total];
+        put_u32(&mut sig, 0, CSMAGIC_EMBEDDED_SIGNATURE);
+        put_u32(&mut sig, 4, total as u32);
+        put_u32(&mut sig, 8, 1);
+        put_u32(&mut sig, 12, CSSLOT_CODEDIRECTORY);
+        put_u32(&mut sig, 16, 20);
+
+        let cd = 20;
+        let hashes = cd + CD_HEADER_SIZE;
+        let ident = hashes + n_slots * 32;
+        put_u32(&mut sig, cd, CSMAGIC_CODEDIRECTORY);
+        put_u32(&mut sig, cd + 4, cd_len as u32);
+        put_u32(&mut sig, cd + 8, CD_VERSION);
+        put_u32(&mut sig, cd + 12, CS_ADHOC);
+        put_u32(&mut sig, cd + 16, CD_HEADER_SIZE as u32); // hashOffset
+        put_u32(&mut sig, cd + 20, (ident - cd) as u32);   // identityOffset（相对 CodeDirectory 起点）
+        put_u32(&mut sig, cd + 24, 0);                     // teamIDOffset
+        put_u32(&mut sig, cd + 28, n_slots as u32);
+        put_u32(&mut sig, cd + 32, code.len() as u32);     // codeLimit
+        sig[cd + 36] = 32;                                 // hashSize
+        sig[cd + 37] = CS_HASHTYPE_SHA256;
+        sig[cd + 38] = 1;                                  // platform = MACOS
+        sig[cd + 39] = PAGE_SHIFT;
+        // spare2/spare3/spare4 保持为 0
+        for i in 0..n_slots {
+            let page = &code[i * PAGE..(i + 1) * PAGE];
+            sig[hashes + i * 32..hashes + (i + 1) * 32].copy_from_slice(&sha256(page));
+        }
+        sig[ident..ident + self.identifier.len()].copy_from_slice(self.identifier);
+        sig
+    }
+}
+
+impl Image for MachOBuilder {
+    fn text(&self) -> &[u8] { &self.text }
+    fn text_mut(&mut self) -> &mut Vec<u8> { &mut self.text }
+    fn data(&self) -> &[u8] { &self.data }
+    fn data_mut(&mut self) -> &mut Vec<u8> { &mut self.data }
+    fn text_base(&self) -> usize { TEXT_VMADDR + CODE_OFF }
+    fn data_base(&self) -> usize { TEXT_VMADDR + align_up(CODE_OFF + self.text.len(), PAGE) }
+    fn align_data(&mut self, align: usize) -> usize { Self::align_data(self, align) }
+    fn add_data(&mut self, bytes: &[u8]) -> usize { Self::add_data(self, bytes) }
+    fn add_u64_slot(&mut self) -> usize { Self::add_u64_slot(self) }
+    fn build(&self) -> Result<Vec<u8>, String> { Self::build(self) }
+}
+
+pub fn align_up(v: usize, a: usize) -> usize { (v + a - 1) / a * a }
+
+fn put_u32(b: &mut [u8], p: usize, v: u32) { b[p..p + 4].copy_from_slice(&v.to_le_bytes()); }
+fn put_u64(b: &mut [u8], p: usize, v: u64) { b[p..p + 8].copy_from_slice(&v.to_le_bytes()); }
+
+fn put_name(out: &mut [u8], p: usize, name: &[u8]) {
+    let mut buf = [0u8; 16];
+    let n = name.len().min(16);
+    buf[..n].copy_from_slice(&name[..n]);
+    out[p..p + 16].copy_from_slice(&buf);
+}
+
+fn write_segment(
+    out: &mut [u8], p: usize, name: &[u8],
+    vmaddr: usize, vmsize: usize, fileoff: usize, filesize: usize,
+    maxprot: i32, initprot: i32, nsects: u32, flags: u32,
+) {
+    put_u32(out, p, LC_SEGMENT_64);
+    put_u32(out, p + 4, (72 + 80 * nsects as usize) as u32);
+    put_name(out, p + 8, name);
+    put_u64(out, p + 24, vmaddr as u64);
+    put_u64(out, p + 32, vmsize as u64);
+    put_u64(out, p + 40, fileoff as u64);
+    put_u64(out, p + 48, filesize as u64);
+    put_u32(out, p + 56, maxprot as u32);
+    put_u32(out, p + 60, initprot as u32);
+    put_u32(out, p + 64, nsects);
+    put_u32(out, p + 68, flags);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_section(
+    out: &mut [u8], p: usize, sectname: &[u8], segname: &[u8],
+    addr: usize, size: usize, offset: usize, align: u32, flags: u32,
+) {
+    put_name(out, p, sectname);
+    put_name(out, p + 16, segname);
+    put_u64(out, p + 32, addr as u64);
+    put_u64(out, p + 40, size as u64);
+    put_u32(out, p + 48, offset as u32);
+    put_u32(out, p + 52, align);
+    put_u32(out, p + 56, 0); // reloff
+    put_u32(out, p + 60, 0); // nreloc
+    put_u32(out, p + 64, flags);
+    put_u32(out, p + 68, 0); // reserved1
+    put_u32(out, p + 72, 0); // reserved2
+    put_u32(out, p + 76, 0); // reserved3
+}
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// FIPS 180-4 SHA-256（零依赖，用于 ad-hoc 代码签名页哈希）。
+fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while padded.len() % 64 != 56 { padded.push(0); }
+    padded.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes(chunk[4 * i..4 * i + 4].try_into().unwrap());
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(SHA256_K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = [0u8; 32];
+    for i in 0..8 { out[4 * i..4 * i + 4].copy_from_slice(&h[i].to_be_bytes()); }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256与标准向量一致() {
+        assert_eq!(hex(&sha256(b"")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(hex(&sha256(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn macho头与签名结构正确() {
+        let mut img = MachOBuilder::new_arm64();
+        img.entry_offset = 0;
+        img.text = vec![0x1F, 0x20, 0x03, 0xD5]; // NOP
+        img.data = vec![1, 2, 3, 4];
+        let out = img.build().unwrap();
+        assert_eq!(u32::from_le_bytes(out[0..4].try_into().unwrap()), MH_MAGIC_64);
+        assert_eq!(u32::from_le_bytes(out[4..8].try_into().unwrap()), CPU_TYPE_ARM64 as u32);
+        assert_eq!(u32::from_le_bytes(out[12..16].try_into().unwrap()), MH_EXECUTE);
+        assert_eq!(u32::from_le_bytes(out[16..20].try_into().unwrap()), 7);
+        let sizeofcmds = u32::from_le_bytes(out[20..24].try_into().unwrap()) as usize;
+        let cs_cmd = 32 + sizeofcmds - 16; // LC_CODE_SIGNATURE 是最后一个 load command
+        assert_eq!(u32::from_le_bytes(out[cs_cmd..cs_cmd + 4].try_into().unwrap()), LC_CODE_SIGNATURE);
+        let sig_off = u32::from_le_bytes(out[cs_cmd + 8..cs_cmd + 12].try_into().unwrap()) as usize;
+        let sig_len = u32::from_le_bytes(out[cs_cmd + 12..cs_cmd + 16].try_into().unwrap()) as usize;
+        assert_eq!(sig_off + sig_len, out.len());
+        assert_eq!(u32::from_le_bytes(out[sig_off..sig_off + 4].try_into().unwrap()), CSMAGIC_EMBEDDED_SIGNATURE);
+        let cd = sig_off + 20;
+        assert_eq!(u32::from_le_bytes(out[cd..cd + 4].try_into().unwrap()), CSMAGIC_CODEDIRECTORY);
+        let n_slots = u32::from_le_bytes(out[cd + 28..cd + 32].try_into().unwrap()) as usize;
+        assert_eq!(n_slots, sig_off / PAGE);
+        let hash_off = cd + u32::from_le_bytes(out[cd + 16..cd + 20].try_into().unwrap()) as usize;
+        assert_eq!(&out[hash_off..hash_off + 32], &sha256(&out[0..PAGE]));
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{:02x}", x)).collect()
+    }
+}

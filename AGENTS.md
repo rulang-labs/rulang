@@ -31,11 +31,12 @@ cargo build --offline            # 编译零依赖自举编译器 ruc（约 3 �
 ./target/debug/ruc.exe build --native examples/native_bench.ru -o out.exe  # 原生 AOT（当前平台）
 ./target/debug/ruc.exe build --native --target linux examples/native_bench.ru -o out.elf  # 交叉生成 Linux 静态 PIE
 ./target/debug/ruc.exe build --native --target linux-aarch64 examples/native_bench.ru -o out_arm64.elf  # ARM64 Linux
+./target/debug/ruc.exe build --native --target macos examples/native_bench.ru -o bench_macos  # 当前主机 macOS（Mach-O + ad-hoc 签名）
 ./target/debug/ruc.exe self-host                        # 验证自编译不动点
 ```
 
 文件后缀固定为 `.ru`；字节码产物为 `.rubc`（16B 定长指令，`RUBC0001` 文件头）。
-`--native` 支持 `windows`、`linux`（x86-64）与 `linux-aarch64`、`windows-aarch64`（ARM64），零外部工具链、零 libc、逐字节可复现、保留 ASLR；默认目标为当前主机。
+`--native` 支持 `windows`、`linux`、`macos`（当前主机架构）以及 `linux-aarch64`、`windows-aarch64`、`macos-x86_64`、`macos-aarch64` 共 6 个目标，覆盖 x86-64 与 ARM64 的 PE64 / 静态 PIE ELF64 / Mach-O；零外部工具链、零 libc、逐字节可复现、保留 ASLR（macOS 另附 ad-hoc 代码签名）；默认目标为当前主机。
 适用子集：`int/bool/str/unit`、局部变量、递归与函数调用、`+ - * / %`、比较、`print/println/str/len`；
 溢出/除零/栈深/字符串容量检查仍然生效。遇到 list/map/全局变量/其它内置模块时给出中文诊断并建议改用 `ruc run`（VM 模式）。
 
@@ -126,7 +127,8 @@ src/                     # Stage 0：零外部依赖 Rust 自举编译器
   opcode.rs / ast.rs / lexer.rs / parser.rs / sema.rs / codegen.rs / bc.rs
   value.rs / vm.rs / stdlib.rs / daemon.rs / ir_dump.rs / main.rs
   mc.rs / x64.rs / arm64.rs                                # MachineCode 抽象与 CPU 编码器
-  pe.rs / elf64.rs / target.rs / native_rt.rs / native.rs  # 映像、ABI 与平台无关 AOT 生成
+  mc.rs / x64.rs / arm64.rs                              # MachineCode 抽象与两种 CPU 指令编码
+  pe.rs / elf64.rs / macho.rs / target.rs / native_rt.rs / native.rs  # 映像、ABI 与平台无关 AOT 生成
 bootstrap/stage1/main.ru # Stage 1：用 rulang 自己写的编译器
 std/                     # 用 rulang 编写的标准库源码层
 examples/                # 中文注释示例

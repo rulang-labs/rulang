@@ -45,7 +45,9 @@ pub const SYSV_ARG4: u8 = 26;
 pub const SYSV_ARG5: u8 = 27;
 /// Linux syscall 号寄存器（x64: RAX，arm64: X8）
 pub const SYSCALL_NUM: u8 = 28;
-pub const NREG: usize = 29;
+/// Darwin syscall 号寄存器（x64: RAX，arm64: X16）
+pub const DARWIN_SYSCALL_NUM: u8 = 29;
+pub const NREG: usize = 30;
 
 /// 抽象条件码，屏蔽 x86 `cc` 与 AArch64 `NZCV` 条件差异。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -84,6 +86,9 @@ pub trait MachineCode {
     /// Linux syscall 号：write / exit（随 CPU 架构变化，交叉编译时也必须正确）
     const LINUX_SYS_WRITE: i32;
     const LINUX_SYS_EXIT: i32;
+    /// Darwin BSD syscall 号：write / exit（x86-64 与 ARM64 同号）
+    const DARWIN_SYS_WRITE: i32 = 4;
+    const DARWIN_SYS_EXIT: i32 = 1;
     /// `push`/`pop` 单个寄存器占用的栈槽字节数（x64: 8，arm64: 16）
     const SLOT_SIZE: i32;
     fn new() -> Self;

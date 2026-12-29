@@ -11,7 +11,8 @@
 //! 只有用户函数调用与 `rt_start` 入口按目标 ABI 传参，因此新增平台无需重写运行时。
 
 use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, T0, T1, T2, ARG0, ARG1, ARG2, ARG3, ARG4,
-    SYSV_ARG0, SYSV_ARG1, SYSV_ARG2, SYSV_ARG3, SYSV_ARG4, SYSV_ARG5, SYSCALL_NUM};
+    SYSV_ARG0, SYSV_ARG1, SYSV_ARG2, SYSV_ARG3, SYSV_ARG4, SYSV_ARG5, SYSCALL_NUM,
+    DARWIN_SYSCALL_NUM};
 use crate::native_rt::RuntimeLayout;
 
 /// 可执行映像的统一写入接口。
@@ -204,6 +205,49 @@ impl TargetAbi for SysVLinuxAbi {
     fn emit_exit_panic<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
         a.mov_imm32(SYSV_ARG0, 1);
         a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_EXIT);
+        a.syscall();
+    }
+}
+
+// ---- macOS x86-64 / ARM64（Mach-O + /usr/lib/dyld + Darwin 直接 syscall） ----
+
+pub struct DarwinAbi;
+
+impl TargetAbi for DarwinAbi {
+    fn arg_regs(&self) -> [u8; 6] { [SYSV_ARG0, SYSV_ARG1, SYSV_ARG2, SYSV_ARG3, SYSV_ARG4, SYSV_ARG5] }
+    fn reg_arg_count(&self) -> usize { 6 }
+    fn shadow_space<M: MachineCode>(&self) -> usize { 0 }
+
+    fn emit_start_prologue<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        a.and_sp_16();
+        emit_relocate_static_strings(a, base, img, rt);
+        // 无 libc：stdout=1, stderr=2；Darwin BSD syscall write=4, exit=1
+        lea_data(a, base, img, T1, rt.globals_off);
+        a.mov_imm32(RET, 1);
+        a.store_base(T1, crate::native_rt::OFF_STDOUT as i32, RET);
+        a.mov_imm32(RET, 2);
+        a.store_base(T1, crate::native_rt::OFF_STDERR as i32, RET);
+    }
+
+    fn emit_start_epilogue<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.clear_r(SYSV_ARG0);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, M::DARWIN_SYS_EXIT);
+        a.syscall();
+    }
+
+    fn emit_write<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        // A0=fd, A1=ptr, A2=len → syscall(write, fd, ptr, len)
+        a.mov_rr(SYSV_ARG0, A0);
+        a.mov_rr(SYSV_ARG1, A1);
+        a.mov_rr(SYSV_ARG2, A2);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, M::DARWIN_SYS_WRITE);
+        a.syscall();
+        a.ret();
+    }
+
+    fn emit_exit_panic<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_imm32(SYSV_ARG0, 1);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, M::DARWIN_SYS_EXIT);
         a.syscall();
     }
 }

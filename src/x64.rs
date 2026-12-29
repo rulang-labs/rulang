@@ -491,6 +491,7 @@ const X64_REGS: [u8; NREG] = [
     RCX, RDX, R8, R9, R10, R11, // ARG0..ARG5（Win64 前 4 个有效）
     RDI, RSI, RDX, RCX, R8, R9, // SYSV_ARG0..ARG5（SysV Linux / syscall 参数）
     RAX,                        // SYSCALL_NUM
+    RAX,                        // DARWIN_SYSCALL_NUM
 ];
 
 #[inline]

@@ -14,10 +14,11 @@ use crate::bc::{Bytecode, Const};
 use crate::native_rt::*;
 use crate::opcode::*;
 use crate::elf64::Elf64Builder;
+use crate::macho::MachOBuilder;
 use crate::pe::PeBuilder;
 use std::marker::PhantomData;
 use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, FP, T0};
-use crate::target::{lea_data, Image, SysVLinuxAbi, TargetAbi, Win64Abi};
+use crate::target::{DarwinAbi, lea_data, Image, SysVLinuxAbi, TargetAbi, Win64Abi};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ty { I64, Bool, Str, Unit }
@@ -618,6 +619,8 @@ pub enum Target {
     Linux,
     LinuxAarch64,
     WindowsAarch64,
+    MacosX86_64,
+    MacosAarch64,
 }
 
 impl Target {
@@ -627,7 +630,13 @@ impl Target {
             "linux" | "elf" | "elf64" | "linux-x86_64" => Ok(Target::Linux),
             "linux-aarch64" | "linux-arm64" | "aarch64-linux" | "arm64-linux" => Ok(Target::LinuxAarch64),
             "windows-aarch64" | "windows-arm64" | "aarch64-windows" | "arm64-windows" => Ok(Target::WindowsAarch64),
-            _ => Err(format!("不支持的目标平台 `{}`（可选 windows / linux / linux-aarch64 / windows-aarch64）", s)),
+            "macos" | "darwin" => Ok(Self::macos_host()),
+            "macos-x86_64" | "macos-x64" | "darwin-x86_64" => Ok(Target::MacosX86_64),
+            "macos-aarch64" | "macos-arm64" | "darwin-aarch64" | "darwin-arm64" => Ok(Target::MacosAarch64),
+            _ => Err(format!(
+                "不支持的目标平台 `{}`（可选 windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64）",
+                s
+            )),
         }
     }
 
@@ -637,18 +646,26 @@ impl Target {
             Target::Linux => "linux-x86_64",
             Target::LinuxAarch64 => "linux-aarch64",
             Target::WindowsAarch64 => "windows-aarch64",
+            Target::MacosX86_64 => "macos-x86_64",
+            Target::MacosAarch64 => "macos-aarch64",
         }
     }
 
     pub fn default_ext(self) -> &'static str {
         match self {
             Target::Windows | Target::WindowsAarch64 => "exe",
-            Target::Linux | Target::LinuxAarch64 => "out",
+            Target::Linux | Target::LinuxAarch64 | Target::MacosX86_64 | Target::MacosAarch64 => "out",
         }
     }
 
+    fn macos_host() -> Self {
+        if cfg!(target_arch = "aarch64") { Target::MacosAarch64 } else { Target::MacosX86_64 }
+    }
+
     pub fn host() -> Self {
-        if cfg!(target_arch = "aarch64") {
+        if cfg!(target_os = "macos") {
+            Self::macos_host()
+        } else if cfg!(target_arch = "aarch64") {
             if cfg!(windows) { Target::WindowsAarch64 } else { Target::LinuxAarch64 }
         } else if cfg!(windows) {
             Target::Windows
@@ -701,5 +718,9 @@ pub fn compile_target(bc: &Bytecode, target: Target) -> Result<Vec<u8>, String> 
             compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64(), SysVLinuxAbi),
         Target::WindowsAarch64 =>
             compile_with::<_, _, Arm64Asm>(bc, PeBuilder::for_aarch64(), Win64Abi),
+        Target::MacosX86_64 =>
+            compile_with::<_, _, Asm>(bc, MachOBuilder::new_x86_64(), DarwinAbi),
+        Target::MacosAarch64 =>
+            compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi),
     }
 }

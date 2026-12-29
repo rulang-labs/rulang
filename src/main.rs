@@ -21,6 +21,7 @@ mod elf64;
 mod ir_dump;
 mod mc;
 mod lexer;
+mod macho;
 mod native;
 mod native_rt;
 mod opcode;
@@ -48,7 +49,7 @@ fn usage() {
     println!("  ruc run <file.ru> [--emit out.rubc] [-- args...]   编译并运行");
     println!("  ruc build <file.ru> [-o out.rubc]                   生成字节码");
     println!("  ruc build --native [--target <平台>] <file.ru> [-o out]          生成原生程序（零外部工具链）");
-    println!("      平台：windows / linux / linux-aarch64 / windows-aarch64（默认当前主机）");
+    println!("      平台：windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64（默认当前主机）");
     println!("  ruc run-bc <file.rubc> [args...]                    运行字节码");
     println!("  ruc check <file.ru>                                 仅做检查");
     println!("  ruc ir <file.ru> [--json] [--symbols]               导出 Token/AST/IR");

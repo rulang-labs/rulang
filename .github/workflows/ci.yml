@@ -26,6 +26,17 @@ jobs:
         shell: bash
         run: ./target/debug/ruc test examples std
 
+      - name: Mach-O 原生签名与执行验证
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ./target/debug/ruc build --native examples/native_bench.ru -o /tmp/bench_macos.out
+          chmod +x /tmp/bench_macos.out
+          codesign --verify --verbose=4 /tmp/bench_macos.out
+          ./target/debug/ruc run examples/native_bench.ru > /tmp/bench_macos.vm
+          /tmp/bench_macos.out > /tmp/bench_macos.native
+          cmp /tmp/bench_macos.vm /tmp/bench_macos.native
+
       - name: 自编译不动点
         shell: bash
         run: ./target/debug/ruc self-host
