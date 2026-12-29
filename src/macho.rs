@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(u32::from_le_bytes(out[12..16].try_into().unwrap()), MH_EXECUTE);
         assert_eq!(u32::from_le_bytes(out[16..20].try_into().unwrap()), 8);
         // 首段必须是 4GB __PAGEZERO
-        assert_eq!(&out[32 + 8..32 + 18], b"__PAGEZERO\0\0\0\0\0\0");
+        assert_eq!(&out[32 + 8..32 + 24], b"__PAGEZERO\0\0\0\0\0\0");
         let sizeofcmds = u32::from_le_bytes(out[20..24].try_into().unwrap()) as usize;
         let cs_cmd = 32 + sizeofcmds - 16; // LC_CODE_SIGNATURE 是最后一个 load command
         assert_eq!(u32::from_le_bytes(out[cs_cmd..cs_cmd + 4].try_into().unwrap()), LC_CODE_SIGNATURE);
