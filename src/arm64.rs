@@ -385,8 +385,9 @@ impl MachineCode for Arm64Asm {
     fn and_u8_imm8(&mut self, r: u8, imm: u8) { self.and_imm(phys(r), phys(r), imm as u64); }
 
     fn setcc(&mut self, cc: Cond, dst: u8) {
+        // CSET Xd, cond = CSINC Xd, XZR, XZR, invert(cond)
         let inv = a64_cond(cc) ^ 1;
-        self.emit(0x9A9F17E0 | ((inv as u32) << 12) | phys(dst) as u32);
+        self.emit(0x9A9F07E0 | ((inv as u32) << 12) | phys(dst) as u32);
     }
 
     fn div_u(&mut self, dividend: u8, divisor: u8, quotient: u8, remainder: u8) {
@@ -583,6 +584,22 @@ mod tests {
         a.leave_frame(64);
         a.ret();
         assert_eq!(a.buf.len() % 4, 0, "AArch64 所有指令必须为 4 字节");
+    }
+
+    #[test]
+    fn 条件置位编码与权威汇编一致() {
+        let mut a = Arm64Asm::new();
+        let d = crate::mc::RET; // X7
+        a.setcc(Cond::Eq, d);
+        a.setcc(Cond::Ne, d);
+        a.setcc(Cond::Gt, d);
+        a.setcc(Cond::Ge, d);
+        assert_eq!(words(&a), vec![
+            0x9A9F17E7, // cset x7, eq
+            0x9A9F07E7, // cset x7, ne
+            0x9A9FD7E7, // cset x7, gt
+            0x9A9FB7E7, // cset x7, ge
+        ]);
     }
 
     #[test]
