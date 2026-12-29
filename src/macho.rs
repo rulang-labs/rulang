@@ -12,6 +12,8 @@ use crate::target::Image;
 
 const MH_MAGIC_64: u32 = 0xFEED_FACF;
 const MH_EXECUTE: u32 = 2;
+/// 动态链接可执行文件标志：arm64 内核拒绝缺少该标志的 MH_EXECUTE（exec 直接 SIGKILL）。
+const MH_DYLDLINK: u32 = 0x0000_0004;
 const MH_PIE: u32 = 0x0020_0000;
 
 const LC_SEGMENT_64: u32 = 0x19;
@@ -49,8 +51,12 @@ const CSSLOT_SIGNATURESLOT: u32 = 0x0001_0000;
 const CS_ADHOC: u32 = 0x0000_0002;
 const CS_HASHTYPE_SHA256: u8 = 2;
 const CD_VERSION: u32 = 0x0002_0400;
-/// version 0x20400 的 CS_CodeDirectory 固定头部（40 字节字段 + 4 字节单字节字段 + spare2/scatter/team）
-const CD_HEADER_SIZE: usize = 52;
+/// version 0x20400 的 CS_CodeDirectory 固定头部：
+/// 52 字节基础字段（含 spare2/scatterOffset/teamOffset）+ spare3(4)
+/// + codeLimit64(8) + execSegBase/execSegLimit/execSegFlags(24) = 88 字节。
+const CD_HEADER_SIZE: usize = 88;
+/// execSegFlags：主可执行映像（CS_EXECSEG_MAIN_BINARY）。
+const CS_EXECSEG_MAIN_BINARY: u64 = 0x1;
 const REQ_BLOB_SIZE: usize = 12;
 const SIG_BLOB_SIZE: usize = 8;
 /// 特殊槽数量：-1（Info.plist，空）与 -2（Requirements）
@@ -128,7 +134,7 @@ impl MachOBuilder {
         put_u32(&mut out, p + 12, MH_EXECUTE);
         put_u32(&mut out, p + 16, 8); // ncmds
         put_u32(&mut out, p + 20, sizeofcmds as u32);
-        put_u32(&mut out, p + 24, MH_PIE);
+        put_u32(&mut out, p + 24, MH_PIE | MH_DYLDLINK);
         put_u32(&mut out, p + 28, 0);
         p += 32;
 
@@ -191,7 +197,7 @@ impl MachOBuilder {
         out[CODE_OFF..CODE_OFF + self.text.len()].copy_from_slice(&self.text);
         out[data_off..data_off + self.data.len()].copy_from_slice(&self.data);
 
-        let sig = self.adhoc_signature(&out[..sig_off]);
+        let sig = self.adhoc_signature(&out[..sig_off], text_vsize);
         debug_assert_eq!(sig.len(), sig_len);
         out.extend_from_slice(&sig);
         Ok(out)
@@ -210,7 +216,7 @@ impl MachOBuilder {
     /// CodeDirectory(0) + 空 Requirements(2) + 空 CMS Signature wrapper(0x10000)。
     ///
     /// Apple 代码签名 Blob 的全部整数字段为**大端序**（与 Mach-O 头相反）。
-    fn adhoc_signature(&self, code: &[u8]) -> Vec<u8> {
+    fn adhoc_signature(&self, code: &[u8], exec_seg_limit: usize) -> Vec<u8> {
         let n_slots = code.len() / PAGE;
         let cd_off = 12 + 3 * 8; // SuperBlob 头 12 字节 + 3 个 BlobIndex
         let cd_len = self.cd_len(code.len());
@@ -246,7 +252,12 @@ impl MachOBuilder {
         sig[cd + 37] = CS_HASHTYPE_SHA256;
         sig[cd + 38] = 0;                                    // platform = 0（非平台二进制，与 codesign 一致）
         sig[cd + 39] = PAGE_SHIFT;
-        // cd+40 spare2、cd+44 scatterOffset、cd+48 teamOffset 保持为 0
+        // spare2/scatterOffset/teamOffset/spare3 为 0；codeLimit64=0 表示沿用 32 位 codeLimit。
+        put_be64(&mut sig, cd + 56, 0);
+        // execSeg：__TEXT 段（文件偏移 0 起、长度 text_vsize），标记为主可执行映像。
+        put_be64(&mut sig, cd + 64, 0);
+        put_be64(&mut sig, cd + 72, exec_seg_limit as u64);
+        put_be64(&mut sig, cd + 80, CS_EXECSEG_MAIN_BINARY);
         sig[cd + ident_off..cd + special_off].copy_from_slice(self.identifier);
 
         // 空 Requirements vector（count = 0）与空 CMS Signature wrapper
@@ -287,6 +298,7 @@ pub fn align_up(v: usize, a: usize) -> usize { (v + a - 1) / a * a }
 fn put_u32(b: &mut [u8], p: usize, v: u32) { b[p..p + 4].copy_from_slice(&v.to_le_bytes()); }
 fn put_u64(b: &mut [u8], p: usize, v: u64) { b[p..p + 8].copy_from_slice(&v.to_le_bytes()); }
 fn put_be32(b: &mut [u8], p: usize, v: u32) { b[p..p + 4].copy_from_slice(&v.to_be_bytes()); }
+fn put_be64(b: &mut [u8], p: usize, v: u64) { b[p..p + 8].copy_from_slice(&v.to_be_bytes()); }
 
 fn put_name(out: &mut [u8], p: usize, name: &[u8]) {
     let mut buf = [0u8; 16];
@@ -408,6 +420,8 @@ mod tests {
         assert_eq!(u32::from_le_bytes(out[4..8].try_into().unwrap()), CPU_TYPE_ARM64 as u32);
         assert_eq!(u32::from_le_bytes(out[12..16].try_into().unwrap()), MH_EXECUTE);
         assert_eq!(u32::from_le_bytes(out[16..20].try_into().unwrap()), 8);
+        assert_eq!(u32::from_le_bytes(out[24..28].try_into().unwrap()), MH_PIE | MH_DYLDLINK,
+            "arm64 内核要求 MH_DYLDLINK，否则 exec 直接 SIGKILL");
         // 首段必须是 4GB __PAGEZERO
         assert_eq!(&out[32 + 8..32 + 24], b"__PAGEZERO\0\0\0\0\0\0");
         let sizeofcmds = u32::from_le_bytes(out[20..24].try_into().unwrap()) as usize;
@@ -420,10 +434,17 @@ mod tests {
         assert_eq!(u32::from_be_bytes(out[sig_off + 8..sig_off + 12].try_into().unwrap()), 3);
         let cd = sig_off + 36;
         assert_eq!(u32::from_be_bytes(out[cd..cd + 4].try_into().unwrap()), CSMAGIC_CODEDIRECTORY);
+        assert_eq!(u32::from_be_bytes(out[cd + 8..cd + 12].try_into().unwrap()), CD_VERSION);
         assert_eq!(u32::from_be_bytes(out[cd + 24..cd + 28].try_into().unwrap()), 2);
+        // v0x20400 固定头 88 字节：identOffset 紧接头部，execSeg 描述 __TEXT
+        assert_eq!(u32::from_be_bytes(out[cd + 20..cd + 24].try_into().unwrap()) as usize, 88);
+        assert_eq!(u64::from_be_bytes(out[cd + 72..cd + 80].try_into().unwrap()) as usize,
+            align_up(CODE_OFF + img.text.len(), PAGE));
+        assert_eq!(u64::from_be_bytes(out[cd + 80..cd + 88].try_into().unwrap()), CS_EXECSEG_MAIN_BINARY);
         let n_slots = u32::from_be_bytes(out[cd + 28..cd + 32].try_into().unwrap()) as usize;
         assert_eq!(n_slots, sig_off / PAGE);
         let hash_off = cd + u32::from_be_bytes(out[cd + 16..cd + 20].try_into().unwrap()) as usize;
+        assert_eq!(hash_off - cd, 88 + 4 + 2 * 32);
         assert_eq!(&out[hash_off..hash_off + 32], &sha256(&out[0..PAGE]));
     }
 

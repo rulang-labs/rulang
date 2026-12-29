@@ -271,6 +271,8 @@ fn 原生AOT_MachO确定性与头校验() {
         assert_eq!(u32::from_le_bytes(ba[0..4].try_into().unwrap()), 0xFEED_FACF, "MH_MAGIC_64");
         assert_eq!(u32::from_le_bytes(ba[4..8].try_into().unwrap()), cpu, "cputype");
         assert_eq!(u32::from_le_bytes(ba[12..16].try_into().unwrap()), 2, "MH_EXECUTE");
+        assert_eq!(u32::from_le_bytes(ba[24..28].try_into().unwrap()), 0x0020_0004,
+            "MH_PIE | MH_DYLDLINK（arm64 缺 MH_DYLDLINK 会被内核 SIGKILL）");
         assert_eq!(u32::from_le_bytes(ba[16..20].try_into().unwrap()), 8, "ncmds");
         let sizeofcmds = u32::from_le_bytes(ba[20..24].try_into().unwrap()) as usize;
         let cs = 32 + sizeofcmds - 16; // 最后一个 load command 是 LC_CODE_SIGNATURE
@@ -282,10 +284,13 @@ fn 原生AOT_MachO确定性与头校验() {
         assert_eq!(u32::from_be_bytes(ba[sig_off + 8..sig_off + 12].try_into().unwrap()), 3, "3 个签名 blob");
         let cd = sig_off + 36;
         assert_eq!(u32::from_be_bytes(ba[cd..cd + 4].try_into().unwrap()), 0xFADE_0C02);
+        assert_eq!(u32::from_be_bytes(ba[cd + 8..cd + 12].try_into().unwrap()), 0x0002_0400);
+        assert_eq!(u32::from_be_bytes(ba[cd + 20..cd + 24].try_into().unwrap()), 88, "v0x20400 头长 88");
         assert_eq!(u32::from_be_bytes(ba[cd + 24..cd + 28].try_into().unwrap()), 2, "nSpecialSlots");
         assert_eq!(u32::from_be_bytes(ba[cd + 32..cd + 36].try_into().unwrap()) as usize, sig_off, "codeLimit");
         assert_eq!(ba[cd + 37], 2, "SHA-256");
         assert_eq!(ba[cd + 39], 14, "16KB 页");
+        assert_eq!(u64::from_be_bytes(ba[cd + 80..cd + 88].try_into().unwrap()), 1, "CS_EXECSEG_MAIN_BINARY");
     }
 }
 

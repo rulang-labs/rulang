@@ -27,14 +27,17 @@ jobs:
           ./target/debug/ruc build --native examples/native_bench.ru -o /tmp/bench_macos.out
           chmod +x /tmp/bench_macos.out
           echo "=== verify our adhoc signature ==="
-          codesign --verify --verbose=4 /tmp/bench_macos.out || true
-          echo "=== verify after codesign resign ==="
-          codesign -s - -f /tmp/bench_macos.out
           codesign --verify --verbose=4 /tmp/bench_macos.out
-          echo "=== run ==="
+          echo "=== run our binary ==="
           /tmp/bench_macos.out > /tmp/bench_macos.native || { echo "exit=$?"; exit 1; }
           ./target/debug/ruc run examples/native_bench.ru > /tmp/bench_macos.vm
           cmp /tmp/bench_macos.vm /tmp/bench_macos.native
+          echo "=== run after codesign resign ==="
+          cp /tmp/bench_macos.out /tmp/bench_macos.resign
+          codesign -s - -f /tmp/bench_macos.resign
+          codesign --verify --verbose=4 /tmp/bench_macos.resign
+          /tmp/bench_macos.resign > /tmp/bench_macos.native2 || { echo "exit=$?"; exit 1; }
+          cmp /tmp/bench_macos.vm /tmp/bench_macos.native2
 
       - name: Rust 集成测试
         run: cargo test --offline
