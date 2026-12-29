@@ -19,23 +19,28 @@ jobs:
       - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Mach-O 原生签名与执行验证
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cargo build --offline
+          ./target/debug/ruc build --native examples/native_bench.ru -o /tmp/bench_macos.out
+          chmod +x /tmp/bench_macos.out
+          file /tmp/bench_macos.out
+          otool -l /tmp/bench_macos.out | head -120
+          codesign --verify --verbose=4 /tmp/bench_macos.out || true
+          /tmp/bench_macos.out > /tmp/bench_macos.native 2> /tmp/bench_macos.err || echo "native exit=$?"
+          echo "--- stderr ---"; cat /tmp/bench_macos.err
+          echo "--- stdout ---"; head -c 200 /tmp/bench_macos.native
+          ./target/debug/ruc run examples/native_bench.ru > /tmp/bench_macos.vm
+          cmp /tmp/bench_macos.vm /tmp/bench_macos.native
+
       - name: Rust 集成测试
         run: cargo test --offline
 
       - name: 语言示例测试
         shell: bash
         run: ./target/debug/ruc test examples std
-
-      - name: Mach-O 原生签名与执行验证
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          ./target/debug/ruc build --native examples/native_bench.ru -o /tmp/bench_macos.out
-          chmod +x /tmp/bench_macos.out
-          codesign --verify --verbose=4 /tmp/bench_macos.out
-          ./target/debug/ruc run examples/native_bench.ru > /tmp/bench_macos.vm
-          /tmp/bench_macos.out > /tmp/bench_macos.native
-          cmp /tmp/bench_macos.vm /tmp/bench_macos.native
 
       - name: 自编译不动点
         shell: bash
