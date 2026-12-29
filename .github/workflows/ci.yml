@@ -59,6 +59,12 @@ jobs:
           codesign --verify --strict --verbose=6 /tmp/bench_macos.pad || true
           cp /tmp/bench_macos.pad /tmp/bench_macos.out
           ./target/debug/ruc run examples/native_bench.ru > /tmp/bench_macos.vm
+          codesign -s - -f /tmp/bench_macos.out
+          echo "=== dyld diagnostics ==="
+          DYLD_PRINT_DIAGNOSTICS=1 DYLD_PRINT_LIBRARIES=1 DYLD_PRINT_SEGMENTS=1 /tmp/bench_macos.out > /tmp/bench_macos.native 2> /tmp/bench_macos.err || echo "native exit=$?"
+          cat /tmp/bench_macos.err
+          echo "=== stdout ==="
+          head -c 200 /tmp/bench_macos.native
           /tmp/bench_macos.out > /tmp/bench_macos.native || { echo "native exit=$?"; otool -l /tmp/bench_macos.out | head -160; exit 1; }
           cmp /tmp/bench_macos.vm /tmp/bench_macos.native
 
