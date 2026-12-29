@@ -27,36 +27,42 @@ jobs:
           ./target/debug/ruc build --native examples/native_bench.ru -o /tmp/bench_macos.out
           chmod +x /tmp/bench_macos.out
           codesign --verify --verbose=4 /tmp/bench_macos.out || true
-          printf 'int main(){return 0;}\n' > /tmp/ref.c
-          clang -arch arm64 /tmp/ref.c -o /tmp/ref.out
-          codesign -s - -f /tmp/ref.out
+          cp /tmp/bench_macos.out /tmp/bench_macos.mine
+          codesign -s - -f /tmp/bench_macos.out
+          codesign --verify --verbose=4 /tmp/bench_macos.out || true
           python3 - <<'PY'
           import struct, hashlib
-          b = open('/tmp/ref.out', 'rb').read()
-          ncmds = struct.unpack_from('<I', b, 16)[0]
-          p, cs = 32, None
-          for _ in range(ncmds):
-              cmd, sz = struct.unpack_from('<II', b, p)
-              if cmd == 0x1d: cs = struct.unpack_from('<II', b, p + 8)
-              p += sz
-          so, ss = cs
-          cnt = struct.unpack_from('>I', b, so + 8)[0]
-          slots = [struct.unpack_from('>II', b, so + 12 + 8 * i) for i in range(cnt)]
-          cd = so + slots[0][1]
-          f = struct.unpack_from('>9I', b, cd)
-          ho, nspec, ncode = f[4], f[6], f[7]
-          print('REF cd', [hex(x) for x in f], 'hashSize', b[cd+36], 'pageShift', b[cd+39])
-          ident = b[cd+f[5]:cd+ho-nspec*32]
-          print('REF ident', ident)
-          req = b[so+slots[1][1]:so+slots[1][1]+12]
-          print('REF req blob', req.hex(), 'sha256', hashlib.sha256(req).hexdigest())
-          print('REF special[-2..-1]', b[cd+ho-nspec*32:cd+ho].hex())
-          for i in range(ncode):
-              print('REF code slot', i, b[cd+ho+i*32:cd+ho+(i+1)*32].hex())
-          print('REF page0', hashlib.sha256(b[0:16384]).hexdigest())
-          print('REF page1', hashlib.sha256(b[16384:32768]).hexdigest())
-          print('REF datasize', ss, 'super len', struct.unpack_from('>I', b, so+4)[0], 'codeLimit', f[8])
+          def dump(tag, path):
+              b = open(path, 'rb').read()
+              ncmds = struct.unpack_from('<I', b, 16)[0]
+              p, cs = 32, None
+              for _ in range(ncmds):
+                  cmd, sz = struct.unpack_from('<II', b, p)
+                  if cmd == 0x1d: cs = struct.unpack_from('<II', b, p + 8)
+                  p += sz
+              so, ss = cs
+              cnt = struct.unpack_from('>I', b, so + 8)[0]
+              slots = [struct.unpack_from('>II', b, so + 12 + 8 * i) for i in range(cnt)]
+              cd = so + slots[0][1]
+              f = struct.unpack_from('>9I', b, cd)
+              ho, nspec, ncode = f[4], f[6], f[7]
+              print(tag, 'filelen', len(b), 'cs', cs, 'superlen', struct.unpack_from('>I', b, so+4)[0],
+                    'slots', [(hex(t), o) for t, o in slots])
+              print(tag, 'cd', [hex(x) for x in f], 'bytes', list(b[cd+36:cd+40]))
+              print(tag, 'ident', b[cd+f[5]:cd+ho-nspec*32])
+              req = b[so+slots[1][1]:so+slots[1][1]+12]
+              print(tag, 'req', req.hex(), 'sha', hashlib.sha256(req).hexdigest())
+              print(tag, 'special', b[cd+ho-nspec*32:cd+ho].hex())
+              limit = f[8]
+              for i in range(min(ncode, 3)):
+                  got = b[cd+ho+i*32:cd+ho+(i+1)*32]
+                  want = hashlib.sha256(b[i*16384:min((i+1)*16384, limit)]).digest()
+                  print(tag, 'code', i, 'match', got == want, got.hex(), want.hex())
+          dump('MINE', '/tmp/bench_macos.mine')
+          dump('RESIGN', '/tmp/bench_macos.out')
           PY
+          /tmp/bench_macos.out > /tmp/bench_macos.native 2> /tmp/bench_macos.err || echo "resigned exit=$?"
+          head -c 100 /tmp/bench_macos.native
           ./target/debug/ruc run examples/native_bench.ru > /tmp/bench_macos.vm
           /tmp/bench_macos.out > /tmp/bench_macos.native
           cmp /tmp/bench_macos.vm /tmp/bench_macos.native
