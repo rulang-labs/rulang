@@ -563,3 +563,31 @@ fn main() {
     assert!(out0.contains("全局=5,7,值!!,7"), "{}", out0);
     assert!(out0.contains("数字=1041中中"), "{}", out0);
 }
+
+#[test]
+fn Stage1中文语义诊断() {
+    let stage1 = root().join(".ruc").join("test").join("stage1_diag_test.rubc");
+    let (ok, _, err) = run_cli(&["build", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]);
+    assert!(ok, "构建 Stage1 失败：{}", err);
+    let cases: &[(&str, &str, &str)] = &[
+        ("stage1_bad_var.ru", "fn main() { println(未知变量); }\n", "未定义的变量 `未知变量`"),
+        ("stage1_bad_type.ru", "fn main() { let x: int = \"文字\"; }\n", "标注为 `int`"),
+        ("stage1_bad_arity.ru", "fn f(a: int) -> int { return a; }\nfn main() { f(); }\n", "需要 1 个参数，实际给了 0"),
+        ("stage1_bad_fn.ru", "fn main() { 不存在(); }\n", "未定义的函数 `不存在`"),
+        ("stage1_bad_mod.ru", "use foo::bar;\nfn main() {}\n", "未知标准库模块"),
+        ("stage1_bad_ret.ru", "fn f() -> int { let x = 1; }\nfn main() {}\n", "没有 `return`"),
+    ];
+    for (name, src, needle) in cases {
+        let p = temp_file(name, src);
+        let out_bc = root().join(".ruc").join("test").join(name.replace(".ru", ".rubc"));
+        let _ = fs::remove_file(&out_bc);
+        let (ok, out, err) = run_cli(&[
+            "run-bc", stage1.to_str().unwrap(), "--", p.to_str().unwrap(), out_bc.to_str().unwrap(),
+        ]);
+        let all = format!("{}{}", out, err);
+        assert!(!ok, "Stage1 应拒绝非法源码 {}：{}", name, all);
+        assert!(all.contains("错误：第 "), "诊断应带中文行列 {}：{}", name, all);
+        assert!(all.contains(needle), "诊断应说明原因 {}：{}", name, all);
+        assert!(!out_bc.exists(), "诊断失败时不应写出字节码 {}", name);
+    }
+}
