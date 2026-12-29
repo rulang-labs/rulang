@@ -35,11 +35,17 @@ pub struct PeBuilder {
     pub text: Vec<u8>,
     pub data: Vec<u8>,
     pub entry_offset: usize,
+    /// COFF Machine：0x8664 = AMD64，0xAA64 = ARM64
+    pub machine: u16,
 }
 
 impl PeBuilder {
-    pub fn new() -> Self {
-        let mut b = Self { text: Vec::new(), data: Vec::new(), entry_offset: 0 };
+    pub fn new() -> Self { Self::for_machine(0x8664) }
+
+    pub fn for_aarch64() -> Self { Self::for_machine(0xAA64) }
+
+    pub fn for_machine(machine: u16) -> Self {
+        let mut b = Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, machine };
         let mut cur = HINT_OFF;
         let mut hints = Vec::new();
         for name in IMPORTS {
@@ -108,7 +114,7 @@ impl PeBuilder {
         out[0x80..0x84].copy_from_slice(b"PE\0\0");
 
         let p = 0x84usize;
-        put_u16(&mut out, p, 0x8664);
+        put_u16(&mut out, p, self.machine);
         put_u16(&mut out, p + 2, 2);
         put_u16(&mut out, p + 16, 0xF0);
         put_u16(&mut out, p + 18, 0x0022);

@@ -12,12 +12,14 @@
 //!   ruc new <工程名>
 //!   ruc self-host
 
+mod arm64;
 mod ast;
 mod bc;
 mod codegen;
 mod daemon;
 mod elf64;
 mod ir_dump;
+mod mc;
 mod lexer;
 mod native;
 mod native_rt;
@@ -45,7 +47,8 @@ fn usage() {
     println!("ruc —— rulang 自举编译器（.ru）");
     println!("  ruc run <file.ru> [--emit out.rubc] [-- args...]   编译并运行");
     println!("  ruc build <file.ru> [-o out.rubc]                   生成字节码");
-    println!("  ruc build --native [--target windows|linux] <file.ru> [-o out]  直接生成 x86-64 原生程序（零外部工具链）");
+    println!("  ruc build --native [--target <平台>] <file.ru> [-o out]          生成原生程序（零外部工具链）");
+    println!("      平台：windows / linux / linux-aarch64 / windows-aarch64（默认当前主机）");
     println!("  ruc run-bc <file.rubc> [args...]                    运行字节码");
     println!("  ruc check <file.ru>                                 仅做检查");
     println!("  ruc ir <file.ru> [--json] [--symbols]               导出 Token/AST/IR");
@@ -180,7 +183,7 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
         if x == "--target" { skip = true; continue; }
         rest.push(x.clone());
     }
-    let file = rest.first().ok_or("用法：ruc build [--native] [--target windows|linux] <file.ru> [-o out]")?;
+    let file = rest.first().ok_or("用法：ruc build [--native] [--target windows|linux|linux-aarch64|windows-aarch64] <file.ru> [-o out]")?;
     let default_ext = if native { target.default_ext() } else { "rubc" };
     let mut out = Path::new(file).with_extension(default_ext).to_string_lossy().to_string();
     if let Some(p) = rest.iter().position(|x| x == "-o" || x == "--output") {

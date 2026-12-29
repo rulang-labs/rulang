@@ -29,3 +29,19 @@ jobs:
       - name: 自编译不动点
         shell: bash
         run: ./target/debug/ruc self-host
+
+  linux-aarch64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      # 在真实 ARM64 内核上执行交叉生成的静态 PIE ELF，验证与 VM 输出逐字节一致
+      - name: ARM64 集成测试
+        run: cargo test --offline
+
+      - name: 语言示例测试
+        shell: bash
+        run: ./target/debug/ruc test examples std

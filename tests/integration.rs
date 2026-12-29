@@ -217,6 +217,62 @@ fn 原生AOT_Linux与VM输出逐字节一致() {
 }
 
 #[test]
+fn 原生AOT_Linux_AArch64_ELF确定性与头校验() {
+    let src = root().join("examples").join("native_bench.ru");
+    let a = root().join(".ruc").join("test").join("a_aarch64.elf");
+    let b = root().join(".ruc").join("test").join("b_aarch64.elf");
+    fs::create_dir_all(a.parent().unwrap()).unwrap();
+    for out in [&a, &b] {
+        assert!(run_cli(&["build", "--native", "--target", "linux-aarch64",
+            src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    }
+    let ba = fs::read(&a).unwrap();
+    let bb = fs::read(&b).unwrap();
+    assert_eq!(ba, bb, "同一源码必须产出逐字节一致的 AArch64 ELF64");
+    assert_eq!(&ba[..4], b"\x7FELF");
+    assert_eq!(ba[4], 2, "ELFCLASS64");
+    assert_eq!(u16::from_le_bytes([ba[16], ba[17]]), 3, "ET_DYN 静态 PIE");
+    assert_eq!(u16::from_le_bytes([ba[18], ba[19]]), 183, "EM_AARCH64");
+    assert_eq!(u64::from_le_bytes(ba[24..32].try_into().unwrap()), 0x10000, "entry");
+    assert_eq!(u64::from_le_bytes(ba[64 + 48..64 + 56].try_into().unwrap()), 0x10000, "p_align 64KB");
+}
+
+#[test]
+fn 原生AOT_Windows_AArch64_PE确定性与头校验() {
+    let src = root().join("examples").join("native_bench.ru");
+    let a = root().join(".ruc").join("test").join("a_aarch64.exe");
+    let b = root().join(".ruc").join("test").join("b_aarch64.exe");
+    fs::create_dir_all(a.parent().unwrap()).unwrap();
+    for out in [&a, &b] {
+        assert!(run_cli(&["build", "--native", "--target", "windows-aarch64",
+            src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    }
+    let ba = fs::read(&a).unwrap();
+    let bb = fs::read(&b).unwrap();
+    assert_eq!(ba, bb, "同一源码必须产出逐字节一致的 ARM64 PE64");
+    assert_eq!(&ba[..2], b"MZ");
+    assert_eq!(u16::from_le_bytes([ba[0x84], ba[0x85]]), 0xAA64, "IMAGE_FILE_MACHINE_ARM64");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn 原生AOT_Linux_AArch64与VM输出逐字节一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = root().join("examples").join("native_bench.ru");
+    let out = root().join(".ruc").join("test").join("native_bench_aarch64");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    assert!(run_cli(&["build", "--native", "--target", "linux-aarch64",
+        src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let vm = Command::new(bin()).current_dir(root())
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(vm.status.success() && native.status.success(),
+        "native status={:?}", native.status);
+    assert_eq!(vm.stdout, native.stdout, "AArch64 原生 AOT 与 VM 输出必须逐字节一致");
+}
+
+#[test]
 fn 原生AOT静态诊断() {
     let p = temp_file("native_unsupported.ru", "fn main() { let xs = [1, 2, 3]; println(str(len(xs))); }");
     let exe = p.with_extension("exe");

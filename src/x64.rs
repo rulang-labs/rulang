@@ -6,6 +6,8 @@
 //!   因此 PE64 无需重定位表，加载基址变化也不影响正确性。
 //! - 跳转/调用先发出 4 字节占位，再由 `patch_rel32` 回填相对偏移。
 
+use crate::mc::{MachineCode, Cond, NREG};
+
 /// 64 位通用寄存器编号（x86-64 ModRM 编码）。
 pub const RAX: u8 = 0;
 pub const RCX: u8 = 1;
@@ -26,6 +28,7 @@ pub const R15: u8 = 15;
 
 /// 条件跳转码（与 x86 `cc` 字段一致）。
 pub const CC_O: u8 = 0x0;
+pub const CC_NO: u8 = 0x1;
 pub const CC_B: u8 = 0x2;   // 无符号小于 / 负号位（jb / js）
 pub const CC_AE: u8 = 0x3;
 pub const CC_E: u8 = 0x4;
@@ -166,6 +169,7 @@ impl Asm {
     }
 
     /// 32 位 test（不带 REX.W）。
+    #[allow(dead_code)]
     pub fn test_r32_r32(&mut self, a: u8, b: u8) {
         let rex = 0x40 | (((b >> 3) & 1) << 2) | ((a >> 3) & 1);
         if rex != 0x40 { self.buf.push(rex); }
@@ -174,6 +178,7 @@ impl Asm {
     }
 
     /// mov r32, imm32（无符号/有符号原样写入，高 32 位清零）。
+    #[allow(dead_code)]
     pub fn mov_r32_imm32(&mut self, dst: u8, imm: u32) {
         if dst >= 8 { self.buf.push(0x41); }
         self.buf.push(0xB8 | (dst & 7));
@@ -448,6 +453,7 @@ impl Asm {
     }
 
     /// cmp qword [rsp + disp8], imm32。
+    #[allow(dead_code)]
     pub fn cmp_rsp_imm32(&mut self, disp8: i8, imm: i32) {
         self.op_group_mem_disp8(0x81, 7, RSP, disp8, None);
         self.buf.extend_from_slice(&imm.to_le_bytes());
@@ -466,10 +472,231 @@ impl Asm {
     /// 回填 rel32：`target_rel - (patch + 4)`，其中 target_rel 是目标相对本段起点的
     /// 有符号偏移，patch 是 4 字节偏移字段相对本段起点的位置。
     /// 由编译器内部生成的固定偏移，越界属于内部错误，直接断言。
+    #[allow(dead_code)]
     pub fn patch_rel32(&mut self, patch: usize, target_rel: i64) {
         let delta = target_rel - (patch as i64 + 4);
         let rel = i32::try_from(delta).expect("原生代码跳转距离超过 ±2GB");
         assert!(patch + 4 <= self.buf.len(), "原生代码回填位置越界");
         self.buf[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+}
+
+// ---- 平台无关 MachineCode 接口实现 ----
+
+const X64_REGS: [u8; NREG] = [
+    RCX, RDX, R8, R9, RAX,      // A0..A3, RET
+    R10, R11, R12, R13, RBX,    // T0..T4
+    RSI, RDI, R14, R15,         // T5..T8
+    RBP, RSP,                   // FP, SP
+    RCX, RDX, R8, R9, R10, R11, // ARG0..ARG5（Win64 前 4 个有效）
+    RDI, RSI, RDX, RCX, R8, R9, // SYSV_ARG0..ARG5（SysV Linux / syscall 参数）
+    RAX,                        // SYSCALL_NUM
+];
+
+#[inline]
+fn phys(r: u8) -> u8 { X64_REGS[r as usize] }
+
+fn x64_cc(cc: Cond) -> u8 {
+    match cc {
+        Cond::Eq => CC_E,
+        Cond::Ne => CC_NE,
+        Cond::Lt => CC_L,
+        Cond::Ge => CC_GE,
+        Cond::Le => CC_LE,
+        Cond::Gt => CC_G,
+        Cond::Ult => CC_B,
+        Cond::Uge => CC_AE,
+        Cond::Ugt => CC_A,
+        Cond::Ule => CC_BE,
+        Cond::Vs => CC_O,
+        Cond::Vc => CC_NO,
+    }
+}
+
+#[allow(dead_code)]
+impl MachineCode for Asm {
+    const LINUX_SYS_WRITE: i32 = 1;
+    const LINUX_SYS_EXIT: i32 = 60;
+    const SLOT_SIZE: i32 = 8;
+    fn new() -> Self { Asm::new() }
+    fn pos(&self) -> usize { Asm::pos(self) }
+    fn buf(&self) -> &[u8] { &self.buf }
+
+    fn nop(&mut self) { Asm::nop(self); }
+    fn ret(&mut self) { Asm::ret(self); }
+    fn push(&mut self, r: u8) { Asm::push(self, phys(r)); }
+    fn pop(&mut self, r: u8) { Asm::pop(self, phys(r)); }
+    fn enter_frame(&mut self, frame_size: i32) {
+        Asm::push(self, RBP);
+        Asm::mov_rr(self, RBP, RSP);
+        if frame_size != 0 { Asm::sub_rsp(self, frame_size); }
+    }
+    fn leave_frame(&mut self, frame_size: i32) {
+        if frame_size != 0 { Asm::add_rsp(self, frame_size); }
+        Asm::pop(self, RBP);
+    }
+
+    fn mov_rr(&mut self, dst: u8, src: u8) { Asm::mov_rr(self, phys(dst), phys(src)); }
+    fn clear_r(&mut self, dst: u8) { Asm::xor_r32_r32(self, phys(dst), phys(dst)); }
+    fn mov_imm32(&mut self, dst: u8, imm: i32) { Asm::mov_r_imm32(self, phys(dst), imm); }
+    fn mov_imm64(&mut self, dst: u8, imm: u64) { Asm::mov_r_imm64(self, phys(dst), imm); }
+
+    fn load_base(&mut self, dst: u8, base: u8, disp: i32) {
+        Asm::load(self, phys(dst), phys(base), disp);
+    }
+    fn store_base(&mut self, base: u8, disp: i32, src: u8) {
+        Asm::mov_mem_r(self, phys(base), disp, phys(src));
+    }
+    fn load_sp(&mut self, dst: u8, disp: i32) { Asm::load_rsp(self, phys(dst), disp as i8); }
+    fn store_sp(&mut self, disp: i32, src: u8) { Asm::store_rsp(self, phys(src), disp as i8); }
+
+    fn load_indexed(&mut self, dst: u8, base: u8, index: u8, scale: u8) {
+        Asm::load_indexed(self, phys(dst), phys(base), phys(index), scale);
+    }
+    fn store_indexed(&mut self, base: u8, index: u8, scale: u8, src: u8) {
+        Asm::store_indexed(self, phys(base), phys(index), scale, phys(src));
+    }
+    fn loadzx_byte_indexed(&mut self, dst: u8, base: u8, index: u8) {
+        Asm::loadzx_byte_indexed(self, phys(dst), phys(base), phys(index));
+    }
+    fn store_byte(&mut self, base: u8, disp: i32, src: u8) {
+        Asm::store_m8_r(self, phys(base), disp as i8, phys(src));
+    }
+    fn store_byte_imm(&mut self, base: u8, imm: u8) {
+        Asm::mov_m8_imm(self, phys(base), imm);
+    }
+
+    fn add_rr(&mut self, dst: u8, src: u8) { Asm::add_rr(self, phys(dst), phys(src)); }
+    fn sub_rr(&mut self, dst: u8, src: u8) { Asm::sub_rr(self, phys(dst), phys(src)); }
+    fn imul_rr(&mut self, dst: u8, src: u8) { Asm::imul_rr(self, phys(dst), phys(src)); }
+    fn add_checked(&mut self, dst: u8, src: u8) -> usize {
+        Asm::add_rr(self, phys(dst), phys(src));
+        Asm::jcc_rel32(self, CC_O)
+    }
+    fn sub_checked(&mut self, dst: u8, src: u8) -> usize {
+        Asm::sub_rr(self, phys(dst), phys(src));
+        Asm::jcc_rel32(self, CC_O)
+    }
+    fn imul_checked(&mut self, dst: u8, src: u8) -> usize {
+        Asm::imul_rr(self, phys(dst), phys(src));
+        Asm::jcc_rel32(self, CC_O)
+    }
+    fn neg_checked(&mut self, dst: u8) -> usize {
+        Asm::neg_r(self, phys(dst));
+        Asm::jcc_rel32(self, CC_O)
+    }
+    fn and_rr(&mut self, dst: u8, src: u8) { Asm::and_rr(self, phys(dst), phys(src)); }
+    fn xor_rr(&mut self, dst: u8, src: u8) { Asm::xor_rr(self, phys(dst), phys(src)); }
+    fn test_rr(&mut self, a: u8, b: u8) { Asm::test_rr(self, phys(a), phys(b)); }
+    fn cmp_rr(&mut self, a: u8, b: u8) { Asm::cmp_rr(self, phys(a), phys(b)); }
+    fn cmp_imm(&mut self, r: u8, imm: i32) { Asm::cmp_r_imm32(self, phys(r), imm); }
+    fn cmp_mem_disp8_imm32(&mut self, base: u8, disp8: i8, imm: i32) {
+        Asm::cmp_mem_disp8_imm32(self, phys(base), disp8, imm);
+    }
+    fn inc_mem_disp8(&mut self, base: u8, disp8: i8) {
+        Asm::op_group_mem_disp8(self, 0xFF, 0, phys(base), disp8, None);
+    }
+    fn dec_mem_disp8(&mut self, base: u8, disp8: i8) {
+        Asm::op_group_mem_disp8(self, 0xFF, 1, phys(base), disp8, None);
+    }
+    fn inc_r(&mut self, r: u8) { Asm::inc_r(self, phys(r)); }
+    fn dec_r(&mut self, r: u8) { Asm::dec_r(self, phys(r)); }
+    fn neg_r(&mut self, r: u8) { Asm::neg_r(self, phys(r)); }
+    fn add_mem_indexed_r(&mut self, base: u8, index: u8, scale: u8, src: u8) {
+        Asm::add_mem_indexed_r(self, phys(base), phys(index), scale, phys(src));
+    }
+    fn add_u8_imm8(&mut self, r: u8, imm: u8) { Asm::add_r8_imm8(self, phys(r), imm); }
+    fn and_u8_imm8(&mut self, r: u8, imm: u8) { Asm::and_r8_imm8(self, phys(r), imm); }
+
+    fn setcc(&mut self, cc: Cond, dst: u8) {
+        let p = phys(dst);
+        Asm::setcc_r8(self, x64_cc(cc), p);
+        Asm::movzx_r_r8(self, p, p);
+    }
+
+    fn div_u(&mut self, dividend: u8, divisor: u8, quotient: u8, remainder: u8) {
+        // rax/rdx 会被 div 覆盖；用 r11 作除数、r10/r12 暂存商与余数，
+        // 这样当 divisor 本身是 r11（如 i64_to_str 的常量 10）时循环内不会被破坏。
+        Asm::push(self, RAX);
+        Asm::push(self, RDX);
+        Asm::mov_rr(self, R11, phys(divisor));
+        Asm::mov_rr(self, RAX, phys(dividend));
+        Asm::xor_r32_r32(self, RDX, RDX);
+        Asm::div_r(self, R11);
+        Asm::mov_rr(self, R10, RAX);
+        Asm::mov_rr(self, R12, RDX);
+        Asm::pop(self, RDX);
+        Asm::pop(self, RAX);
+        Asm::mov_rr(self, phys(quotient), R10);
+        Asm::mov_rr(self, phys(remainder), R12);
+    }
+
+    fn div_s(&mut self, dividend: u8, divisor: u8, quotient: u8, remainder: u8) {
+        Asm::push(self, RAX);
+        Asm::push(self, RDX);
+        Asm::mov_rr(self, R11, phys(divisor));
+        Asm::mov_rr(self, RAX, phys(dividend));
+        Asm::cqo(self);
+        Asm::idiv_r(self, R11);
+        Asm::mov_rr(self, R10, RAX);
+        Asm::mov_rr(self, R12, RDX);
+        Asm::pop(self, RDX);
+        Asm::pop(self, RAX);
+        Asm::mov_rr(self, phys(quotient), R10);
+        Asm::mov_rr(self, phys(remainder), R12);
+    }
+
+    fn copy_bytes(&mut self, dst: u8, src: u8, len: u8) {
+        Asm::push(self, RCX);
+        Asm::push(self, RSI);
+        Asm::push(self, RDI);
+        Asm::push(self, R10);
+        Asm::push(self, R11);
+        Asm::push(self, R12);
+        Asm::mov_rr(self, R10, phys(dst));
+        Asm::mov_rr(self, R11, phys(src));
+        Asm::mov_rr(self, R12, phys(len));
+        Asm::mov_rr(self, RDI, R10);
+        Asm::mov_rr(self, RSI, R11);
+        Asm::mov_rr(self, RCX, R12);
+        Asm::rep_movsb(self);
+        Asm::pop(self, R12);
+        Asm::pop(self, R11);
+        Asm::pop(self, R10);
+        Asm::pop(self, RDI);
+        Asm::pop(self, RSI);
+        Asm::pop(self, RCX);
+    }
+
+    fn and_sp_16(&mut self) { Asm::and_rsp_16(self); }
+    fn sub_sp(&mut self, imm: i32) { Asm::sub_rsp(self, imm); }
+    fn add_sp(&mut self, imm: i32) { Asm::add_rsp(self, imm); }
+    fn syscall(&mut self) { Asm::syscall(self); }
+
+    fn lea_data(&mut self, dst: u8, _target_rva: usize, _from_rva: usize) -> usize {
+        Asm::lea_r_rip(self, phys(dst))
+    }
+    fn patch_data(&mut self, patch: usize, target_rva: usize, from_rva: usize) {
+        let rel = (target_rva as i64 - (from_rva + patch + 4) as i64) as i32;
+        self.buf[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+    fn call_indirect_data(&mut self, _target_rva: usize, _from_rva: usize) -> usize {
+        Asm::call_rip(self)
+    }
+    fn patch_indirect_data(&mut self, patch: usize, target_rva: usize, from_rva: usize) {
+        self.patch_data(patch, target_rva, from_rva);
+    }
+
+    fn call(&mut self) -> usize { Asm::call_rel32(self) }
+    fn jmp(&mut self) -> usize { Asm::jmp_rel32(self) }
+    fn jcc(&mut self, cc: Cond) -> usize { Asm::jcc_rel32(self, x64_cc(cc)) }
+    fn patch_branch(&mut self, patch: usize, target_off: i64) {
+        Self::patch_code(&mut self.buf, patch, target_off);
+    }
+    fn patch_code(buf: &mut [u8], patch: usize, target_off: i64) {
+        let delta = target_off - (patch as i64 + 4);
+        let rel = i32::try_from(delta).expect("原生代码跳转距离超过 ±2GB");
+        assert!(patch + 4 <= buf.len(), "原生代码回填位置越界");
+        buf[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
     }
 }

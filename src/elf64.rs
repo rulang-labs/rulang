@@ -1,30 +1,61 @@
-//! 零依赖 Linux x86-64 ELF64 静态 PIE 映像生成器。
+//! 零依赖 Linux ELF64 静态 PIE 映像生成器（x86-64 / AArch64）。
 //!
 //! - `ET_DYN` 无解释器、无 `.dynamic`、无 libc，内核直接加载并启用 ASLR；
-//! - 两个 `PT_LOAD` 段：`.text`（R+X）与 `.data`（R+W），均按 4 KB 对齐；
-//! - `.text` 固定相对基址 `0x1000`、`.data` 固定相对基址 `0x10000`，
-//!   因此所有 RIP 相对引用可在代码生成当下直接回填，与 PE64 共用同一套布局常量；
+//! - 两个 `PT_LOAD` 段：`.text`（R+X）与 `.data`（R+W）；
+//! - `e_machine` 与段对齐随 CPU 变化：x86-64 用 4 KB 页，AArch64 用 64 KB
+//!   以兼容 4 KB / 16 KB / 64 KB 页的常见 ARM64 Linux 内核；
+//! - `.text` 与 `.data` 的 RVA 在构造期固定，所有 PC 相对引用当下即可回填；
 //! - 时间戳与绝对路径均不写入，逐字节可复现。
 
 use crate::target::Image;
 
-const PAGE: usize = 0x1000;
 const EHDR_SIZE: usize = 64;
 const PHDR_SIZE: usize = 56;
 const PHNUM: usize = 2;
-pub const TEXT_RVA: usize = PAGE;
+
+#[allow(dead_code)]
+pub const TEXT_RVA: usize = 0x1000;
+#[allow(dead_code)]
 pub const DATA_RVA: usize = 0x10000;
-const TEXT_VSIZE: usize = 0xE000; // 56 KB 虚拟代码空间，留足与 .data 的空洞
+
+#[derive(Clone, Copy, Debug)]
+pub struct ElfLayout {
+    pub machine: u16,
+    pub align: usize,
+    pub text_rva: usize,
+    pub data_rva: usize,
+    pub text_vsize: usize,
+}
+
+pub const LAYOUT_X86_64: ElfLayout = ElfLayout {
+    machine: 62,       // EM_X86_64
+    align: 0x1000,
+    text_rva: 0x1000,
+    data_rva: 0x10000,
+    text_vsize: 0xE000,
+};
+
+pub const LAYOUT_AARCH64: ElfLayout = ElfLayout {
+    machine: 183,      // EM_AARCH64
+    align: 0x10000,    // 兼容 64 KB 页内核
+    text_rva: 0x10000,
+    data_rva: 0x30000,
+    text_vsize: 0x1E000,
+};
 
 pub struct Elf64Builder {
     pub text: Vec<u8>,
     pub data: Vec<u8>,
     pub entry_offset: usize,
+    pub layout: ElfLayout,
 }
 
 impl Elf64Builder {
-    pub fn new() -> Self {
-        Self { text: Vec::new(), data: Vec::new(), entry_offset: 0 }
+    pub fn new() -> Self { Self::with_layout(LAYOUT_X86_64) }
+    pub fn for_aarch64() -> Self { Self::with_layout(LAYOUT_AARCH64) }
+
+    pub fn with_layout(layout: ElfLayout) -> Self {
+        Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, layout }
     }
 
     pub fn align_data(&mut self, align: usize) -> usize {
@@ -46,13 +77,14 @@ impl Elf64Builder {
     }
 
     pub fn build(&self) -> Result<Vec<u8>, String> {
-        if self.text.len() > TEXT_VSIZE {
-            return Err("原生代码超过 56 KB 的 .text 虚拟容量".to_string());
+        let l = self.layout;
+        if self.text.len() > l.text_vsize {
+            return Err("原生代码超过 .text 虚拟容量".to_string());
         }
-        let data_off = TEXT_RVA + align_up(self.text.len(), PAGE);
-        let data_vsize = align_up(self.data.len(), PAGE);
-        let text_filesz = TEXT_RVA + self.text.len();
-        let text_memsz = align_up(text_filesz, PAGE);
+        let data_off = l.text_rva + align_up(self.text.len(), l.align);
+        let data_vsize = align_up(self.data.len(), l.align);
+        let text_filesz = l.text_rva + self.text.len();
+        let text_memsz = align_up(text_filesz, l.align);
         let mut out = vec![0u8; data_off + data_vsize];
 
         // ELF64 header
@@ -61,20 +93,21 @@ impl Elf64Builder {
         out[5] = 1; // EI_DATA = ELFDATA2LSB
         out[6] = 1; // EI_VERSION
         put_u16(&mut out, 16, 3); // ET_DYN（静态 PIE）
-        put_u16(&mut out, 18, 62); // EM_X86_64
+        put_u16(&mut out, 18, l.machine);
         put_u32(&mut out, 20, 1);
-        put_u64(&mut out, 24, (TEXT_RVA + self.entry_offset) as u64);
+        put_u64(&mut out, 24, (l.text_rva + self.entry_offset) as u64);
         put_u64(&mut out, 32, EHDR_SIZE as u64); // e_phoff
         put_u16(&mut out, 52, EHDR_SIZE as u16);
         put_u16(&mut out, 54, PHDR_SIZE as u16);
         put_u16(&mut out, 56, PHNUM as u16);
 
         // PT_LOAD #1：R+X，覆盖 ELF 头与 .text
-        write_phdr(&mut out, EHDR_SIZE, 1, 5, 0, 0, text_filesz, text_memsz);
+        write_phdr(&mut out, EHDR_SIZE, 1, 5, 0, 0, text_filesz, text_memsz, l.align);
         // PT_LOAD #2：R+W，覆盖 .data
-        write_phdr(&mut out, EHDR_SIZE + PHDR_SIZE, 1, 6, data_off, DATA_RVA, self.data.len(), data_vsize);
+        write_phdr(&mut out, EHDR_SIZE + PHDR_SIZE, 1, 6, data_off, l.data_rva,
+            self.data.len(), data_vsize, l.align);
 
-        out[TEXT_RVA..TEXT_RVA + self.text.len()].copy_from_slice(&self.text);
+        out[l.text_rva..l.text_rva + self.text.len()].copy_from_slice(&self.text);
         out[data_off..data_off + self.data.len()].copy_from_slice(&self.data);
         Ok(out)
     }
@@ -85,8 +118,8 @@ impl Image for Elf64Builder {
     fn text_mut(&mut self) -> &mut Vec<u8> { &mut self.text }
     fn data(&self) -> &[u8] { &self.data }
     fn data_mut(&mut self) -> &mut Vec<u8> { &mut self.data }
-    fn text_base(&self) -> usize { TEXT_RVA }
-    fn data_base(&self) -> usize { DATA_RVA }
+    fn text_base(&self) -> usize { self.layout.text_rva }
+    fn data_base(&self) -> usize { self.layout.data_rva }
     fn align_data(&mut self, align: usize) -> usize { Self::align_data(self, align) }
     fn add_data(&mut self, bytes: &[u8]) -> usize { Self::add_data(self, bytes) }
     fn add_u64_slot(&mut self) -> usize { Self::add_u64_slot(self) }
@@ -102,7 +135,7 @@ fn put_u64(b: &mut [u8], p: usize, v: u64) { b[p..p + 8].copy_from_slice(&v.to_l
 fn write_phdr(
     out: &mut [u8], p: usize,
     p_type: u32, p_flags: u32, p_offset: usize, p_vaddr: usize,
-    p_filesz: usize, p_memsz: usize,
+    p_filesz: usize, p_memsz: usize, align: usize,
 ) {
     put_u32(out, p, p_type);
     put_u32(out, p + 4, p_flags);
@@ -111,5 +144,5 @@ fn write_phdr(
     put_u64(out, p + 24, p_vaddr as u64);
     put_u64(out, p + 32, p_filesz as u64);
     put_u64(out, p + 40, p_memsz as u64);
-    put_u64(out, p + 48, PAGE as u64);
+    put_u64(out, p + 48, align as u64);
 }

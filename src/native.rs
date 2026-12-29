@@ -1,4 +1,4 @@
-//! 16B IR → x86-64 原生 AOT 后端（Windows PE64 / Linux ELF64 静态 PIE）。
+//! 16B IR → 原生 AOT 后端（x86-64 / AArch64；PE64 / ELF64 / Mach-O）。
 //!
 //! 与 VM 共用同一份定长 IR，但做更严格的静态验证：
 //! - 每个 PC 的栈深与值类型在编译期唯一确定（栈机抽象解释），
@@ -15,8 +15,9 @@ use crate::native_rt::*;
 use crate::opcode::*;
 use crate::elf64::Elf64Builder;
 use crate::pe::PeBuilder;
+use std::marker::PhantomData;
+use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, FP, T0};
 use crate::target::{lea_data, Image, SysVLinuxAbi, TargetAbi, Win64Abi};
-use crate::x64::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ty { I64, Bool, Str, Unit }
@@ -306,45 +307,44 @@ fn analyze_fn(
 
 // ---- 机器码生成 ----
 
-struct Gen<I: Image, A: TargetAbi> {
+struct Gen<I: Image, A: TargetAbi, M: MachineCode> {
     img: I,
     abi: A,
     rt: RuntimeLayout,
     l: RuntimeLabels,
-    /// 每个函数的入口偏移（在 pe.text 中）
+    _mc: PhantomData<M>,
+    /// 每个函数的入口偏移（相对 .text 起点）
     entries: Vec<usize>,
-    /// 用户函数调用的 rel32 patch 位置与目标函数索引
+    /// 用户函数调用的分支占位位置与目标函数索引
     call_fixups: Vec<(usize, usize)>,
-    /// 函数内跳转的 rel32 patch 位置、函数名与目标 PC
+    /// 函数内跳转的分支占位位置、函数名与目标 PC
     jump_fixups: Vec<(usize, String, usize)>,
-    /// (函数名, PC) → 该指令在 pe.text 中的偏移
+    /// (函数名, PC) → 该指令在 .text 中的偏移
     pc_offsets: HashMap<(String, usize), usize>,
 }
 
-impl<I: Image, A: TargetAbi> Gen<I, A> {
+impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
     fn emit_fn(&mut self, bc: &Bytecode, fi: usize, ft: &FuncTypes) -> Result<(), String> {
         let f = &bc.funcs[fi];
         let locals = f.local_count as usize;
         let frame_size = align16(8 * (locals + ft.max_stack + 1));
         let base = self.img.text().len();
         self.entries[fi] = base;
-        let mut a = Asm::new();
+        let mut a = M::new();
 
-        // 槽地址：locals[i] = [rbp - 8*(1+i)]，operand[sp] = [rbp - 8*(1+locals+sp)]
+        // 槽地址：locals[i] = [FP - 8*(1+i)]，operand[sp] = [FP - 8*(1+locals+sp)]
         let ls = |slot: u16| -> i32 { -8 * (1 + slot as i32) };
         let ss = |sp: usize| -> i32 { -8 * (1 + locals as i32 + sp as i32) };
 
         // prologue
-        a.push(RBP);
-        a.mov_rr(RBP, RSP);
-        a.sub_rsp(frame_size);
+        a.enter_frame(frame_size);
         // 参数寄存器在 call rt_enter 前必须先落槽（caller-saved）。
         let arg_regs = self.abi.arg_regs();
         for i in 0..ft.param_types.len().min(self.abi.reg_arg_count()) {
-            a.mov_mem_r(RBP, ls(i as u16), arg_regs[i]);
+            a.store_base(FP, ls(i as u16), arg_regs[i]);
         }
-        let p = a.call_rel32();
-        a.patch_rel32(p, self.l.enter as i64 - base as i64);
+        let p = a.call();
+        a.patch_branch(p, self.l.enter as i64 - base as i64);
 
         let panic_overflow = self.l.panic_overflow;
 
@@ -365,161 +365,148 @@ impl<I: Image, A: TargetAbi> Gen<I, A> {
                     let c = bc.consts.get(ins.b as usize)
                         .ok_or_else(|| "常量池索引越界".to_string())?;
                     match c {
-                        Const::Int(v) => a.mov_r_imm64(RAX, *v as u64),
-                        Const::Bool(b) => a.mov_r_imm64(RAX, u64::from(*b)),
+                        Const::Int(v) => a.mov_imm64(RET, *v as u64),
+                        Const::Bool(b) => a.mov_imm64(RET, u64::from(*b)),
                         Const::Str(_) => {
                             let id = self.rt.const_str_ids[ins.b as usize]
                                 .ok_or("字符串常量未登记")?;
-                            a.mov_r_imm64(RAX, id as u64);
+                            a.mov_imm64(RET, id as u64);
                         }
                         Const::Bytes(_) => return Err("原生后端不支持 bytes 常量".to_string()),
                     }
-                    a.mov_mem_r(RBP, ss(sp), RAX);
+                    a.store_base(FP, ss(sp), RET);
                 }
                 OP_LOAD => {
                     let slot = ins.a as usize;
                     if slot >= locals {
                         return Err("原生后端局部槽位越界".to_string());
                     }
-                    let ty = if slot < ft.param_types.len() {
-                        ft.param_types[slot]
-                    } else {
-                        Ty::I64 // 局部槽默认 i64；类型冲突已在分析阶段检查
-                    };
-                    let _ = ty;
-                    a.load(RAX, RBP, ls(ins.a));
-                    a.mov_mem_r(RBP, ss(sp), RAX);
+                    a.load_base(RET, FP, ls(ins.a));
+                    a.store_base(FP, ss(sp), RET);
                 }
                 OP_STORE => {
                     if ins.a as usize >= locals { return Err("原生后端局部槽位越界".to_string()); }
-                    a.load(RAX, RBP, ss(sp - 1));
-                    a.mov_mem_r(RBP, ls(ins.a), RAX);
+                    a.load_base(RET, FP, ss(sp - 1));
+                    a.store_base(FP, ls(ins.a), RET);
                 }
                 OP_POP => {}
                 OP_DUP => {
-                    a.load(RAX, RBP, ss(sp - 1));
-                    a.mov_mem_r(RBP, ss(sp), RAX);
+                    a.load_base(RET, FP, ss(sp - 1));
+                    a.store_base(FP, ss(sp), RET);
                 }
                 OP_PUSH_TRUE | OP_PUSH_FALSE => {
-                    a.mov_r_imm64(RAX, u64::from(ins.op == OP_PUSH_TRUE));
-                    a.mov_mem_r(RBP, ss(sp), RAX);
+                    a.mov_imm64(RET, u64::from(ins.op == OP_PUSH_TRUE));
+                    a.store_base(FP, ss(sp), RET);
                 }
                 OP_PUSH_UNIT => {
-                    a.mov_r_imm64(RAX, 0);
-                    a.mov_mem_r(RBP, ss(sp), RAX);
+                    a.mov_imm64(RET, 0);
+                    a.store_base(FP, ss(sp), RET);
                 }
                 OP_ADD => {
                     let b = st[sp - 1];
                     let a_ty = st[sp - 2];
                     if a_ty == Ty::Str || b == Ty::Str {
-                        a.mov_r_imm64(RCX, a_ty.tag());
-                        a.load(RDX, RBP, ss(sp - 2));
-                        a.mov_r_imm64(R8, b.tag());
-                        a.load(R9, RBP, ss(sp - 1));
-                        let p = a.call_rel32(); a.patch_rel32(p, self.l.cat as i64 - base as i64);
+                        a.mov_imm64(A0, a_ty.tag());
+                        a.load_base(A1, FP, ss(sp - 2));
+                        a.mov_imm64(A2, b.tag());
+                        a.load_base(A3, FP, ss(sp - 1));
+                        let p = a.call(); a.patch_branch(p, self.l.cat as i64 - base as i64);
                     } else {
-                        a.load(RAX, RBP, ss(sp - 2));
-                        a.load(RCX, RBP, ss(sp - 1));
-                        a.add_rr(RAX, RCX);
-                        let p = a.jcc_rel32(CC_O);
-                        a.patch_rel32(p, panic_overflow as i64 - base as i64);
+                        a.load_base(RET, FP, ss(sp - 2));
+                        a.load_base(A0, FP, ss(sp - 1));
+                        let p = a.add_checked(RET, A0);
+                        a.patch_branch(p, panic_overflow as i64 - base as i64);
                     }
-                    a.mov_mem_r(RBP, ss(sp - 2), RAX);
+                    a.store_base(FP, ss(sp - 2), RET);
                 }
                 OP_SUB | OP_MUL | OP_DIV | OP_MOD => {
-                    a.load(RAX, RBP, ss(sp - 2));
-                    a.load(RCX, RBP, ss(sp - 1));
+                    a.load_base(RET, FP, ss(sp - 2));
+                    a.load_base(A0, FP, ss(sp - 1));
                     match ins.op {
                         OP_SUB => {
-                            a.sub_rr(RAX, RCX);
-                            let p = a.jcc_rel32(CC_O);
-                            a.patch_rel32(p, self.l.panic_overflow as i64 - base as i64);
+                            let p = a.sub_checked(RET, A0);
+                            a.patch_branch(p, self.l.panic_overflow as i64 - base as i64);
                         }
                         OP_MUL => {
-                            a.imul_rr(RAX, RCX);
-                            let p = a.jcc_rel32(CC_O);
-                            a.patch_rel32(p, self.l.panic_overflow as i64 - base as i64);
+                            let p = a.imul_checked(RET, A0);
+                            a.patch_branch(p, self.l.panic_overflow as i64 - base as i64);
                         }
                         OP_DIV | OP_MOD => {
-                            a.test_rr(RCX, RCX);
-                            let p = a.jcc_rel32(CC_E);
-                            a.patch_rel32(p, self.l.panic_div0 as i64 - base as i64);
-                            // i64::MIN / -1 会触发 x86 #DE，显式拦截
-                            a.mov_r_imm64(R10, 0x8000_0000_0000_0000);
-                            a.cmp_rr(RAX, R10);
-                            let p = a.jcc_rel32(CC_NE);
-                            a.cmp_r_imm32(RCX, -1);
-                            let p2 = a.jcc_rel32(CC_E);
-                            a.patch_rel32(p2, self.l.panic_overflow as i64 - base as i64);
-                            a.patch_rel32(p, a.pos() as i64 - base as i64);
-                            a.cqo();
-                            a.idiv_r(RCX);
+                            a.test_rr(A0, A0);
+                            let p = a.jcc(Cond::Eq);
+                            a.patch_branch(p, self.l.panic_div0 as i64 - base as i64);
+                            // i64::MIN / -1 会触发溢出，显式拦截
+                            a.mov_imm64(T0, 0x8000_0000_0000_0000);
+                            a.cmp_rr(RET, T0);
+                            let p = a.jcc(Cond::Ne);
+                            a.cmp_imm(A0, -1);
+                            let p2 = a.jcc(Cond::Eq);
+                            a.patch_branch(p2, self.l.panic_overflow as i64 - base as i64);
+                            a.patch_branch(p, a.pos() as i64 - base as i64);
+                            let p = a.div_s(RET, A0, RET, T0);
+                            let _ = p;
                             if ins.op == OP_MOD {
-                                a.mov_rr(RAX, RDX);
+                                a.mov_rr(RET, T0);
                             }
                         }
                         _ => unreachable!(),
                     }
-                    a.mov_mem_r(RBP, ss(sp - 2), RAX);
+                    a.store_base(FP, ss(sp - 2), RET);
                 }
                 OP_NEG => {
-                    a.load(RAX, RBP, ss(sp - 1));
-                    a.neg_r(RAX);
-                    let p = a.jcc_rel32(CC_O);
-                    a.patch_rel32(p, self.l.panic_overflow as i64 - base as i64);
-                    a.mov_mem_r(RBP, ss(sp - 1), RAX);
+                    a.load_base(RET, FP, ss(sp - 1));
+                    let p = a.neg_checked(RET);
+                    a.patch_branch(p, self.l.panic_overflow as i64 - base as i64);
+                    a.store_base(FP, ss(sp - 1), RET);
                 }
                 OP_EQ | OP_NE | OP_LT | OP_LE | OP_GT | OP_GE => {
                     let b = st[sp - 1];
                     let a_ty = st[sp - 2];
                     let cc = match ins.op {
-                        OP_EQ => CC_E, OP_NE => CC_NE, OP_LT => CC_L,
-                        OP_LE => CC_LE, OP_GT => CC_G, OP_GE => CC_GE,
+                        OP_EQ => Cond::Eq, OP_NE => Cond::Ne, OP_LT => Cond::Lt,
+                        OP_LE => Cond::Le, OP_GT => Cond::Gt, OP_GE => Cond::Ge,
                         _ => unreachable!(),
                     };
                     if a_ty != b && !(a_ty.is_num() && b.is_num()) {
                         // 跨类型比较：VM 的 value_eq 对不同类别返回 false
                         let val = (ins.op == OP_NE) as u64;
-                        a.mov_r_imm64(RAX, val);
+                        a.mov_imm64(RET, val);
                     } else if a_ty == Ty::Str && b == Ty::Str {
-                        a.load(RCX, RBP, ss(sp - 2));
-                        a.load(RDX, RBP, ss(sp - 1));
-                        let p = a.call_rel32(); a.patch_rel32(p, self.l.str_cmp as i64 - base as i64);
-                        a.cmp_r_imm32(RAX, 0);
-                        a.setcc_r8(cc, RAX);
-                        a.movzx_r_r8(RAX, RAX);
+                        a.load_base(A0, FP, ss(sp - 2));
+                        a.load_base(A1, FP, ss(sp - 1));
+                        let p = a.call(); a.patch_branch(p, self.l.str_cmp as i64 - base as i64);
+                        a.cmp_imm(RET, 0);
+                        a.setcc(cc, RET);
                     } else if a_ty == Ty::Unit && b == Ty::Unit {
                         let val = if matches!(ins.op, OP_EQ | OP_LE | OP_GE) { 1 } else { 0 };
-                        a.mov_r_imm64(RAX, val);
+                        a.mov_imm64(RET, val);
                     } else {
-                        a.load(RAX, RBP, ss(sp - 2));
-                        a.load(RCX, RBP, ss(sp - 1));
-                        a.cmp_rr(RAX, RCX);
-                        a.setcc_r8(cc, RAX);
-                        a.movzx_r_r8(RAX, RAX);
+                        a.load_base(RET, FP, ss(sp - 2));
+                        a.load_base(A0, FP, ss(sp - 1));
+                        a.cmp_rr(RET, A0);
+                        a.setcc(cc, RET);
                     }
-                    a.mov_mem_r(RBP, ss(sp - 2), RAX);
+                    a.store_base(FP, ss(sp - 2), RET);
                 }
                 OP_NOT => {
-                    a.load(RAX, RBP, ss(sp - 1));
-                    a.test_rr(RAX, RAX);
-                    a.setcc_r8(CC_E, RAX);
-                    a.movzx_r_r8(RAX, RAX);
-                    a.mov_mem_r(RBP, ss(sp - 1), RAX);
+                    a.load_base(RET, FP, ss(sp - 1));
+                    a.test_rr(RET, RET);
+                    a.setcc(Cond::Eq, RET);
+                    a.store_base(FP, ss(sp - 1), RET);
                 }
                 OP_LEN => {
-                    a.load(RCX, RBP, ss(sp - 1));
-                    let p = a.call_rel32(); a.patch_rel32(p, self.l.str_len as i64 - base as i64);
-                    a.mov_mem_r(RBP, ss(sp - 1), RAX);
+                    a.load_base(A0, FP, ss(sp - 1));
+                    let p = a.call(); a.patch_branch(p, self.l.str_len as i64 - base as i64);
+                    a.store_base(FP, ss(sp - 1), RET);
                 }
                 OP_JMP => {
-                    let p = a.jmp_rel32();
+                    let p = a.jmp();
                     self.jump_fixups.push((base + p, f.name.clone(), ins.b as usize));
                 }
                 OP_JMP_FALSE | OP_JMP_TRUE => {
-                    a.load(RAX, RBP, ss(sp - 1));
-                    a.test_rr(RAX, RAX);
-                    let p = a.jcc_rel32(if ins.op == OP_JMP_FALSE { CC_E } else { CC_NE });
+                    a.load_base(RET, FP, ss(sp - 1));
+                    a.test_rr(RET, RET);
+                    let p = a.jcc(if ins.op == OP_JMP_FALSE { Cond::Eq } else { Cond::Ne });
                     self.jump_fixups.push((base + p, f.name.clone(), ins.b as usize));
                 }
                 OP_CALL => {
@@ -530,24 +517,19 @@ impl<I: Image, A: TargetAbi> Gen<I, A> {
                     let argc = ins.c as usize;
                     if let Some(ti) = bc.funcs.iter().position(|x| x.name == name) {
                         let reg_n = self.abi.reg_arg_count();
-                        let shadow = self.abi.shadow_space();
-                        let extra = argc.saturating_sub(reg_n);
-                        for i in (reg_n..argc).rev() {
-                            a.load(RAX, RBP, ss(sp - argc + i));
-                            a.push(RAX);
+                        if argc > reg_n {
+                            return Err(format!("原生后端暂不支持函数 `{}` 的 {} 个参数（寄存器上限 {}）", name, argc, reg_n));
                         }
-                        let pad = 8 * (extra % 2); // 保持 call 前 16B 对齐
-                        if pad != 0 { a.sub_rsp(pad as i32); }
                         let arg_regs = self.abi.arg_regs();
-                        for i in 0..argc.min(reg_n) {
-                            a.load(arg_regs[i], RBP, ss(sp - argc + i));
+                        for i in 0..argc {
+                            a.load_base(arg_regs[i], FP, ss(sp - argc + i));
                         }
-                        if shadow != 0 { a.sub_rsp(shadow as i32); }
-                        let p = a.call_rel32();
+                        let shadow = self.abi.shadow_space::<M>();
+                        if shadow != 0 { a.sub_sp(shadow as i32); }
+                        let p = a.call();
                         self.call_fixups.push((base + p, ti));
-                        let cleanup = shadow + 8 * extra + pad;
-                        if cleanup != 0 { a.add_rsp(cleanup as i32); }
-                        a.mov_mem_r(RBP, ss(sp - argc), RAX);
+                        if shadow != 0 { a.add_sp(shadow as i32); }
+                        a.store_base(FP, ss(sp - argc), RET);
                     } else {
                         let b = builtin(name)
                             .ok_or_else(|| format!("原生后端不支持内置函数 `{}`", name))?;
@@ -557,25 +539,25 @@ impl<I: Image, A: TargetAbi> Gen<I, A> {
                                     self.emit_println(&mut a, base, st, sp, argc, ss)?;
                                 } else {
                                     if argc != 1 { return Err("print() 需要 1 个参数".to_string()); }
-                                    a.mov_r_imm64(RCX, st[sp - 1].tag());
-                                    a.load(RDX, RBP, ss(sp - 1));
-                                    a.mov_r_imm64(R8, 0);
-                                    let p = a.call_rel32(); a.patch_rel32(p, self.l.print as i64 - base as i64);
+                                    a.mov_imm64(A0, st[sp - 1].tag());
+                                    a.load_base(A1, FP, ss(sp - 1));
+                                    a.mov_imm64(A2, 0);
+                                    let p = a.call(); a.patch_branch(p, self.l.print as i64 - base as i64);
                                 }
-                                a.mov_mem_r(RBP, ss(sp - argc), RAX);
+                                a.store_base(FP, ss(sp - argc), RET);
                             }
                             Builtin::ToStr => {
                                 if argc != 1 { return Err("str() 需要 1 个参数".to_string()); }
-                                a.mov_r_imm64(RCX, st[sp - 1].tag());
-                                a.load(RDX, RBP, ss(sp - 1));
-                                let p = a.call_rel32(); a.patch_rel32(p, self.l.to_str as i64 - base as i64);
-                                a.mov_mem_r(RBP, ss(sp - 1), RAX);
+                                a.mov_imm64(A0, st[sp - 1].tag());
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call(); a.patch_branch(p, self.l.to_str as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
                             }
                             Builtin::StrLen => {
                                 if argc != 1 { return Err("len() 需要 1 个参数".to_string()); }
-                                a.load(RCX, RBP, ss(sp - 1));
-                                let p = a.call_rel32(); a.patch_rel32(p, self.l.str_len as i64 - base as i64);
-                                a.mov_mem_r(RBP, ss(sp - 1), RAX);
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call(); a.patch_branch(p, self.l.str_len as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
                             }
                         }
                     }
@@ -584,44 +566,43 @@ impl<I: Image, A: TargetAbi> Gen<I, A> {
                     if st[sp - 1] != ft.ret_type {
                         return Err("原生后端返回值类型与静态分析不一致".to_string());
                     }
-                    a.load(RAX, RBP, ss(sp - 1));
-                    let p = a.call_rel32(); a.patch_rel32(p, self.l.leave as i64 - base as i64);
-                    a.mov_rr(RSP, RBP);
-                    a.pop(RBP);
+                    a.load_base(RET, FP, ss(sp - 1));
+                    let p = a.call(); a.patch_branch(p, self.l.leave as i64 - base as i64);
+                    a.leave_frame(frame_size);
                     a.ret();
                 }
                 _ => return Err(format!("原生后端未实现操作码 {}", Instr::mnemonic(ins.op))),
             }
             self.pc_offsets.insert((f.name.clone(), pc), pc_off);
         }
-        self.img.text_mut().extend_from_slice(&a.buf);
+        self.img.text_mut().extend_from_slice(a.buf());
         Ok(())
     }
 
     /// println 支持 0..N 个参数，以空格分隔，与 VM 行为一致。
     fn emit_println(
-        &mut self, a: &mut Asm, base: usize, st: &[Ty], sp: usize, argc: usize,
+        &mut self, a: &mut M, base: usize, st: &[Ty], sp: usize, argc: usize,
         ss: impl Fn(usize) -> i32,
     ) -> Result<(), String> {
         if argc == 0 {
-            lea_data(a, base, &self.img, RDX, self.rt.nl_off);
-            a.mov_r_imm64(R8, 1);
-            lea_data(a, base, &self.img, R11, self.rt.globals_off);
-            a.op_mem_disp8(0x8B, RCX, R11, OFF_STDOUT);
-            let p = a.call_rel32(); a.patch_rel32(p, self.l.write as i64 - base as i64);
+            lea_data(a, base, &self.img, A1, self.rt.nl_off);
+            a.mov_imm64(A2, 1);
+            lea_data(a, base, &self.img, T0, self.rt.globals_off);
+            a.load_base(A0, T0, crate::native_rt::OFF_STDOUT as i32);
+            let p = a.call(); a.patch_branch(p, self.l.write as i64 - base as i64);
             return Ok(());
         }
         for i in 0..argc {
-            a.mov_r_imm64(RCX, st[sp - argc + i].tag());
-            a.load(RDX, RBP, ss(sp - argc + i));
-            a.mov_r_imm64(R8, if i + 1 == argc { 1 } else { 0 });
-            let p = a.call_rel32(); a.patch_rel32(p, self.l.print as i64 - base as i64);
+            a.mov_imm64(A0, st[sp - argc + i].tag());
+            a.load_base(A1, FP, ss(sp - argc + i));
+            a.mov_imm64(A2, if i + 1 == argc { 1 } else { 0 });
+            let p = a.call(); a.patch_branch(p, self.l.print as i64 - base as i64);
             if i + 1 < argc {
-                lea_data(a, base, &self.img, RDX, self.rt.space_off);
-                a.mov_r_imm64(R8, 1);
-                lea_data(a, base, &self.img, R11, self.rt.globals_off);
-                a.op_mem_disp8(0x8B, RCX, R11, OFF_STDOUT);
-                let p = a.call_rel32(); a.patch_rel32(p, self.l.write as i64 - base as i64);
+                lea_data(a, base, &self.img, A1, self.rt.space_off);
+                a.mov_imm64(A2, 1);
+                lea_data(a, base, &self.img, T0, self.rt.globals_off);
+                a.load_base(A0, T0, crate::native_rt::OFF_STDOUT as i32);
+                let p = a.call(); a.patch_branch(p, self.l.write as i64 - base as i64);
             }
         }
         Ok(())
@@ -630,19 +611,23 @@ impl<I: Image, A: TargetAbi> Gen<I, A> {
 
 fn align16(v: usize) -> i32 { ((v + 15) / 16 * 16) as i32 }
 
-/// 目标平台（决定可执行文件格式与 OS/调用约定）。
+/// 目标平台（决定 CPU 架构、可执行文件格式与 OS/调用约定）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
     Windows,
     Linux,
+    LinuxAarch64,
+    WindowsAarch64,
 }
 
 impl Target {
     pub fn parse(s: &str) -> Result<Self, String> {
         match s.to_ascii_lowercase().as_str() {
-            "windows" | "win" | "pe" | "pe64" => Ok(Target::Windows),
-            "linux" | "elf" | "elf64" => Ok(Target::Linux),
-            _ => Err(format!("不支持的目标平台 `{}`（可选 windows / linux）", s)),
+            "windows" | "win" | "pe" | "pe64" | "windows-x86_64" => Ok(Target::Windows),
+            "linux" | "elf" | "elf64" | "linux-x86_64" => Ok(Target::Linux),
+            "linux-aarch64" | "linux-arm64" | "aarch64-linux" | "arm64-linux" => Ok(Target::LinuxAarch64),
+            "windows-aarch64" | "windows-arm64" | "aarch64-windows" | "arm64-windows" => Ok(Target::WindowsAarch64),
+            _ => Err(format!("不支持的目标平台 `{}`（可选 windows / linux / linux-aarch64 / windows-aarch64）", s)),
         }
     }
 
@@ -650,27 +635,38 @@ impl Target {
         match self {
             Target::Windows => "windows-x86_64",
             Target::Linux => "linux-x86_64",
+            Target::LinuxAarch64 => "linux-aarch64",
+            Target::WindowsAarch64 => "windows-aarch64",
         }
     }
 
     pub fn default_ext(self) -> &'static str {
-        match self { Target::Windows => "exe", Target::Linux => "out" }
+        match self {
+            Target::Windows | Target::WindowsAarch64 => "exe",
+            Target::Linux | Target::LinuxAarch64 => "out",
+        }
     }
 
     pub fn host() -> Self {
-        if cfg!(windows) { Target::Windows } else { Target::Linux }
+        if cfg!(target_arch = "aarch64") {
+            if cfg!(windows) { Target::WindowsAarch64 } else { Target::LinuxAarch64 }
+        } else if cfg!(windows) {
+            Target::Windows
+        } else {
+            Target::Linux
+        }
     }
 }
 
-fn compile_with<I: Image, A: TargetAbi>(
+fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
     bc: &Bytecode, mut img: I, abi: A,
 ) -> Result<Vec<u8>, String> {
     let analysis = analyze(bc)?;
     let rt = RuntimeLayout::new(&mut img, &bc.consts, &bc.funcs)?;
-    let l = emit_runtime(&mut img, &rt, &abi);
+    let l = emit_runtime::<I, A, M>(&mut img, &rt, &abi);
     let entries = vec![0usize; bc.funcs.len()];
-    let mut g = Gen {
-        img, abi, rt, l, entries,
+    let mut g = Gen::<I, A, M> {
+        img, abi, rt, l, _mc: PhantomData, entries,
         call_fixups: Vec::new(),
         jump_fixups: Vec::new(),
         pc_offsets: HashMap::new(),
@@ -680,33 +676,30 @@ fn compile_with<I: Image, A: TargetAbi>(
     }
     // 回填 rt_start 的 `call main`
     let main_off = g.entries[bc.entry as usize];
-    let rel = main_off as i64 - (g.l.main_call_patch as i64 + 4);
-    let rel = i32::try_from(rel).map_err(|_| "原生代码调用距离超过 ±2GB".to_string())?;
-    g.img.text_mut()[g.l.main_call_patch..g.l.main_call_patch + 4]
-        .copy_from_slice(&rel.to_le_bytes());
+    M::patch_code(g.img.text_mut(), g.l.main_call_patch, main_off as i64);
     // 回填用户函数调用
     for (patch, ti) in g.call_fixups {
-        let target = g.entries[ti] as i64;
-        let rel = i32::try_from(target - (patch as i64 + 4))
-            .map_err(|_| "原生代码调用距离超过 ±2GB".to_string())?;
-        g.img.text_mut()[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
+        M::patch_code(g.img.text_mut(), patch, g.entries[ti] as i64);
     }
     // 回填函数内跳转
     for (patch, fname, target_pc) in g.jump_fixups {
         let target = *g.pc_offsets.get(&(fname.clone(), target_pc))
             .ok_or_else(|| format!("函数 `{}` 跳转目标 PC={} 越界或尚未生成", fname, target_pc))?;
-        let rel = i32::try_from(target as i64 - (patch as i64 + 4))
-            .map_err(|_| "原生代码跳转距离超过 ±2GB".to_string())?;
-        g.img.text_mut()[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
+        M::patch_code(g.img.text_mut(), patch, target as i64);
     }
     g.img.build()
 }
 
 /// 把 16B IR 编译为指定平台的可直接执行字节流（零外部工具链）。
 pub fn compile_target(bc: &Bytecode, target: Target) -> Result<Vec<u8>, String> {
+    use crate::arm64::Arm64Asm;
+    use crate::x64::Asm;
     match target {
-        Target::Windows => compile_with(bc, PeBuilder::new(), Win64Abi),
-        Target::Linux => compile_with(bc, Elf64Builder::new(), SysVLinuxAbi),
+        Target::Windows => compile_with::<_, _, Asm>(bc, PeBuilder::new(), Win64Abi),
+        Target::Linux => compile_with::<_, _, Asm>(bc, Elf64Builder::new(), SysVLinuxAbi),
+        Target::LinuxAarch64 =>
+            compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64(), SysVLinuxAbi),
+        Target::WindowsAarch64 =>
+            compile_with::<_, _, Arm64Asm>(bc, PeBuilder::for_aarch64(), Win64Abi),
     }
 }
-

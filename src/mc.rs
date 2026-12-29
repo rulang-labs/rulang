@@ -1,0 +1,182 @@
+#![allow(dead_code)]
+//! 平台无关的机器码语义接口（`MachineCode`）。
+//!
+//! 上层代码生成器（`native.rs` / `native_rt.rs` / `target.rs`）只依赖本模块定义的
+//! 抽象寄存器、条件码与指令方法；`x64.rs` 与 `arm64.rs` 分别给出各自架构的实现。
+//! 这样新增 CPU 架构时无需复制运行时机器码，也避免 x86 特有编码细节泄漏到上层。
+//!
+//! 内部 helper 统一使用 `A0..A3` 传参、`RET` 返回，与宿主 ABI 解耦：
+//! - x86-64：A0=RCX, A1=RDX, A2=R8, A3=R9, RET=RAX
+//! - AArch64：A0=X0, A1=X1, A2=X2, A3=X3, RET=X0
+
+/// 内部调用约定参数寄存器 0（x64: RCX，arm64: X0）
+pub const A0: u8 = 0;
+pub const A1: u8 = 1;
+pub const A2: u8 = 2;
+pub const A3: u8 = 3;
+/// 内部返回值寄存器（x64: RAX，arm64: X0）
+pub const RET: u8 = 4;
+/// 运行时 helper 使用的临时寄存器
+pub const T0: u8 = 5;
+pub const T1: u8 = 6;
+pub const T2: u8 = 7;
+pub const T3: u8 = 8;
+pub const T4: u8 = 9;
+pub const T5: u8 = 10;
+pub const T6: u8 = 11;
+pub const T7: u8 = 12;
+pub const T8: u8 = 13;
+/// 帧指针与栈指针
+pub const FP: u8 = 14;
+pub const SP: u8 = 15;
+/// 目标 ABI 的寄存器参数（Win64: x64 RCX/RDX/R8/R9，arm64: X0..X5）
+pub const ARG0: u8 = 16;
+pub const ARG1: u8 = 17;
+pub const ARG2: u8 = 18;
+pub const ARG3: u8 = 19;
+pub const ARG4: u8 = 20;
+pub const ARG5: u8 = 21;
+/// SysV Linux 用户函数与 syscall 参数（x64: RDI/RSI/RDX/RCX/R8/R9，arm64: X0..X5）
+pub const SYSV_ARG0: u8 = 22;
+pub const SYSV_ARG1: u8 = 23;
+pub const SYSV_ARG2: u8 = 24;
+pub const SYSV_ARG3: u8 = 25;
+pub const SYSV_ARG4: u8 = 26;
+pub const SYSV_ARG5: u8 = 27;
+/// Linux syscall 号寄存器（x64: RAX，arm64: X8）
+pub const SYSCALL_NUM: u8 = 28;
+pub const NREG: usize = 29;
+
+/// 抽象条件码，屏蔽 x86 `cc` 与 AArch64 `NZCV` 条件差异。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cond {
+    Eq,
+    Ne,
+    /// 有符号小于
+    Lt,
+    /// 有符号大于等于
+    Ge,
+    /// 有符号小于等于
+    Le,
+    /// 有符号大于
+    Gt,
+    /// 无符号小于
+    Ult,
+    /// 无符号大于等于
+    Uge,
+    /// 无符号大于
+    Ugt,
+    /// 无符号小于等于
+    Ule,
+    /// 有符号溢出（x64: O，arm64: V）
+    Vs,
+    /// 无溢出（x64: NO，arm64: VC）
+    Vc,
+}
+
+/// 架构无关的机器码生成接口。
+///
+/// 分支与数据地址的回填使用「相对本段起点的偏移」约定：
+/// - `call` / `jmp` / `jcc` 返回 4 字节占位字段相对段起点的偏移；
+/// - `patch_branch(patch, target_off)` 由具体架构换算并写入相对位移；
+/// - `lea_data` / `call_indirect_data` 返回可回填的位置，由 `patch_data` 完成回填。
+pub trait MachineCode {
+    /// Linux syscall 号：write / exit（随 CPU 架构变化，交叉编译时也必须正确）
+    const LINUX_SYS_WRITE: i32;
+    const LINUX_SYS_EXIT: i32;
+    /// `push`/`pop` 单个寄存器占用的栈槽字节数（x64: 8，arm64: 16）
+    const SLOT_SIZE: i32;
+    fn new() -> Self;
+    fn pos(&self) -> usize;
+    fn buf(&self) -> &[u8];
+
+    fn nop(&mut self);
+    fn ret(&mut self);
+    fn push(&mut self, r: u8);
+    fn pop(&mut self, r: u8);
+    /// 函数序言：保存帧指针（及返回地址寄存器），建立帧指针并分配 `frame_size` 字节栈空间
+    fn enter_frame(&mut self, frame_size: i32);
+    /// 函数尾声：释放栈空间并恢复帧指针（及返回地址寄存器）
+    fn leave_frame(&mut self, frame_size: i32);
+
+    fn mov_rr(&mut self, dst: u8, src: u8);
+    /// 寄存器清零（x64 用 xor r32,r32；arm64 用 movz）
+    fn clear_r(&mut self, dst: u8) { self.mov_imm32(dst, 0); }
+    /// 写入 32 位有符号立即数并符号扩展到 64 位
+    fn mov_imm32(&mut self, dst: u8, imm: i32);
+    /// 写入任意 64 位立即数
+    fn mov_imm64(&mut self, dst: u8, imm: u64);
+
+    /// `[base + disp]` 读写（base 为抽象寄存器，disp 通常为较小的 8 位偏移）
+    fn load_base(&mut self, dst: u8, base: u8, disp: i32);
+    fn store_base(&mut self, base: u8, disp: i32, src: u8);
+    /// `[FP + disp]` 与 `[SP + disp]` 读写
+    fn load_fp(&mut self, dst: u8, disp: i32) { self.load_base(dst, FP, disp); }
+    fn store_fp(&mut self, disp: i32, src: u8) { self.store_base(FP, disp, src); }
+    fn load_sp(&mut self, dst: u8, disp: i32) { self.load_base(dst, SP, disp); }
+    fn store_sp(&mut self, disp: i32, src: u8) { self.store_base(SP, disp, src); }
+
+    /// `[base + index << scale]` 读写（scale 为 0..3，即 ×1/×2/×4/×8）
+    fn load_indexed(&mut self, dst: u8, base: u8, index: u8, scale: u8);
+    fn store_indexed(&mut self, base: u8, index: u8, scale: u8, src: u8);
+    /// 零扩展读取单字节 `byte [base + index]`
+    fn loadzx_byte_indexed(&mut self, dst: u8, base: u8, index: u8);
+    /// 写单字节 `[base + disp]`
+    fn store_byte(&mut self, base: u8, disp: i32, src: u8);
+    /// 写单字节立即数 `[base]`
+    fn store_byte_imm(&mut self, base: u8, imm: u8);
+
+    fn add_rr(&mut self, dst: u8, src: u8);
+    fn sub_rr(&mut self, dst: u8, src: u8);
+    fn imul_rr(&mut self, dst: u8, src: u8);
+    /// 带溢出检测的算术运算：返回条件跳转占位位置，由调用方 patch_branch 到错误标签
+    fn add_checked(&mut self, dst: u8, src: u8) -> usize;
+    fn sub_checked(&mut self, dst: u8, src: u8) -> usize;
+    fn imul_checked(&mut self, dst: u8, src: u8) -> usize;
+    fn neg_checked(&mut self, dst: u8) -> usize;
+    fn and_rr(&mut self, dst: u8, src: u8);
+    fn xor_rr(&mut self, dst: u8, src: u8);
+    fn test_rr(&mut self, a: u8, b: u8);
+    fn cmp_rr(&mut self, a: u8, b: u8);
+    fn cmp_imm(&mut self, r: u8, imm: i32);
+    fn cmp_mem_disp8_imm32(&mut self, base: u8, disp8: i8, imm: i32);
+    fn inc_mem_disp8(&mut self, base: u8, disp8: i8);
+    fn dec_mem_disp8(&mut self, base: u8, disp8: i8);
+    fn inc_r(&mut self, r: u8);
+    fn dec_r(&mut self, r: u8);
+    fn neg_r(&mut self, r: u8);
+    fn add_mem_indexed_r(&mut self, base: u8, index: u8, scale: u8, src: u8);
+    fn add_u8_imm8(&mut self, r: u8, imm: u8);
+    fn and_u8_imm8(&mut self, r: u8, imm: u8);
+
+    /// 将条件结果以 0/1 写入 `dst`
+    fn setcc(&mut self, cc: Cond, dst: u8);
+    /// 无符号除法：`quotient = dividend / divisor`, `remainder = dividend % divisor`
+    fn div_u(&mut self, dividend: u8, divisor: u8, quotient: u8, remainder: u8);
+    /// 有符号除法（向零取整）：`quotient = dividend / divisor`, `remainder = dividend % divisor`
+    fn div_s(&mut self, dividend: u8, divisor: u8, quotient: u8, remainder: u8);
+    /// 按 `len` 字节从 `src` 复制到 `dst`，允许 clobber 三个寄存器
+    fn copy_bytes(&mut self, dst: u8, src: u8, len: u8);
+
+    fn and_sp_16(&mut self);
+    fn sub_sp(&mut self, imm: i32);
+    fn add_sp(&mut self, imm: i32);
+    /// 发起系统调用（参数与破坏寄存器由目标 ABI 约定）
+    fn syscall(&mut self);
+
+    /// 取 `.data[off]` 的运行时地址（从 `from_rva` 处发出指令），返回回填位置
+    fn lea_data(&mut self, dst: u8, target_rva: usize, from_rva: usize) -> usize;
+    fn patch_data(&mut self, patch: usize, target_rva: usize, from_rva: usize);
+    /// 通过 `.data[off]` 中的函数指针间接调用（Windows IAT），返回回填位置
+    fn call_indirect_data(&mut self, target_rva: usize, from_rva: usize) -> usize;
+    fn patch_indirect_data(&mut self, patch: usize, target_rva: usize, from_rva: usize);
+
+    /// 相对调用 / 跳转 / 条件跳转，返回回填位置
+    fn call(&mut self) -> usize;
+    fn jmp(&mut self) -> usize;
+    fn jcc(&mut self, cc: Cond) -> usize;
+    /// `target_off` 是目标相对本段起点的有符号偏移
+    fn patch_branch(&mut self, patch: usize, target_off: i64);
+    /// 对已拼接进映像的机器码回填分支（与 `patch_branch` 语义相同）
+    fn patch_code(buf: &mut [u8], patch: usize, target_off: i64);
+}
