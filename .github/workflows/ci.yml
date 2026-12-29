@@ -29,10 +29,14 @@ jobs:
           file /tmp/bench_macos.out
           otool -l /tmp/bench_macos.out | head -120
           codesign --verify --verbose=4 /tmp/bench_macos.out || true
-          echo "=== 系统 ad-hoc 签名参照 ==="
+          echo "=== codesign -s - 权威参照 ==="
+          printf 'int main(){return 0;}\n' > /tmp/ref.c
+          clang -arch arm64 /tmp/ref.c -o /tmp/ref.out
+          codesign -s - -f /tmp/ref.out
           python3 - <<'PY'
           import struct
-          b = open('/usr/bin/true', 'rb').read()
+          b = open('/tmp/ref.out', 'rb').read()
+          assert struct.unpack_from('<I', b, 0)[0] == 0xfeedfacf
           ncmds = struct.unpack_from('<I', b, 16)[0]
           p = 32
           cs = None
