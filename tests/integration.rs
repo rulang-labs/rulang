@@ -199,7 +199,7 @@ fn 原生AOT_Linux_ELF确定性与头校验() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生AOT_Linux与VM输出逐字节一致() {
     use std::os::unix::fs::PermissionsExt;
     let src = root().join("examples").join("native_bench.ru");
@@ -268,7 +268,9 @@ fn 原生AOT_Linux_AArch64与VM输出逐字节一致() {
         .args(["run", src.to_str().unwrap()]).output().unwrap();
     let native = Command::new(&out).output().unwrap();
     assert!(vm.status.success() && native.status.success(),
-        "native status={:?}", native.status);
+        "native status={:?}, stdout={:?}, stderr={}",
+        native.status, String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&native.stderr));
     assert_eq!(vm.stdout, native.stdout, "AArch64 原生 AOT 与 VM 输出必须逐字节一致");
 }
 
