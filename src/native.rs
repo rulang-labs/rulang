@@ -1,4 +1,4 @@
-//! 16B IR → x86-64 Windows PE64 原生 AOT 后端。
+//! 16B IR → x86-64 原生 AOT 后端（Windows PE64 / Linux ELF64 静态 PIE）。
 //!
 //! 与 VM 共用同一份定长 IR，但做更严格的静态验证：
 //! - 每个 PC 的栈深与值类型在编译期唯一确定（栈机抽象解释），
@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, HashMap};
 use crate::bc::{Bytecode, Const};
 use crate::native_rt::*;
 use crate::opcode::*;
+use crate::elf64::Elf64Builder;
 use crate::pe::PeBuilder;
+use crate::target::{lea_data, Image, SysVLinuxAbi, TargetAbi, Win64Abi};
 use crate::x64::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -304,8 +306,9 @@ fn analyze_fn(
 
 // ---- 机器码生成 ----
 
-struct Gen {
-    pe: PeBuilder,
+struct Gen<I: Image, A: TargetAbi> {
+    img: I,
+    abi: A,
     rt: RuntimeLayout,
     l: RuntimeLabels,
     /// 每个函数的入口偏移（在 pe.text 中）
@@ -318,12 +321,12 @@ struct Gen {
     pc_offsets: HashMap<(String, usize), usize>,
 }
 
-impl Gen {
+impl<I: Image, A: TargetAbi> Gen<I, A> {
     fn emit_fn(&mut self, bc: &Bytecode, fi: usize, ft: &FuncTypes) -> Result<(), String> {
         let f = &bc.funcs[fi];
         let locals = f.local_count as usize;
         let frame_size = align16(8 * (locals + ft.max_stack + 1));
-        let base = self.pe.text.len();
+        let base = self.img.text().len();
         self.entries[fi] = base;
         let mut a = Asm::new();
 
@@ -335,9 +338,9 @@ impl Gen {
         a.push(RBP);
         a.mov_rr(RBP, RSP);
         a.sub_rsp(frame_size);
-        // Win64 前 4 个参数在 RCX/RDX/R8/R9；call rt_enter 会破坏它们，必须先落槽。
-        let arg_regs = [RCX, RDX, R8, R9];
-        for i in 0..ft.param_types.len().min(4) {
+        // 参数寄存器在 call rt_enter 前必须先落槽（caller-saved）。
+        let arg_regs = self.abi.arg_regs();
+        for i in 0..ft.param_types.len().min(self.abi.reg_arg_count()) {
             a.mov_mem_r(RBP, ls(i as u16), arg_regs[i]);
         }
         let p = a.call_rel32();
@@ -526,20 +529,24 @@ impl Gen {
                     };
                     let argc = ins.c as usize;
                     if let Some(ti) = bc.funcs.iter().position(|x| x.name == name) {
-                        let extra = argc.saturating_sub(4);
-                        for i in (4..argc).rev() {
+                        let reg_n = self.abi.reg_arg_count();
+                        let shadow = self.abi.shadow_space();
+                        let extra = argc.saturating_sub(reg_n);
+                        for i in (reg_n..argc).rev() {
                             a.load(RAX, RBP, ss(sp - argc + i));
                             a.push(RAX);
                         }
-                        if extra % 2 == 1 { a.sub_rsp(8); }
-                        let arg_regs = [RCX, RDX, R8, R9];
-                        for i in 0..argc.min(4) {
+                        let pad = 8 * (extra % 2); // 保持 call 前 16B 对齐
+                        if pad != 0 { a.sub_rsp(pad as i32); }
+                        let arg_regs = self.abi.arg_regs();
+                        for i in 0..argc.min(reg_n) {
                             a.load(arg_regs[i], RBP, ss(sp - argc + i));
                         }
-                        a.sub_rsp(32);
+                        if shadow != 0 { a.sub_rsp(shadow as i32); }
                         let p = a.call_rel32();
                         self.call_fixups.push((base + p, ti));
-                        a.add_rsp((32 + 8 * extra + 8 * (extra % 2)) as i32);
+                        let cleanup = shadow + 8 * extra + pad;
+                        if cleanup != 0 { a.add_rsp(cleanup as i32); }
                         a.mov_mem_r(RBP, ss(sp - argc), RAX);
                     } else {
                         let b = builtin(name)
@@ -587,7 +594,7 @@ impl Gen {
             }
             self.pc_offsets.insert((f.name.clone(), pc), pc_off);
         }
-        self.pe.text.extend_from_slice(&a.buf);
+        self.img.text_mut().extend_from_slice(&a.buf);
         Ok(())
     }
 
@@ -597,9 +604,9 @@ impl Gen {
         ss: impl Fn(usize) -> i32,
     ) -> Result<(), String> {
         if argc == 0 {
-            lea_data(a, base, &self.pe, RDX, self.rt.nl_off);
+            lea_data(a, base, &self.img, RDX, self.rt.nl_off);
             a.mov_r_imm64(R8, 1);
-            lea_data(a, base, &self.pe, R11, self.rt.globals_off);
+            lea_data(a, base, &self.img, R11, self.rt.globals_off);
             a.op_mem_disp8(0x8B, RCX, R11, OFF_STDOUT);
             let p = a.call_rel32(); a.patch_rel32(p, self.l.write as i64 - base as i64);
             return Ok(());
@@ -610,9 +617,9 @@ impl Gen {
             a.mov_r_imm64(R8, if i + 1 == argc { 1 } else { 0 });
             let p = a.call_rel32(); a.patch_rel32(p, self.l.print as i64 - base as i64);
             if i + 1 < argc {
-                lea_data(a, base, &self.pe, RDX, self.rt.space_off);
+                lea_data(a, base, &self.img, RDX, self.rt.space_off);
                 a.mov_r_imm64(R8, 1);
-                lea_data(a, base, &self.pe, R11, self.rt.globals_off);
+                lea_data(a, base, &self.img, R11, self.rt.globals_off);
                 a.op_mem_disp8(0x8B, RCX, R11, OFF_STDOUT);
                 let p = a.call_rel32(); a.patch_rel32(p, self.l.write as i64 - base as i64);
             }
@@ -623,15 +630,47 @@ impl Gen {
 
 fn align16(v: usize) -> i32 { ((v + 15) / 16 * 16) as i32 }
 
-/// 把 16B IR 编译为可直接执行的 x86-64 Windows PE64 字节流。
-pub fn compile_native(bc: &Bytecode) -> Result<Vec<u8>, String> {
+/// 目标平台（决定可执行文件格式与 OS/调用约定）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+    Windows,
+    Linux,
+}
+
+impl Target {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "windows" | "win" | "pe" | "pe64" => Ok(Target::Windows),
+            "linux" | "elf" | "elf64" => Ok(Target::Linux),
+            _ => Err(format!("不支持的目标平台 `{}`（可选 windows / linux）", s)),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Target::Windows => "windows-x86_64",
+            Target::Linux => "linux-x86_64",
+        }
+    }
+
+    pub fn default_ext(self) -> &'static str {
+        match self { Target::Windows => "exe", Target::Linux => "out" }
+    }
+
+    pub fn host() -> Self {
+        if cfg!(windows) { Target::Windows } else { Target::Linux }
+    }
+}
+
+fn compile_with<I: Image, A: TargetAbi>(
+    bc: &Bytecode, mut img: I, abi: A,
+) -> Result<Vec<u8>, String> {
     let analysis = analyze(bc)?;
-    let mut pe = PeBuilder::new();
-    let rt = RuntimeLayout::new(&mut pe, &bc.consts, &bc.funcs)?;
-    let l = emit_runtime(&mut pe, &rt);
+    let rt = RuntimeLayout::new(&mut img, &bc.consts, &bc.funcs)?;
+    let l = emit_runtime(&mut img, &rt, &abi);
     let entries = vec![0usize; bc.funcs.len()];
     let mut g = Gen {
-        pe, rt, l, entries,
+        img, abi, rt, l, entries,
         call_fixups: Vec::new(),
         jump_fixups: Vec::new(),
         pc_offsets: HashMap::new(),
@@ -642,16 +681,15 @@ pub fn compile_native(bc: &Bytecode) -> Result<Vec<u8>, String> {
     // 回填 rt_start 的 `call main`
     let main_off = g.entries[bc.entry as usize];
     let rel = main_off as i64 - (g.l.main_call_patch as i64 + 4);
-    if let Ok(rel) = i32::try_from(rel) {
-        g.pe.text[g.l.main_call_patch..g.l.main_call_patch + 4]
-            .copy_from_slice(&rel.to_le_bytes());
-    }
+    let rel = i32::try_from(rel).map_err(|_| "原生代码调用距离超过 ±2GB".to_string())?;
+    g.img.text_mut()[g.l.main_call_patch..g.l.main_call_patch + 4]
+        .copy_from_slice(&rel.to_le_bytes());
     // 回填用户函数调用
     for (patch, ti) in g.call_fixups {
         let target = g.entries[ti] as i64;
         let rel = i32::try_from(target - (patch as i64 + 4))
             .map_err(|_| "原生代码调用距离超过 ±2GB".to_string())?;
-        g.pe.text[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
+        g.img.text_mut()[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
     }
     // 回填函数内跳转
     for (patch, fname, target_pc) in g.jump_fixups {
@@ -659,7 +697,16 @@ pub fn compile_native(bc: &Bytecode) -> Result<Vec<u8>, String> {
             .ok_or_else(|| format!("函数 `{}` 跳转目标 PC={} 越界或尚未生成", fname, target_pc))?;
         let rel = i32::try_from(target as i64 - (patch as i64 + 4))
             .map_err(|_| "原生代码跳转距离超过 ±2GB".to_string())?;
-        g.pe.text[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
+        g.img.text_mut()[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
     }
-    g.pe.build()
+    g.img.build()
 }
+
+/// 把 16B IR 编译为指定平台的可直接执行字节流（零外部工具链）。
+pub fn compile_target(bc: &Bytecode, target: Target) -> Result<Vec<u8>, String> {
+    match target {
+        Target::Windows => compile_with(bc, PeBuilder::new(), Win64Abi),
+        Target::Linux => compile_with(bc, Elf64Builder::new(), SysVLinuxAbi),
+    }
+}
+

@@ -344,7 +344,7 @@ fn infer_type(
 
 fn type_compatible(declared: &str, actual: &str) -> bool {
     declared == "any" || actual == "any" || declared == actual
-        || (declared == "int" && actual == "bool") // bool 与 int 在 v0.1 可互转
+        || (declared == "int" && actual == "bool") // bool 与 int 在当前实现可互转
 }
 
 /// 将短模块别名还原为 `std::...` 全称。

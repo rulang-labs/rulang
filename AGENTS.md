@@ -28,7 +28,8 @@ cargo build --offline            # 编译零依赖自举编译器 ruc（约 3 �
 ./target/debug/ruc.exe bench examples --threads 8       # LPT 并行编译基准
 ./target/debug/ruc.exe serve --port 7878                # 常驻编译服务
 ./target/debug/ruc.exe remote examples/hello.ru         # 请求常驻服务编译
-./target/debug/ruc.exe build --native examples/native_bench.ru -o out.exe  # 原生 AOT（x86-64 PE64）
+./target/debug/ruc.exe build --native examples/native_bench.ru -o out.exe  # 原生 AOT（当前平台）
+./target/debug/ruc.exe build --native --target linux examples/native_bench.ru -o out.elf  # 交叉生成 Linux 静态 PIE
 ./target/debug/ruc.exe self-host                        # 验证自编译不动点
 ```
 
@@ -39,7 +40,7 @@ cargo build --offline            # 编译零依赖自举编译器 ruc（约 3 �
 
 ---
 
-## 3. 语言速查（v0.1 / Seed）
+## 3. 语言速查（Seed 阶段）
 
 | 项目 | 规则 |
 |---|---|
@@ -98,7 +99,7 @@ fn main() {
 | `std::json` | `parse` `stringify`（键按字典序确定输出） |
 | `std::time` | `now_ms` `now_sec` `sleep_ms` `format_utc(ms)` |
 | `std::env` | `get` `set` `cwd` `all` |
-| `std::net` | `http_get(url)` `http_post(url, body)` `tcp_connect(host, port, payload)`（v0.1 仅 http://） |
+| `std::net` | `http_get(url)` `http_post(url, body)` `tcp_connect(host, port, payload)`（仅 http://） |
 | `std::task` | `spawn(fn名, [参数...])` `join(任务号)` `wait_all()`（结构化并发，退出前自动等待） |
 | `std::assert` | `eq(a, b)` `that(cond)` `fail(msg)` |
 | 通用短别名 | `str()` `int()` `bool()` `type_of()` `push()` `pop()` `get()` `set()` `keys()` `has()` `del()` `assert()` `panic()` |
@@ -123,7 +124,7 @@ docs/设计目标.md          # 设计目标与反向 GPU 约束
 src/                     # Stage 0：零外部依赖 Rust 自举编译器
   opcode.rs / ast.rs / lexer.rs / parser.rs / sema.rs / codegen.rs / bc.rs
   value.rs / vm.rs / stdlib.rs / daemon.rs / ir_dump.rs / main.rs
-  x64.rs / pe.rs / native_rt.rs / native.rs   # x86-64 PE64 原生 AOT 后端
+  x64.rs / pe.rs / elf64.rs / target.rs / native_rt.rs / native.rs  # x86-64 AOT 后端
 bootstrap/stage1/main.ru # Stage 1：用 rulang 自己写的编译器
 std/                     # 用 rulang 编写的标准库源码层
 examples/                # 中文注释示例

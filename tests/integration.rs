@@ -1,6 +1,6 @@
 //! rulang 端到端集成测试（零外部依赖）
 //! 覆盖：中文词法、中文诊断、16B IR 确定性、VM 安全检查、标准库、
-//! 能力沙箱、daemon 缓存、原生 AOT 与自编译不动点。
+//! 能力沙箱、daemon 缓存、Windows PE64 / Linux ELF64 原生 AOT 与自编译不动点。
 #![allow(non_snake_case)]
 
 use std::fs;
@@ -172,6 +172,46 @@ fn 原生AOT与VM输出逐字节一致() {
     let native = Command::new(&exe).output().unwrap();
     assert!(vm.status.success() && native.status.success());
     assert_eq!(vm.stdout, native.stdout, "原生 AOT 与 VM 输出必须逐字节一致");
+}
+
+#[test]
+fn 原生AOT_Linux_ELF确定性与头校验() {
+    let src = root().join("examples").join("native_bench.ru");
+    let a = root().join(".ruc").join("test").join("a_native.elf");
+    let b = root().join(".ruc").join("test").join("b_native.elf");
+    fs::create_dir_all(a.parent().unwrap()).unwrap();
+    assert!(run_cli(&["build", "--native", "--target", "linux",
+        src.to_str().unwrap(), "-o", a.to_str().unwrap()]).0);
+    assert!(run_cli(&["build", "--native", "--target", "linux",
+        src.to_str().unwrap(), "-o", b.to_str().unwrap()]).0);
+    let ba = fs::read(&a).unwrap();
+    let bb = fs::read(&b).unwrap();
+    assert_eq!(ba, bb, "同一源码必须产出逐字节一致的 ELF64");
+    assert_eq!(&ba[..4], b"\x7FELF");
+    assert_eq!(ba[4], 2, "ELFCLASS64");
+    assert_eq!(ba[5], 1, "ELFDATA2LSB");
+    assert_eq!(u16::from_le_bytes([ba[16], ba[17]]), 3, "ET_DYN 静态 PIE");
+    assert_eq!(u16::from_le_bytes([ba[18], ba[19]]), 62, "EM_X86_64");
+    assert_eq!(u64::from_le_bytes(ba[24..32].try_into().unwrap()), 0x1000, "entry");
+    assert_eq!(u16::from_le_bytes([ba[56], ba[57]]), 2, "两个 PT_LOAD 段");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn 原生AOT_Linux与VM输出逐字节一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = root().join("examples").join("native_bench.ru");
+    let out = root().join(".ruc").join("test").join("native_bench_linux");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    assert!(run_cli(&["build", "--native", "--target", "linux",
+        src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let vm = Command::new(bin()).current_dir(root())
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(vm.status.success() && native.status.success(),
+        "native status={:?}", native.status);
+    assert_eq!(vm.stdout, native.stdout, "Linux 原生 AOT 与 VM 输出必须逐字节一致");
 }
 
 #[test]

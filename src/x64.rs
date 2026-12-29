@@ -85,6 +85,9 @@ impl Asm {
 
     pub fn nop(&mut self) { self.buf.push(0x90); }
 
+    /// x86-64 系统调用（clobbers rcx / r11 / rax，其余寄存器由内核保留）。
+    pub fn syscall(&mut self) { self.buf.extend_from_slice(&[0x0F, 0x05]); }
+
     /// mov r64, r64：`48 89 /r`（reg=src, rm=dst）。
     pub fn mov_rr(&mut self, dst: u8, src: u8) {
         self.buf.push(Self::rex_w(src, dst));
@@ -118,6 +121,7 @@ impl Asm {
     }
 
     /// mov r64, [rip + disp32]；返回 disp32 的回填位置。
+    #[allow(dead_code)]
     pub fn mov_r_rip(&mut self, dst: u8) -> usize {
         self.buf.push(Self::rex_w(dst, 0));
         self.buf.push(0x8B);
@@ -353,6 +357,7 @@ impl Asm {
     }
 
     /// mov [rip + disp32], rax；返回 disp32 的回填位置。
+    #[allow(dead_code)]
     pub fn store_rax_rip(&mut self) -> usize {
         self.buf.push(0x48);
         self.buf.push(0x89);

@@ -327,7 +327,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
             out.push(Token { kind: TokKind::Str, lexeme: value, line: tok_line, col: tok_col });
             continue;
         }
-        // 字符字面量：'中'（v0.1 视为长度为 1 的字符串）
+        // 字符字面量：'中'（视为长度为 1 的字符串）
         if ch == '\'' {
             i += 1;
             col += 1;
@@ -454,7 +454,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                 return Err(LexError {
                     line,
                     col,
-                    message: "v0.1 暂不支持浮点数，请使用整数或比值表达".to_string(),
+                    message: "暂不支持浮点数，请使用整数或比值表达".to_string(),
                 });
             }
             out.push(Token { kind: TokKind::Int, lexeme: val.to_string(), line: tok_line, col: tok_col });

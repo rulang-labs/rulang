@@ -8,6 +8,8 @@
 //! - 代码全部使用 RIP 相对寻址，无需 .reloc 重定位节；
 //! - 导入表固定在 .data 开头，仅依赖 kernel32.dll 的三个函数。
 
+use crate::target::Image;
+
 const HEADER_SIZE: usize = 0x400;
 const SECTION_ALIGN: usize = 0x1000;
 const FILE_ALIGN: usize = 0x200;
@@ -68,12 +70,6 @@ impl PeBuilder {
         b.data[dll_off..dll_off + dll_name.len()].copy_from_slice(dll_name);
         b
     }
-
-    /// .data 内偏移对应的 RVA（常量，与 .text 长度无关）。
-    pub fn data_rva(&self, offset_in_data: usize) -> usize { DATA_RVA + offset_in_data }
-
-    /// .text 内偏移对应的 RVA。
-    pub fn text_rva(&self, offset_in_text: usize) -> usize { TEXT_RVA + offset_in_text }
 
     /// IAT 槽在 .data 中的偏移。
     pub fn iat_offset(&self, index: usize) -> usize { IAT_OFF + index * 8 }
@@ -156,6 +152,20 @@ impl PeBuilder {
         out[data_raw..data_raw + self.data.len()].copy_from_slice(&self.data);
         Ok(out)
     }
+}
+
+impl Image for PeBuilder {
+    fn text(&self) -> &[u8] { &self.text }
+    fn text_mut(&mut self) -> &mut Vec<u8> { &mut self.text }
+    fn data(&self) -> &[u8] { &self.data }
+    fn data_mut(&mut self) -> &mut Vec<u8> { &mut self.data }
+    fn text_base(&self) -> usize { TEXT_RVA }
+    fn data_base(&self) -> usize { DATA_RVA }
+    fn iat_offset(&self, index: usize) -> usize { PeBuilder::iat_offset(self, index) }
+    fn align_data(&mut self, align: usize) -> usize { PeBuilder::align_data(self, align) }
+    fn add_data(&mut self, bytes: &[u8]) -> usize { PeBuilder::add_data(self, bytes) }
+    fn add_u64_slot(&mut self) -> usize { PeBuilder::add_u64_slot(self) }
+    fn build(&self) -> Result<Vec<u8>, String> { PeBuilder::build(self) }
 }
 
 pub fn align_up(v: usize, a: usize) -> usize { (v + a - 1) / a * a }

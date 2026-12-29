@@ -348,7 +348,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::math::pow" => {
             let mut base = a[0].as_int()?;
             let mut exp = a[1].as_int()?;
-            if exp < 0 { return Err("pow 暂不支持负指数（v0.1 仅整数）".to_string()); }
+            if exp < 0 { return Err("pow 暂不支持负指数（仅整数）".to_string()); }
             let mut res = 1i64;
             while exp > 0 {
                 if exp & 1 == 1 {
@@ -865,7 +865,7 @@ impl<'a> JsonParser<'a> {
             self.i += 1;
             while self.i < self.b.len() && self.b[self.i].is_ascii_digit() { self.i += 1; }
             let s = std::str::from_utf8(&self.b[start..self.i]).unwrap();
-            return Ok(Value::Int(s.parse::<f64>().unwrap_or(0.0) as i64)); // v0.1 截断为整数
+            return Ok(Value::Int(s.parse::<f64>().unwrap_or(0.0) as i64)); // 截断为整数
         }
         let s = std::str::from_utf8(&self.b[start..self.i]).unwrap();
         Ok(Value::Int(s.parse::<i64>().map_err(|_| "JSON 整数溢出".to_string())?))
@@ -949,7 +949,7 @@ fn json_quote(s: &str) -> String {
 
 fn http_request(method: &str, url: &str, body: &str) -> Result<String, String> {
     let rest = url.strip_prefix("http://")
-        .ok_or("当前仅支持 http://（v0.1 零依赖，不含 TLS）")?;
+        .ok_or("当前仅支持 http://（零依赖，不含 TLS）")?;
     let (hostport, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),

@@ -1,7 +1,7 @@
 //! VM 运行时值表示。
 //!
-//! v0.1 采用引用计数托管值（Rc<RefCell<...>>），简单确定、无需 GC 暂停；
-//! v2 将引入区域所有权（无生命周期参数，参考 Blood）以降低间接开销。
+//! Seed 阶段采用引用计数托管值（Rc<RefCell<...>>），简单确定、无需 GC 暂停；
+//! 后续将引入区域所有权（无生命周期参数，参考 Blood）以降低间接开销。
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
