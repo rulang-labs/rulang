@@ -41,11 +41,20 @@ const CODE_OFF: usize = 0x4000;
 
 const CSMAGIC_EMBEDDED_SIGNATURE: u32 = 0xFADE_0CC0;
 const CSMAGIC_CODEDIRECTORY: u32 = 0xFADE_0C02;
+const CSMAGIC_REQUIREMENTS: u32 = 0xFADE_0C01;
+const CSMAGIC_BLOBWRAPPER: u32 = 0xFADE_0B01;
 const CSSLOT_CODEDIRECTORY: u32 = 0;
+const CSSLOT_REQUIREMENTS: u32 = 2;
+const CSSLOT_SIGNATURESLOT: u32 = 0x0001_0000;
 const CS_ADHOC: u32 = 0x0000_0002;
 const CS_HASHTYPE_SHA256: u8 = 2;
 const CD_VERSION: u32 = 0x0002_0400;
-const CD_HEADER_SIZE: usize = 56;
+/// version 0x20400 的 CS_CodeDirectory 固定头部（40 字节字段 + 4 字节单字节字段 + spare2/scatter/team）
+const CD_HEADER_SIZE: usize = 52;
+const REQ_BLOB_SIZE: usize = 12;
+const SIG_BLOB_SIZE: usize = 8;
+/// 特殊槽数量：-1（Info.plist，空）与 -2（Requirements）
+const N_SPECIAL_SLOTS: usize = 2;
 
 pub struct MachOBuilder {
     pub text: Vec<u8>,
@@ -184,47 +193,73 @@ impl MachOBuilder {
     }
 
     fn signature_len(&self, code_len: usize) -> usize {
-        let n_slots = code_len / PAGE;
-        let cd_len = CD_HEADER_SIZE + n_slots * 32 + self.identifier.len();
-        align_up(20 + cd_len, 16)
+        let cd_len = self.cd_len(code_len);
+        align_up(12 + 3 * 8 + cd_len + REQ_BLOB_SIZE + SIG_BLOB_SIZE, 16)
     }
 
-    /// 生成 `CSMAGIC_EMBEDDED_SIGNATURE` SuperBlob，内含单个 ad-hoc CodeDirectory。
+    fn cd_len(&self, code_len: usize) -> usize {
+        CD_HEADER_SIZE + self.identifier.len() + N_SPECIAL_SLOTS * 32 + (code_len / PAGE) * 32
+    }
+
+    /// 生成与 `codesign -s -` 同构的 ad-hoc SuperBlob：
+    /// CodeDirectory(0) + 空 Requirements(2) + 空 CMS Signature wrapper(0x10000)。
     ///
-    /// 注意：Apple 代码签名 Blob 的所有整数字段均为**大端序**（与 Mach-O 头相反）。
+    /// Apple 代码签名 Blob 的全部整数字段为**大端序**（与 Mach-O 头相反）。
     fn adhoc_signature(&self, code: &[u8]) -> Vec<u8> {
         let n_slots = code.len() / PAGE;
-        let cd_len = CD_HEADER_SIZE + n_slots * 32 + self.identifier.len();
+        let cd_off = 12 + 3 * 8; // SuperBlob 头 12 字节 + 3 个 BlobIndex
+        let cd_len = self.cd_len(code.len());
+        let ident_off = CD_HEADER_SIZE;
+        let special_off = ident_off + self.identifier.len();
+        let hash_off = special_off + N_SPECIAL_SLOTS * 32;
+        let req_off = cd_off + cd_len;
+        let sig_blob_off = req_off + REQ_BLOB_SIZE;
         let total = self.signature_len(code.len());
         let mut sig = vec![0u8; total];
+
         put_be32(&mut sig, 0, CSMAGIC_EMBEDDED_SIGNATURE);
         put_be32(&mut sig, 4, total as u32);
-        put_be32(&mut sig, 8, 1);
+        put_be32(&mut sig, 8, 3);
         put_be32(&mut sig, 12, CSSLOT_CODEDIRECTORY);
-        put_be32(&mut sig, 16, 20);
+        put_be32(&mut sig, 16, cd_off as u32);
+        put_be32(&mut sig, 20, CSSLOT_REQUIREMENTS);
+        put_be32(&mut sig, 24, req_off as u32);
+        put_be32(&mut sig, 28, CSSLOT_SIGNATURESLOT);
+        put_be32(&mut sig, 32, sig_blob_off as u32);
 
-        let cd = 20;
-        let hashes = cd + CD_HEADER_SIZE;
-        let ident = hashes + n_slots * 32;
+        let cd = cd_off;
         put_be32(&mut sig, cd, CSMAGIC_CODEDIRECTORY);
         put_be32(&mut sig, cd + 4, cd_len as u32);
         put_be32(&mut sig, cd + 8, CD_VERSION);
         put_be32(&mut sig, cd + 12, CS_ADHOC);
-        put_be32(&mut sig, cd + 16, CD_HEADER_SIZE as u32); // hashOffset
-        put_be32(&mut sig, cd + 20, (ident - cd) as u32);   // identityOffset（相对 CodeDirectory 起点）
-        put_be32(&mut sig, cd + 24, 0);                     // teamIDOffset
-        put_be32(&mut sig, cd + 28, n_slots as u32);
-        put_be32(&mut sig, cd + 32, code.len() as u32);     // codeLimit
-        sig[cd + 36] = 32;                                 // hashSize
+        put_be32(&mut sig, cd + 16, hash_off as u32);         // hashOffset（相对 CodeDirectory）
+        put_be32(&mut sig, cd + 20, ident_off as u32);        // identOffset
+        put_be32(&mut sig, cd + 24, N_SPECIAL_SLOTS as u32);  // nSpecialSlots
+        put_be32(&mut sig, cd + 28, n_slots as u32);          // nCodeSlots
+        put_be32(&mut sig, cd + 32, code.len() as u32);       // codeLimit
+        sig[cd + 36] = 32;                                   // hashSize
         sig[cd + 37] = CS_HASHTYPE_SHA256;
-        sig[cd + 38] = 1;                                  // platform = MACOS
+        sig[cd + 38] = 1;                                    // platform = MACOS
         sig[cd + 39] = PAGE_SHIFT;
-        // spare2/spare3/spare4 保持为 0
+        // cd+40 spare2、cd+44 scatterOffset、cd+48 teamOffset 保持为 0
+        sig[cd + ident_off..cd + special_off].copy_from_slice(self.identifier);
+
+        // 空 Requirements vector（count = 0）与空 CMS Signature wrapper
+        put_be32(&mut sig, req_off, CSMAGIC_REQUIREMENTS);
+        put_be32(&mut sig, req_off + 4, REQ_BLOB_SIZE as u32);
+        put_be32(&mut sig, req_off + 8, 0);
+        put_be32(&mut sig, sig_blob_off, CSMAGIC_BLOBWRAPPER);
+        put_be32(&mut sig, sig_blob_off + 4, SIG_BLOB_SIZE as u32);
+
+        // 特殊槽 -2（Requirements）= Requirements blob 哈希；-1（Info.plist，空）全零
+        let special = cd + special_off;
+        let req_hash = sha256(&sig[req_off..req_off + REQ_BLOB_SIZE]);
+        sig[special..special + 32].copy_from_slice(&req_hash);
         for i in 0..n_slots {
             let page = &code[i * PAGE..(i + 1) * PAGE];
-            sig[hashes + i * 32..hashes + (i + 1) * 32].copy_from_slice(&sha256(page));
+            let h = cd + hash_off + i * 32;
+            sig[h..h + 32].copy_from_slice(&sha256(page));
         }
-        sig[ident..ident + self.identifier.len()].copy_from_slice(self.identifier);
         sig
     }
 }
@@ -375,8 +410,10 @@ mod tests {
         let sig_len = u32::from_le_bytes(out[cs_cmd + 12..cs_cmd + 16].try_into().unwrap()) as usize;
         assert_eq!(sig_off + sig_len, out.len());
         assert_eq!(u32::from_be_bytes(out[sig_off..sig_off + 4].try_into().unwrap()), CSMAGIC_EMBEDDED_SIGNATURE);
-        let cd = sig_off + 20;
+        assert_eq!(u32::from_be_bytes(out[sig_off + 8..sig_off + 12].try_into().unwrap()), 3);
+        let cd = sig_off + 36;
         assert_eq!(u32::from_be_bytes(out[cd..cd + 4].try_into().unwrap()), CSMAGIC_CODEDIRECTORY);
+        assert_eq!(u32::from_be_bytes(out[cd + 24..cd + 28].try_into().unwrap()), 2);
         let n_slots = u32::from_be_bytes(out[cd + 28..cd + 32].try_into().unwrap()) as usize;
         assert_eq!(n_slots, sig_off / PAGE);
         let hash_off = cd + u32::from_be_bytes(out[cd + 16..cd + 20].try_into().unwrap()) as usize;

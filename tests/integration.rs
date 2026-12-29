@@ -279,8 +279,10 @@ fn 原生AOT_MachO确定性与头校验() {
         let sig_len = u32::from_le_bytes(ba[cs + 12..cs + 16].try_into().unwrap()) as usize;
         assert_eq!(sig_off + sig_len, ba.len(), "签名 blob 必须位于文件末尾");
         assert_eq!(u32::from_be_bytes(ba[sig_off..sig_off + 4].try_into().unwrap()), 0xFADE_0CC0);
-        let cd = sig_off + 20;
+        assert_eq!(u32::from_be_bytes(ba[sig_off + 8..sig_off + 12].try_into().unwrap()), 3, "3 个签名 blob");
+        let cd = sig_off + 36;
         assert_eq!(u32::from_be_bytes(ba[cd..cd + 4].try_into().unwrap()), 0xFADE_0C02);
+        assert_eq!(u32::from_be_bytes(ba[cd + 24..cd + 28].try_into().unwrap()), 2, "nSpecialSlots");
         assert_eq!(u32::from_be_bytes(ba[cd + 32..cd + 36].try_into().unwrap()) as usize, sig_off, "codeLimit");
         assert_eq!(ba[cd + 37], 2, "SHA-256");
         assert_eq!(ba[cd + 39], 14, "16KB 页");
