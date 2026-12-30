@@ -1,0 +1,146 @@
+# rulang 开发 TODO（可直接领取的任务清单）
+
+> 与 `docs/路线图.md` 配套。按 P0 → P1 → P2 … 顺序执行；每条任务尽量独立、可验收。
+> 完成后勾选并注明验证命令/结果。改 `src/` 后固定跑：
+> `cargo build --offline && cargo test --offline && ./target/debug/ruc test examples std`。
+
+---
+
+## 马上可以做的 5 件事（当前）
+
+- [ ] **P0-1** 修复原生 Stage 1 字节码与 Stage 0 的差异 → 逐字节一致。
+- [ ] **P0-2** 原生运行时查表前统一补 `id < count` 检查。
+- [ ] **P0-3** `.rubc` 加载器完整校验（不信任输入文件）。
+- [ ] **P0-4** 随机程序差分 fuzz 骨架（VM ↔ 原生）。
+- [ ] **P1-2** `OP_DROP` / `OP_REGION_ENTER` / `OP_REGION_EXIT` 在 Stage 0 与 Stage 1 同步登记。
+
+---
+
+## P0 一致性加固
+
+- [ ] **P0-1 原生 Stage 1 字节码对齐**
+  - 复现：用原生 Stage 1 编译 `examples/hello.ru`，与 `ruc build` / VM 版 Stage 1 输出比较（当前常量池顺序/内容不同，字节 21 起）。
+  - 涉及：`bootstrap/stage1/main.ru`、`src/native.rs`、`src/native_rt.rs`。
+  - 验收：`cmp` 逐字节一致；原生 Stage 1 构建 `bootstrap/stage1/main.ru` 与 Stage 0 输出一致。
+
+- [ ] **P0-2 运行时 id 越界检查**
+  - 范围：`str_ptrs_off`、`str_lens_off`、`str_caps_off`、函数表、通道/任务表的所有查表点。
+  - 要求：先 `id < count` 再访问；越界走 `panic_invalid` 而不是读野内存。
+  - 验收：构造越界 `.rubc` 的测试在原生和 VM 上都给出诊断、不崩溃。
+
+- [ ] **P0-3 `.rubc` 加载器校验**
+  - 校验：magic/版本、常量池索引、函数索引、跳转目标（函数内 PC）、局部槽位、操作码范围、类型栈高度、效果元数据。
+  - 涉及：`src/bc.rs`（及 Stage 1 的加载路径）。
+  - 验收：每种非法输入都有明确错误；合法 `.rubc` 行为不变。
+
+- [ ] **P0-4 差分 fuzz**
+  - 随机生成合法 `.ru` 程序（整数/字符串/容器/控制流/函数调用），同时跑 VM 与原生，比较输出与退出码。
+  - 验收：固定随机种子可复现；至少数千个程序无差异。
+
+- [ ] **P0-5 指令编码器对照**
+  - 用 `objdump -D` 独立反汇编 x64 产物（含 `--target linux-aarch64` 可另用 llvm-objdump 对照），核对生成的机器码。
+  - 验收：样例覆盖所有已 emit 的指令；发现差异即修复。
+
+---
+
+## P1 内存模型一步到位（核心）
+
+- [x] **P1-0 规范定稿**：`docs/系统语言与内存模型.md`。
+- [ ] **P1-1 IR 预留**：`src/opcode.rs` 新增 `OP_DROP=36`、`OP_REGION_ENTER=37`、`OP_REGION_EXIT=38`；`bootstrap/stage1/main.ru` 同步；更新 `OP_MAX` 与名称表、文档。
+- [ ] **P1-2 VM 区域栈 + drop**：VM 值改为所有权语义（去掉 `Rc<RefCell>` 共享别名）；块/循环/函数调用压 mark，退出回滚；`OP_DROP` 递归释放容器。
+  - 验收：循环内 `used` 有界；move 后使用报错；VM 与原生输出一致。
+- [ ] **P1-3 原生区域栈**：`native_rt` 的 arena 改为区域栈（`mark/restore`，`OFF_COUNT` 同步回滚）；`OP_REGION_ENTER/EXIT/DROP` 发射机器码。
+- [ ] **P1-4 逃逸分析 / 返回值槽**：返回值由调用者提供槽位；赋给外层变量/外层容器时提升到目标区域，无法证明则诊断“不能逃逸”。
+- [ ] **P1-5 所有权检查器**：move 后使用、可变别名、借用逃逸、drop 插入；`?`/Option/Result 与通道所有权转移。
+- [ ] **P1-6 内存回归测试**：循环分配有界、容器递归 drop、返回值不泄漏、长跑 `ruc serve` 内存不增长。
+- [ ] **P1-7 去掉占位实现**：删除只增不减 arena 语义（保留 mmap 区域），更新文档与测试。
+
+---
+
+## P2 FFI 与系统模式
+
+- [ ] **P2-1 语法**：`extern "C" { ... }`、`unsafe { ... }` 调用点、`*T` 指针类型、`null_ptr`、`#[repr(C)]`；解析器/词法/诊断。
+- [ ] **P2-2 能力与授权**：`needs { ffi "lib" }`；`--allow ffi:lib`；`--sandbox` 默认拒绝；第三方包不能声明 FFI。
+- [ ] **P2-3 原生代码生成**：C ABI 调用约定（x86-64 SysV/Win64、AArch64 AAPCS）；外部函数调用（PLT/GOT 或导入表）。
+- [ ] **P2-4 链接**：Linux ELF 动态链接（先做 x86-64）、静态 `.a`；Windows PE 导入表；macOS dyld。
+- [ ] **P2-5 bindgen**：C 头文件 → rulang `extern` 源码（开发期工具，生成物纯 rulang）。
+- [ ] **P2-6 安全封装**：raw/safe 双层；C 内存 `owned`/`borrowed` 规则；`cstr` 转换。
+- [ ] **P2-7 验收**：调用 libc `puts` 与 sqlite3；sandbox 被拒；文档样例入 `examples/`。
+
+---
+
+## P3 自举完整化
+
+- [ ] **P3-1 同步语义**：`bootstrap/native_x64/main.ru`、`bootstrap/native_compiler/main.ru` 支持 P1/P2 新语义。
+- [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
+- [ ] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
+- [ ] **P3-4 原生 Stage 1 自编译不动点**：逐字节一致，纳入 CI 与 `self-host`。
+- [ ] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
+
+---
+
+## P4 平台与嵌入式
+
+- [ ] **P4-1** 其余五平台（windows/macos × x86-64/arm64、linux arm64）纯 rulang 后端 + 固定种子。
+- [ ] **P4-2** WASM：`wasm32-wasi` 目标，syscall 映射 WASI import，CI 用 wasmtime 执行。
+- [ ] **P4-3** 嵌入式 E1：定长数组静态内存布局（替换 bytes 的 arena 方案）+ 索引/写入/len/越界测试。
+- [ ] **P4-4** 嵌入式 E2：`#[interrupt]`、向量表、MMIO 样例与 QEMU 回归。
+- [ ] **P4-5** 嵌入式 E3：Cortex-M 与 RISC-V 后端；**E4**：BSP 源码层。
+
+---
+
+## P5 包管理与注册表
+
+- [ ] **P5-1** `ru.toml` / `ru.lock`：解析、锁定、依赖图。
+- [ ] **P5-2** 来源：默认/命名/URL registry、git（锁 commit）、path、vendor、镜像替换。
+- [ ] **P5-3** 注册表协议：内容寻址索引 + 静态托管；publish/yank。
+- [ ] **P5-4** 身份：邮箱 + ed25519 发布签名（不依赖 GitHub）；可选 OAuth。
+- [ ] **P5-5** 全局内容寻址缓存 + 大小上限；`ruc add/tree/why/update/fetch/vendor`。
+- [ ] **P5-6** 验收：离线构建、可复现锁文件、自建注册表与镜像可用。
+
+---
+
+## P6 生态起步
+
+- [ ] **P6-1** 官方包：SQLite、图像、压缩、TLS、HTTP 增强、GUI 绑定等。
+- [ ] **P6-2** 文档站、示例工程、发布/验签流程。
+- [ ] **P6-3** 验收：3 个真实应用由 rulang 写成并发布。
+
+---
+
+## P7 AI 可学习性
+
+- [ ] **P7-1** `ruc spec --json`（语法/类型/内建签名/错误码，版本化）。
+- [ ] **P7-2** `ruc check --json` + 稳定错误码 + `help`/`fix` 字段 + `ruc explain`。
+- [ ] **P7-3** `ruc doc`（从 `///` 生成）。
+- [ ] **P7-4** 一页速查表、`SKILL.md`、agent 基准。
+- [ ] **P7-5** 验收：只给速查表 + spec，AI 一次写出可编译常见程序。
+
+---
+
+## P8 GPU（远期）
+
+- [ ] **P8-1** G1：daemon 缓存/内存 VFS 完善（已有基础）。
+- [ ] **P8-2** G2：monoid GPU 词法与顺序 oracle 对照。
+- [ ] **P8-3** G3：GPU 函数级代码生成。
+- [ ] **P8-4** G4：常驻 GPU 编译。
+
+---
+
+## 验收命令速查
+
+```bash
+cargo build --offline
+cargo test --offline
+./target/debug/ruc test examples std
+./target/debug/ruc check examples/hello.ru
+./target/debug/ruc self-host
+```
+
+原生自检（Linux x86-64）：
+
+```bash
+./target/debug/ruc build --native bootstrap/stage1/main.ru -o /tmp/stage1
+/tmp/stage1 check examples/hello.ru
+/tmp/stage1 check bootstrap/stage1/main.ru
+```
