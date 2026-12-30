@@ -12,8 +12,8 @@ use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, SP, T0, T1, T2, T3, T4, 
 use crate::opcode::{OP_PUSH_CONST, OP_MAKE_LIST};
 use crate::target::{lea_data, Image, TargetAbi};
 
-pub const MAX_STR: i64 = 65536;
-pub const ARENA_SIZE: i64 = 16 * 1024 * 1024;
+pub const MAX_STR: i64 = 262144;
+pub const ARENA_SIZE: i64 = 2145000000;
 pub const MAX_DEPTH: i32 = 2048;
 
 /// g_globals 结构体内的字节偏移（连续 5 个 u64）。
@@ -251,6 +251,8 @@ pub struct RuntimeLayout {
     pub str_ptrs_off: usize,
     pub str_lens_off: usize,
     pub arena_off: usize,
+    /// 静态 arena 回退（裸机等无 mmap/VirtualAlloc 的目标）。
+    pub arena_static_off: usize,
     pub num_buf_end_off: usize,
     pub written_off: usize,
     pub nl_off: usize,
@@ -520,7 +522,8 @@ impl RuntimeLayout {
         for _ in 0..MAX_STR { img.add_u64_slot(); }
         let str_lens_off = img.align_data(8);
         for _ in 0..MAX_STR { img.add_u64_slot(); }
-        let arena_off = img.add_data(&vec![0u8; ARENA_SIZE as usize]);
+        let arena_off = img.add_u64_slot();
+        let arena_static_off = img.add_data(&vec![0u8; 64 * 1024]);
         let num_buf_end_off = img.add_data(&[0u8; 32]) + 32;
         let written_off = img.add_u64_slot();
         let mut k_bytes = Vec::new();
@@ -584,7 +587,7 @@ impl RuntimeLayout {
         let space_off = add_msg(img, " ").0;
 
         Ok(Self {
-            globals_off, str_ptrs_off, str_lens_off, arena_off,
+            globals_off, str_ptrs_off, str_lens_off, arena_off, arena_static_off,
             num_buf_end_off, written_off, nl_off, space_off,
             static_str_count: total_count, const_str_ids, list_ids,
             sha_k_off,
@@ -736,6 +739,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     // ---- rt_start：OS 入口 ----
     l.start = base + a.pos();
     abi.emit_start_prologue(&mut a, base, img, rt);
+    abi.emit_arena_init(&mut a, base, img, rt);
     abi.emit_before_main_call(&mut a, base, img, rt);
     l.init_call_patch = base + a.call();
     l.main_call_patch = base + a.call(); // call main，外层回填
@@ -954,6 +958,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.cmp_imm(RET, ARENA_SIZE as i32);
     let p = a.jcc(Cond::Ugt); a.patch_branch(p, l.panic_arena_cap as i64 - base as i64);
     lea_data(&mut a, base, img, T6, rt.arena_off);
+    a.load_base(T6, T6, 0);
     a.load_base(T0, T1, OFF_USED as i32);
     a.add_rr(T6, T0);
     a.store_sp(32, T6); // 保存字符串起始地址
@@ -1027,6 +1032,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let p = a.jcc(Cond::Ugt); a.patch_branch(p, l.panic_arena_cap as i64 - base as i64);
     a.mov_rr(T3, RET); // 新 used
     lea_data(&mut a, base, img, T6, rt.arena_off);
+    a.load_base(T6, T6, 0);
     a.load_base(T0, T1, OFF_USED as i32);
     a.add_rr(T6, T0);
     a.store_sp(56, T6); // dst
@@ -2469,6 +2475,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     lea_data(&mut a, base, img, T1, rt.globals_off);
     a.load_base(T0, T1, OFF_USED as i32);
     lea_data(&mut a, base, img, T4, rt.arena_off);
+    a.load_base(T4, T4, 0);
     a.add_rr(T4, T0);
     a.mov_rr(T3, T5);
     a.add_rr(T3, T2);
@@ -2879,6 +2886,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     lea_data(&mut a, base, img, T1, rt.globals_off);
     a.load_base(T0, T1, OFF_USED as i32);
     lea_data(&mut a, base, img, T4, rt.arena_off);
+    a.load_base(T4, T4, 0);
     a.add_rr(T4, T0);
     a.mov_rr(T3, T5);
     a.add_rr(T3, T2);
@@ -3002,6 +3010,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let p = a.jcc(Cond::Ugt);
     a.patch_branch(p, l.panic_arena_cap as i64 - base as i64);
     lea_data(&mut a, base, img, T5, rt.arena_off);
+    a.load_base(T5, T5, 0);
     a.add_rr(T5, T3);
     a.mov_rr(T6, T5);
     a.mov_rr(T7, T0);
@@ -3256,6 +3265,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let p = a.jcc(Cond::Ugt);
     a.patch_branch(p, l.panic_arena_cap as i64 - base as i64);
     lea_data(&mut a, base, img, T6, rt.arena_off);
+    a.load_base(T6, T6, 0);
     a.add_rr(T6, T4);
     a.store_base(T2, OFF_USED as i32, T5);
     lea_data(&mut a, base, img, T2, rt.str_ptrs_off);
@@ -3306,6 +3316,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let p = a.jcc(Cond::Ugt);
     a.patch_branch(p, l.panic_arena_cap as i64 - base as i64);
     lea_data(&mut a, base, img, T6, rt.arena_off);
+    a.load_base(T6, T6, 0);
     a.add_rr(T6, T4);
     a.store_base(T1, OFF_USED as i32, T5);
     lea_data(&mut a, base, img, T4, rt.str_ptrs_off);
@@ -6932,6 +6943,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let arena_full = a.jcc(Cond::Ugt);
     a.patch_branch(arena_full, l.panic_arena_cap as i64 - base as i64);
     lea_data(&mut a, base, img, T4, rt.arena_off);
+    a.load_base(T4, T4, 0);
     a.add_rr(T4, T2);
     lea_data(&mut a, base, img, T5, rt.str_ptrs_off);
     a.store_indexed(T5, T1, 3, T4);

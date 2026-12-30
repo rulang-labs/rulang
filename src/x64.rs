@@ -567,6 +567,7 @@ impl MachineCode for Asm {
     const LINUX_SYS_GETDENTS64: i32 = 217;
     const LINUX_SYS_GETTIMEOFDAY: i32 = 96;
     const LINUX_SYS_GETRANDOM: i32 = 318;
+    const LINUX_SYS_MMAP: i32 = 9;
     const DARWIN_SYS_GETTIMEOFDAY: i32 = 116;
     const LINUX_SYS_NANOSLEEP: i32 = 35;
     const LINUX_SYS_GETCWD: i32 = 79;

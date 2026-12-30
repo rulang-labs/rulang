@@ -190,6 +190,15 @@ pub trait TargetAbi {
     fn emit_before_main_call<I: Image, M: MachineCode>(
         &self, _a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout,
     ) {}
+    /// 初始化 arena：将可用地址写入 `rt.arena_off` 指向的槽位。
+    fn emit_arena_init<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    ) {
+        // 默认（裸机）：使用静态 arena 缓冲区。
+        lea_data(a, base, img, T0, rt.arena_static_off);
+        lea_data(a, base, img, T1, rt.arena_off);
+        a.store_base(T1, 0, T0);
+    }
     /// `main` 返回后的进程退出
     fn emit_start_epilogue<I: Image, M: MachineCode>(
         &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
@@ -295,6 +304,22 @@ impl TargetAbi for Win64Abi {
         a.mov_imm32(T1, -1);
         a.store_base(T0, crate::native_rt::OFF_ARGC as i32, T1);
         a.store_base(T0, crate::native_rt::OFF_ARGV as i32, RET);
+    }
+
+    fn emit_arena_init<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    ) {
+        use crate::pe::IAT_VIRTUAL_ALLOC;
+        let shadow = self.shadow_space::<M>();
+        a.sub_sp(shadow as i32);
+        a.clear_r(ARG0);
+        a.mov_imm32(ARG1, crate::native_rt::ARENA_SIZE as i32);
+        a.mov_imm32(ARG2, 0x3000); // MEM_COMMIT | MEM_RESERVE
+        a.mov_imm32(ARG3, 0x04);   // PAGE_READWRITE
+        call_indirect(a, base, img, img.iat_offset(IAT_VIRTUAL_ALLOC));
+        a.add_sp(shadow as i32);
+        lea_data(a, base, img, T0, rt.arena_off);
+        a.store_base(T0, 0, RET);
     }
 
     fn emit_start_epilogue<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
@@ -821,6 +846,22 @@ impl TargetAbi for SysVLinuxAbi {
         a.store_base(T1, crate::native_rt::OFF_STDOUT as i32, RET);
         a.mov_imm32(RET, 2);
         a.store_base(T1, crate::native_rt::OFF_STDERR as i32, RET);
+    }
+
+    fn emit_arena_init<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    ) {
+        a.clear_r(SYSV_ARG0);
+        a.mov_imm32(SYSV_ARG1, crate::native_rt::ARENA_SIZE as i32);
+        a.mov_imm32(SYSV_ARG2, 3);         // PROT_READ | PROT_WRITE
+        a.mov_imm32(SYSCALL_ARG3, 0x22);   // MAP_PRIVATE | MAP_ANONYMOUS
+        a.mov_imm32(SYSV_ARG4, -1);
+        a.mov_imm32(SYSV_ARG5, 0);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_MMAP);
+        a.syscall();
+        a.syscall_return();
+        lea_data(a, base, img, T0, rt.arena_off);
+        a.store_base(T0, 0, RET);
     }
 
     fn emit_start_epilogue<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
@@ -1469,6 +1510,22 @@ impl TargetAbi for DarwinAbi {
         a.store_base(T1, crate::native_rt::OFF_STDOUT as i32, RET);
         a.mov_imm32(RET, 2);
         a.store_base(T1, crate::native_rt::OFF_STDERR as i32, RET);
+    }
+
+    fn emit_arena_init<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    ) {
+        a.clear_r(SYSV_ARG0);
+        a.mov_imm32(SYSV_ARG1, crate::native_rt::ARENA_SIZE as i32);
+        a.mov_imm32(SYSV_ARG2, 3);         // PROT_READ | PROT_WRITE
+        a.mov_imm32(SYSCALL_ARG3, 0x1002); // MAP_PRIVATE | MAP_ANONYMOUS
+        a.mov_imm32(SYSV_ARG4, -1);
+        a.mov_imm32(SYSV_ARG5, 0);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 197); // __mmap
+        a.syscall();
+        a.syscall_return();
+        lea_data(a, base, img, T0, rt.arena_off);
+        a.store_base(T0, 0, RET);
     }
 
     fn emit_start_epilogue<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {

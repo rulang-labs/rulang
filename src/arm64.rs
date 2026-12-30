@@ -249,6 +249,7 @@ impl MachineCode for Arm64Asm {
     const LINUX_SYS_GETDENTS64: i32 = 61;
     const LINUX_SYS_GETTIMEOFDAY: i32 = 169;
     const LINUX_SYS_GETRANDOM: i32 = 278;
+    const LINUX_SYS_MMAP: i32 = 222;
     const DARWIN_SYS_GETTIMEOFDAY: i32 = 116;
     const LINUX_SYS_NANOSLEEP: i32 = 101;
     const LINUX_SYS_GETCWD: i32 = 17;

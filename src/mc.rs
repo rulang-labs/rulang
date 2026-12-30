@@ -100,6 +100,7 @@ pub trait MachineCode {
     /// Linux / Darwin gettimeofday syscall 号
     const LINUX_SYS_GETTIMEOFDAY: i32;
     const LINUX_SYS_GETRANDOM: i32;
+    const LINUX_SYS_MMAP: i32;
     const DARWIN_SYS_GETTIMEOFDAY: i32;
     /// Linux nanosleep syscall 号
     const LINUX_SYS_NANOSLEEP: i32;
