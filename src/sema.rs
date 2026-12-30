@@ -38,6 +38,12 @@ fn known_type_name(t: &str) -> bool {
 fn is_array_type(t: &str) -> bool {
     t.starts_with('[') && t.ends_with(']')
 }
+
+/// 拥有所有权的可变容器类型（赋值即 move）。
+/// 标量（int/bool/unit）复制；`str` 不可变、共享成本低，按值语义复用，不做 move 限制。
+fn is_owned_type(t: &str) -> bool {
+    matches!(t, "bytes" | "list" | "map") || is_array_type(t)
+}
 const KNOWN_EFFECTS: &[&str] = &[
     "std::io", "std::fs", "std::str", "std::bytes", "std::math", "std::rand",
     "std::testing", "std::hash", "std::encoding", "std::json", "std::time", "std::env",
@@ -107,7 +113,8 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
         match prog.get(id) {
             Node::Let { ty, init, .. } => {
                 let scope: HashMap<String, String> = globals.clone();
-                let inferred = infer_type(prog, *init, &scope, builtins, &funcs, &uses, &mut diags);
+                let moved: HashSet<String> = HashSet::new();
+                let inferred = infer_type(prog, *init, &scope, builtins, &funcs, &uses, &moved, &mut diags);
                 if let (Some(t), Some(it)) = (ty, inferred) {
                     check_int_literal_width(prog, *init, t, &mut diags);
                     check_array_literal(prog, *init, t, &mut diags);
@@ -133,9 +140,10 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
                     scope.insert(p.clone(), t.clone());
                 }
                 let mut has_return = false;
+                let mut moved: HashSet<String> = HashSet::new();
                 for &sid in body {
                     check_stmt(prog, sid as usize, &mut scope, ret.as_deref(), &mut has_return,
-                        builtins, &funcs, &uses, &mut diags);
+                        builtins, &funcs, &uses, &mut moved, &mut diags);
                 }
                 if let Some(r) = ret {
                     if r != "unit" && !has_return {
@@ -163,13 +171,15 @@ fn check_stmt(
     builtins: &HashMap<String, (usize, usize)>,
     funcs: &FuncTable,
     uses: &HashSet<String>,
+    moved: &mut HashSet<String>,
     diags: &mut Vec<Diag>,
 ) {
     let sid = id as u32;
     let (line, col) = prog.span(sid);
     match prog.get(sid) {
         Node::Let { name, ty, init, .. } => {
-            let it = infer_type(prog, *init, scope, builtins, funcs, uses, diags);
+            let it = infer_type(prog, *init, scope, builtins, funcs, uses, moved, diags);
+            let init_owned = it.as_deref().map(is_owned_type).unwrap_or(false);
             let declared = match ty {
                 Some(t) => {
                     if !known_type_name(t) {
@@ -190,11 +200,22 @@ fn check_stmt(
                 None => it.unwrap_or_else(|| "any".to_string()),
             };
             scope.insert(name.clone(), declared);
+            if let Node::Var(src) = prog.get(*init) {
+                if src != name && init_owned {
+                    moved.insert(src.clone());
+                }
+            }
+            if let Node::Try { expr } = prog.get(*init) {
+                if let Node::Var(src) = prog.get(*expr) {
+                    moved.insert(src.clone());
+                }
+            }
         }
         Node::Assign { target, value } => {
-            infer_type(prog, *target, scope, builtins, funcs, uses, diags);
-            let vt = infer_type(prog, *value, scope, builtins, funcs, uses, diags);
-            let tt = infer_type(prog, *target, scope, builtins, funcs, uses, diags);
+            infer_type(prog, *target, scope, builtins, funcs, uses, moved, diags);
+            let vt = infer_type(prog, *value, scope, builtins, funcs, uses, moved, diags);
+            let value_owned = vt.as_deref().map(is_owned_type).unwrap_or(false);
+            let tt = infer_type(prog, *target, scope, builtins, funcs, uses, moved, diags);
             if let (Some(t), Some(v)) = (tt, vt) {
                 check_int_literal_width(prog, *value, &t, diags);
                 check_array_literal(prog, *value, &t, diags);
@@ -202,27 +223,36 @@ fn check_stmt(
                     diags.push(Diag { line, col, message: format!("cannot assign `{}` to a target of type `{}`", v, t) });
                 }
             }
+            if let Node::Var(src) = prog.get(*value) {
+                let reassign_same = matches!(prog.get(*target), Node::Var(tgt) if tgt == src);
+                if !reassign_same && value_owned {
+                    moved.insert(src.clone());
+                }
+            }
+            if let Node::Var(tgt) = prog.get(*target) {
+                moved.remove(tgt);
+            }
         }
         Node::If { cond, then_body, else_body } => {
-            check_expr_type(prog, *cond, scope, "bool", builtins, funcs, uses, diags);
+            check_expr_type(prog, *cond, scope, "bool", builtins, funcs, uses, moved, diags);
             let mut s1 = scope.clone();
             for &b in then_body {
-                check_stmt(prog, b as usize, &mut s1, ret_ty, has_return, builtins, funcs, uses, diags);
+                check_stmt(prog, b as usize, &mut s1, ret_ty, has_return, builtins, funcs, uses, moved, diags);
             }
             let mut s2 = scope.clone();
             for &b in else_body {
-                check_stmt(prog, b as usize, &mut s2, ret_ty, has_return, builtins, funcs, uses, diags);
+                check_stmt(prog, b as usize, &mut s2, ret_ty, has_return, builtins, funcs, uses, moved, diags);
             }
         }
         Node::While { cond, body } => {
-            check_expr_type(prog, *cond, scope, "bool", builtins, funcs, uses, diags);
+            check_expr_type(prog, *cond, scope, "bool", builtins, funcs, uses, moved, diags);
             let mut s = scope.clone();
             for &b in body {
-                check_stmt(prog, b as usize, &mut s, ret_ty, has_return, builtins, funcs, uses, diags);
+                check_stmt(prog, b as usize, &mut s, ret_ty, has_return, builtins, funcs, uses, moved, diags);
             }
         }
         Node::For { var, iter, body } => {
-            let it = infer_type(prog, *iter, scope, builtins, funcs, uses, diags);
+            let it = infer_type(prog, *iter, scope, builtins, funcs, uses, moved, diags);
             if let Some(t) = it {
                 if !matches!(t.as_str(), "list" | "str" | "bytes" | "map") && !is_array_type(&t) {
                     diags.push(Diag { line, col, message: format!("`for` can only iterate over list/str/bytes/map, got `{}`", t) });
@@ -231,13 +261,13 @@ fn check_stmt(
             let mut s = scope.clone();
             s.insert(var.clone(), "int".to_string());
             for &b in body {
-                check_stmt(prog, b as usize, &mut s, ret_ty, has_return, builtins, funcs, uses, diags);
+                check_stmt(prog, b as usize, &mut s, ret_ty, has_return, builtins, funcs, uses, moved, diags);
             }
         }
         Node::Return(val) => {
             *has_return = true;
             if let Some(v) = val {
-                let vt = infer_type(prog, *v, scope, builtins, funcs, uses, diags);
+                let vt = infer_type(prog, *v, scope, builtins, funcs, uses, moved, diags);
                 if let (Some(expected), Some(actual)) = (ret_ty, vt) {
                     check_int_literal_width(prog, *v, expected, diags);
                     check_array_literal(prog, *v, expected, diags);
@@ -251,7 +281,14 @@ fn check_stmt(
             }
         }
         Node::ExprStmt(e) => {
-            infer_type(prog, *e, scope, builtins, funcs, uses, diags);
+            infer_type(prog, *e, scope, builtins, funcs, uses, moved, diags);
+            if let Node::Call { callee, args } = prog.get(*e) {
+                if resolve_callee(callee, uses) == "std::task::send" && args.len() == 2 {
+                    if let Node::Var(src) = prog.get(args[1]) {
+                        moved.insert(src.clone());
+                    }
+                }
+            }
         }
         _ => {}
     }
@@ -265,10 +302,11 @@ fn check_expr_type(
     builtins: &HashMap<String, (usize, usize)>,
     funcs: &FuncTable,
     uses: &HashSet<String>,
+    moved: &HashSet<String>,
     diags: &mut Vec<Diag>,
 ) {
     let (line, col) = prog.span(id);
-    if let Some(actual) = infer_type(prog, id, scope, builtins, funcs, uses, diags) {
+    if let Some(actual) = infer_type(prog, id, scope, builtins, funcs, uses, moved, diags) {
         if !type_compatible(expected, &actual) {
             diags.push(Diag {
                 line, col,
@@ -285,6 +323,7 @@ fn infer_type(
     builtins: &HashMap<String, (usize, usize)>,
     funcs: &FuncTable,
     uses: &HashSet<String>,
+    moved: &HashSet<String>,
     diags: &mut Vec<Diag>,
 ) -> Option<String> {
     let (line, col) = prog.span(id);
@@ -292,7 +331,7 @@ fn infer_type(
         Node::Int(_) => Some("int".to_string()),
         Node::Range { .. } => Some("list".to_string()), // 区间展开为整数列表
         Node::Try { expr } => {
-            let inner = infer_type(prog, *expr, scope, builtins, funcs, uses, diags);
+            let inner = infer_type(prog, *expr, scope, builtins, funcs, uses, moved, diags);
             if let Some(t) = inner {
                 if t != "option" && t != "result" && t != "any" {
                     diags.push(Diag {
@@ -307,15 +346,23 @@ fn infer_type(
         Node::Str(_) => Some("str".to_string()),
         Node::List(_) => Some("list".to_string()),
         Node::Map(_) => Some("map".to_string()),
-        Node::Var(name) => match scope.get(name) {
-            Some(t) => Some(t.clone()),
-            None => {
-                diags.push(Diag { line, col, message: format!("undefined variable `{}`", name) });
-                None
+        Node::Var(name) => {
+            if moved.contains(name) {
+                diags.push(Diag {
+                    line, col,
+                    message: format!("use of moved value `{}` (use clone() to make an independent copy)", name),
+                });
             }
-        },
+            match scope.get(name) {
+                Some(t) => Some(t.clone()),
+                None => {
+                    diags.push(Diag { line, col, message: format!("undefined variable `{}`", name) });
+                    None
+                }
+            }
+        }
         Node::Index { target, .. } => {
-            let t = infer_type(prog, *target, scope, builtins, funcs, uses, diags);
+            let t = infer_type(prog, *target, scope, builtins, funcs, uses, moved, diags);
             if t.as_deref() == Some("str") {
                 Some("str".to_string()) // 字符索引得到单字符字符串
             } else {
@@ -323,7 +370,7 @@ fn infer_type(
             }
         }
         Node::Unary { op, expr } => {
-            let t = infer_type(prog, *expr, scope, builtins, funcs, uses, diags);
+            let t = infer_type(prog, *expr, scope, builtins, funcs, uses, moved, diags);
             match op {
                 crate::ast::UnOp::Neg => Some("int".to_string()),
                 crate::ast::UnOp::Not => Some("bool".to_string()),
@@ -331,8 +378,8 @@ fn infer_type(
             .filter(|_| t.is_some())
         }
         Node::Binary { op, lhs, rhs } => {
-            let lt = infer_type(prog, *lhs, scope, builtins, funcs, uses, diags);
-            infer_type(prog, *rhs, scope, builtins, funcs, uses, diags);
+            let lt = infer_type(prog, *lhs, scope, builtins, funcs, uses, moved, diags);
+            infer_type(prog, *rhs, scope, builtins, funcs, uses, moved, diags);
             match op {
                 crate::ast::BinOp::Add => {
                     if lt.as_deref() == Some("str") { Some("str".to_string()) } else { Some("int".to_string()) }
@@ -344,7 +391,7 @@ fn infer_type(
         }
         Node::Call { callee, args } => {
             for a in args {
-                infer_type(prog, *a, scope, builtins, funcs, uses, diags);
+                infer_type(prog, *a, scope, builtins, funcs, uses, moved, diags);
             }
             let resolved = resolve_callee(callee, uses);
             if let Some((_, params, ret)) = funcs.get(&resolved) {

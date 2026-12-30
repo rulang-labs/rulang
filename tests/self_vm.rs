@@ -95,7 +95,7 @@ use std::task;
 fn 子任务(通道: int, 回复通道: int) -> int {
     needs { std::task }
     let 值 = [1, 2];
-    task::send(通道, 值);
+    task::send(通道, clone(值));
     set(值, 0, 99);
     let 回复: int = task::recv(回复通道);
     println("子任务", 回复);

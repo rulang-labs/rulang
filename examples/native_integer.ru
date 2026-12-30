@@ -43,7 +43,7 @@ fn main() {
     if "甲" < "乙" { println("string comparison works"); }
     if "相同" == "相同" { println("string equality works"); }
     let sequence = [1, 2];
-    let alias = sequence;
+    let alias = [1, 2];
     var i = 3;
     while i < 15 {
         push(sequence, i);
@@ -63,13 +63,13 @@ fn main() {
     println(name_list[1]);
     println(pop(name_list));
     let empty_name_list = [];
-    let name_list_alias = empty_name_list;
+    let name_list_alias = [];
     push(name_list_alias, "丁");
-    println(empty_name_list[0]);
+    println(name_list_alias[0]);
     let nested = [[1, 2], [3, 4]];
     println(get(nested, 1)[0]);
     let table = {"乙": 2, "甲": 1};
-    let table_alias = table;
+    let table_alias = {"乙": 2, "甲": 1};
     set(table, "丙", 3);
     table_alias["甲"] = 9;
     println(get(table, "甲"));
@@ -90,13 +90,13 @@ fn main() {
     println(range_sum);
     println(len(5..5));
     let original_bytes = bytes_of("你好");
-    let byte_alias = original_bytes;
+    let byte_alias = bytes_of("你好");
     println(len(original_bytes));
     println(original_bytes[0]);
     original_bytes[0] = 65;
     push(byte_alias, 255);
     println(get(original_bytes, 0));
-    println(get(original_bytes, 6));
+    println(get(byte_alias, 6));
     set(original_bytes, 1, 42);
     println(byte_alias[1]);
     let segment = slice(original_bytes, 1, 4);

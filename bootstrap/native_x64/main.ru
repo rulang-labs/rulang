@@ -821,6 +821,10 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if name == "pop" || name == "std::core::pop" {
                 if c != 1 { panic("pop expects one argument"); }
                 push(stack, list_element_type(take_type(stack, "any")));
+            } else if name == "clone" || name == "std::core::clone" {
+                if c != 1 { panic("clone expects one argument"); }
+                let clone_kind = take_type(stack, "any");
+                push(stack, clone_kind);
             } else if name == "type_of" || name == "std::core::type_of" {
                 if c != 1 { panic("type_of expects one argument"); }
                 take_type(stack, "any");
@@ -1448,6 +1452,8 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -13);
                     push(code, 80);
+                } else if name == "clone" || name == "std::core::clone" {
+                    // 简单后端里值按 id 共享，clone 为恒等操作
                 } else if name == "type_of" || name == "std::core::type_of" {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
                     let original_kind = get(type_stack, len(type_stack) - 1);

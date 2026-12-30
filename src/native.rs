@@ -67,7 +67,7 @@ enum Builtin {
     MmioRead8, MmioWrite8, MmioRead16, MmioWrite16, MmioRead32, MmioWrite32,
     MmioRead64, MmioWrite64, MmioBarrier,
     Abs, Min, Max, Clamp, Gcd, Pow, Sqrt,
-    AssertThat, AssertEq, AssertFail, TypeOf,
+    AssertThat, AssertEq, AssertFail, TypeOf, Clone,
     ToIntWidth { lo: i64, hi: i64 },
 }
 
@@ -182,6 +182,7 @@ fn builtin(name: &str) -> Option<Builtin> {
         "std::assert::eq" => Some(Builtin::AssertEq),
         "std::assert::fail" => Some(Builtin::AssertFail),
         "std::core::type_of" => Some(Builtin::TypeOf),
+        "std::core::clone" => Some(Builtin::Clone),
         "std::core::to_i8" => Some(Builtin::ToIntWidth { lo: -128, hi: 127 }),
         "std::core::to_i16" => Some(Builtin::ToIntWidth { lo: -32768, hi: 32767 }),
         "std::core::to_i32" => Some(Builtin::ToIntWidth { lo: -2_147_483_648, hi: 2_147_483_647 }),
@@ -1566,6 +1567,12 @@ fn analyze_fn(
                                 return Err("fixed-width integer conversion expects one int".to_string());
                             }
                             st.push(Ty::I64);
+                        }
+                        Builtin::Clone => {
+                            if argc != 1 {
+                                return Err("clone expects one argument".to_string());
+                            }
+                            st.push(args[0]);
                         }
                     }
                 } else {
@@ -3085,6 +3092,18 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 };
                                 a.mov_imm64(RET, id);
                                 a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::Clone => {
+                                if argc != 1 { return Err("clone expects 1 argument".to_string()); }
+                                match st[sp - 1] {
+                                    Ty::I64 | Ty::Bool | Ty::Unit => {}
+                                    _ => {
+                                        a.load_base(A0, FP, ss(sp - 1));
+                                        let p = a.call();
+                                        a.patch_branch(p, self.l.copy_str as i64 - base as i64);
+                                        a.store_base(FP, ss(sp - 1), RET);
+                                    }
+                                }
                             }
                             Builtin::ToIntWidth { lo, hi } => {
                                 if argc != 1 { return Err("fixed-width integer conversion expects 1 argument".to_string()); }

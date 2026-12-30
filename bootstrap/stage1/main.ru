@@ -704,6 +704,7 @@ fn init_builtins() -> map {
         ["std::core::get", 2, 2], ["std::core::set", 3, 3], ["std::core::slice", 3, 3],
         ["std::core::keys", 1, 1], ["std::core::has", 2, 2], ["std::core::del", 2, 2],
         ["std::core::concat", 2, 2], ["std::core::panic", 1, 1],
+        ["std::core::clone", 1, 1],
         ["std::core::to_i8", 1, 1], ["std::core::to_i16", 1, 1], ["std::core::to_i32", 1, 1],
         ["std::core::to_u8", 1, 1], ["std::core::to_u16", 1, 1], ["std::core::to_u32", 1, 1],
         ["std::core::to_i64", 1, 1], ["std::core::to_u64", 1, 1]
@@ -749,7 +750,7 @@ fn init_builtins() -> map {
         ["push", "std::core::push"], ["pop", "std::core::pop"],
         ["get", "std::core::get"], ["set", "std::core::set"],
         ["keys", "std::core::keys"], ["has", "std::core::has"], ["del", "std::core::del"],
-        ["concat", "std::core::concat"],
+        ["concat", "std::core::concat"], ["clone", "std::core::clone"],
         ["mmio_read32", "std::mmio::read32"], ["mmio_write32", "std::mmio::write32"],
         ["mmio_read64", "std::mmio::read64"], ["mmio_write64", "std::mmio::write64"],
         ["mmio_barrier", "std::mmio::barrier"],

@@ -50,12 +50,14 @@
 - [x] **P1-1 IR 预留**：`src/opcode.rs` 新增 `OP_DROP=36`、`OP_REGION_ENTER=37`、`OP_REGION_EXIT=38`；`bootstrap/stage1/main.ru` 同步；更新 `OP_MAX` 与名称表、文档。
 - [ ] **P1-2 VM 区域栈 + drop**：VM 值改为所有权语义（去掉 `Rc<RefCell>` 共享别名）；块/循环/函数调用压 mark，退出回滚；`OP_DROP` 递归释放容器。
   - 已完成：`region_stack` + `REGION_ENTER/EXIT` + `OP_DROP` 基础（`src/vm.rs`，单测 `p1_region_tests`）。
-  - 待做：去掉 `Rc<RefCell>` 别名共享的所有权语义、`?`/Option/Result 所有权。
+  - 已完成：语义层所有权（move/`clone()`）与 `?` 的移动。
+  - 待做：运行时内部仍为 Rc 实现（对外语义已按所有权检查）。
 - [ ] **P1-3 原生区域栈**：`native_rt` 的 arena 改为区域栈（`mark/restore`，`OFF_COUNT` 同步回滚）；`OP_REGION_ENTER/EXIT/DROP` 发射机器码。
   - 已完成：`OFF_REGION_SP` + `region_used/region_count` 数组 + `rt_region_enter/exit`；`OP_REGION_*` 机器码；`OP_DROP` 语义（arena 回滚）；单测 `native::p1_region_tests`。
   - 待做：codegen 发射区域指令（依赖 P1-4 逃逸分析）。
 - [ ] **P1-4 逃逸分析 / 返回值槽**：返回值由调用者提供槽位；赋给外层变量/外层容器时提升到目标区域，无法证明则诊断“不能逃逸”。
-- [ ] **P1-5 所有权检查器**：move 后使用、可变别名、借用逃逸、drop 插入；`?`/Option/Result 与通道所有权转移。
+- [x] **P1-5 所有权检查器（基础）**：move 后使用报错（`sema.rs`）、显式 `clone()` 内建、`task::send` 移动；新增测试 `所有权移动检查与显式克隆`。
+  - 待做：借用检查（语言暂无借用语法）、drop 插入。
 - [ ] **P1-6 内存回归测试**：循环分配有界、容器递归 drop、返回值不泄漏、长跑 `ruc serve` 内存不增长。
 - [ ] **P1-7 去掉占位实现**：删除只增不减 arena 语义（保留 mmap 区域），更新文档与测试。
 

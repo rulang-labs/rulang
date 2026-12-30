@@ -712,6 +712,7 @@ fn init_builtins() -> map {
         ["std::core::get", 2, 2], ["std::core::set", 3, 3], ["std::core::slice", 3, 3],
         ["std::core::keys", 1, 1], ["std::core::has", 2, 2], ["std::core::del", 2, 2],
         ["std::core::concat", 2, 2], ["std::core::panic", 1, 1],
+        ["std::core::clone", 1, 1],
         ["std::core::to_i8", 1, 1], ["std::core::to_i16", 1, 1], ["std::core::to_i32", 1, 1],
         ["std::core::to_u8", 1, 1], ["std::core::to_u16", 1, 1], ["std::core::to_u32", 1, 1],
         ["std::core::to_i64", 1, 1], ["std::core::to_u64", 1, 1]
@@ -757,7 +758,7 @@ fn init_builtins() -> map {
         ["push", "std::core::push"], ["pop", "std::core::pop"],
         ["get", "std::core::get"], ["set", "std::core::set"],
         ["keys", "std::core::keys"], ["has", "std::core::has"], ["del", "std::core::del"],
-        ["concat", "std::core::concat"],
+        ["concat", "std::core::concat"], ["clone", "std::core::clone"],
         ["mmio_read32", "std::mmio::read32"], ["mmio_write32", "std::mmio::write32"],
         ["mmio_read64", "std::mmio::read64"], ["mmio_write64", "std::mmio::write64"],
         ["mmio_barrier", "std::mmio::barrier"],
@@ -2908,6 +2909,10 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if name == "pop" || name == "std::core::pop" {
                 if c != 1 { panic("pop expects one argument"); }
                 push(stack, list_element_type(take_type(stack, "any")));
+            } else if name == "clone" || name == "std::core::clone" {
+                if c != 1 { panic("clone expects one argument"); }
+                let clone_kind = take_type(stack, "any");
+                push(stack, clone_kind);
             } else if name == "type_of" || name == "std::core::type_of" {
                 if c != 1 { panic("type_of expects one argument"); }
                 take_type(stack, "any");
@@ -3535,6 +3540,8 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -13);
                     push(code, 80);
+                } else if name == "clone" || name == "std::core::clone" {
+                    // 简单后端里值按 id 共享，clone 为恒等操作
                 } else if name == "type_of" || name == "std::core::type_of" {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
                     let original_kind = get(type_stack, len(type_stack) - 1);

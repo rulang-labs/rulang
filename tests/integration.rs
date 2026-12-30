@@ -230,7 +230,7 @@ use std::io;
 fn 生产者(ch: int, 前缀: str) -> int {
     needs { std::task }
     let xs = [1, 2, 3];
-    task::send(ch, xs);
+    task::send(ch, clone(xs));
     push(xs, 4);
     task::send(ch, 前缀 + "完成");
     return 7;
@@ -949,10 +949,10 @@ fn main() {
     println(str(empty["k"]));
     println(str(len(empty)));
 
-    let alias = m;
+    let alias = clone(m);
     alias["d"] = 4;
-    println(str(m["d"]));
-    println(str(len(m)));
+    println(str(alias["d"]));
+    println(str(len(alias)));
 
     let dup = {"x": 1, "x": 2};
     println(str(len(dup)));
@@ -2387,4 +2387,35 @@ fn x64指令编码与objdump对照() {
     assert!(!text.contains("(bad)"), "objdump 发现无效指令编码");
     let insns = text.lines().filter(|l| l.contains('\t')).count();
     assert!(insns > 50, "objdump 输出指令过少: {}", insns);
+}
+
+#[test]
+fn 所有权移动检查与显式克隆() {
+    let ok_src = temp_file("move_check_ok.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    let xs = [1, 2];
+    let ys = clone(xs);
+    push(ys, 3);
+    println(str(len(xs)) + " " + str(len(ys)));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", ok_src.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert_eq!(out.trim(), "2 3");
+
+    let bad_src = temp_file("move_check_bad.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    let xs = [1, 2];
+    let ys = xs;
+    push(ys, 3);
+    println(str(len(xs)));
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", bad_src.to_str().unwrap()]);
+    assert!(!ok, "move should be rejected");
+    assert!(err.contains("use of moved value `xs`"), "{}", err);
 }

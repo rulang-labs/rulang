@@ -47,6 +47,19 @@ impl Value {
         }
     }
 
+    /// 显式 `clone()`：深拷贝可变容器，得到互不影响的新值。
+    pub fn deep_clone(&self) -> Value {
+        match self {
+            Value::Str(s) => Value::Str(Rc::new((**s).clone())),
+            Value::Bytes(b) => Value::Bytes(Rc::new(RefCell::new(b.borrow().clone()))),
+            Value::List(l) => Value::List(Rc::new(RefCell::new(
+                l.borrow().iter().map(|v| v.deep_clone()).collect()))),
+            Value::Map(m) => Value::Map(Rc::new(RefCell::new(
+                m.borrow().iter().map(|(k, v)| (k.clone(), v.deep_clone())).collect()))),
+            other => other.clone(),
+        }
+    }
+
     pub fn truthy(&self) -> bool {
         match self {
             Value::Unit => false,

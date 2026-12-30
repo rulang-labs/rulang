@@ -207,6 +207,7 @@ fn normalize_name(name: str) -> str {
     if name == "has" { return "std::core::has"; }
     if name == "del" { return "std::core::del"; }
     if name == "concat" { return "std::core::concat"; }
+    if name == "clone" { return "std::core::clone"; }
     return name;
 }
 
@@ -298,6 +299,7 @@ fn call_builtin(original_name: str, args: list, program_args: list) -> any {
     if name == "std::core::has" && len(args) == 2 { return std::core::has(get(args, 0), get(args, 1)); }
     if name == "std::core::del" && len(args) == 2 { return std::core::del(get(args, 0), get(args, 1)); }
     if name == "std::core::concat" && len(args) == 2 { return std::core::concat(get(args, 0), get(args, 1)); }
+    if name == "std::core::clone" && len(args) == 1 { return copy_value(get(args, 0)); }
     if name == "std::core::panic" && len(args) == 1 { return std::core::panic(get(args, 0)); }
     panic("unimplemented builtin call `" + name + "`");
     return unit_value();
