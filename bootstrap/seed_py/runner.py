@@ -426,6 +426,7 @@ def run_program(program, argv, call_function=None):
     constants, functions, function_names, entry = program
     globals_ = {}
     stack = []
+    region_marks = []
     frames = []
 
     def enter_frame(function_id, args):
@@ -550,6 +551,16 @@ def run_program(program, argv, call_function=None):
                 if not 0 <= end - start <= 1_000_000:
                     raise ValueError("invalid range length")
                 stack.append(list(range(start, end)))
+            elif op == 36:
+                if stack:
+                    stack.pop()
+            elif op == 37:
+                region_marks.append(len(stack))
+            elif op == 38:
+                if region_marks:
+                    mark = region_marks.pop()
+                    if len(stack) > mark:
+                        del stack[mark:]
             else:
                 raise ValueError(f"unknown opcode {op}")
 
