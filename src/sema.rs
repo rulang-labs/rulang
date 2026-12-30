@@ -40,7 +40,7 @@ fn is_array_type(t: &str) -> bool {
 }
 const KNOWN_EFFECTS: &[&str] = &[
     "std::io", "std::fs", "std::str", "std::bytes", "std::math", "std::rand",
-    "std::hash", "std::encoding", "std::json", "std::time", "std::env",
+    "std::testing", "std::hash", "std::encoding", "std::json", "std::time", "std::env",
     "std::net", "std::task", "std::assert", "std::mmio", "std::option", "std::result",
 ];
 

@@ -20,6 +20,7 @@ const TEXT_RAW: usize = HEADER_SIZE;
 
 /// kernel32.dll 导出函数（顺序固定，IAT 偏移在构造期即可确定）。
 pub const IMPORTS: [&str; 8] = ["GetStdHandle", "WriteFile", "ExitProcess", "GetSystemTimeAsFileTime", "Sleep", "GetCurrentDirectoryA", "GetEnvironmentVariableA", "GetEnvironmentStringsA"];
+pub const BCRYPT_IMPORTS: [&str; 1] = ["BCryptGenRandom"];
 pub const IAT_GET_STD_HANDLE: usize = 0;
 pub const IAT_WRITE_FILE: usize = 1;
 pub const IAT_EXIT_PROCESS: usize = 2;
@@ -28,13 +29,19 @@ pub const IAT_SLEEP: usize = 4;
 pub const IAT_GET_CURRENT_DIRECTORY_A: usize = 5;
 pub const IAT_GET_ENVIRONMENT_VARIABLE_A: usize = 6;
 pub const IAT_GET_ENVIRONMENT_STRINGS_A: usize = 7;
+pub const IAT_BCRYPT_GEN_RANDOM: usize = IMPORTS.len();
 
 const DESC_OFF: usize = 0;
-const DESC_SIZE: usize = 20 * (IMPORTS.len() + 1);       // 80，末尾全零描述符
-const THUNK_SIZE: usize = 8 * (IMPORTS.len() + 1);       // 每项 8B，末尾全零终止项
-const ILT_OFF: usize = DESC_SIZE;                        // 80
-const IAT_OFF: usize = ILT_OFF + THUNK_SIZE;             // 112
-const HINT_OFF: usize = IAT_OFF + THUNK_SIZE;            // 144
+const DESC_SIZE: usize = 20 * (2 + 1);
+const KERNEL_ILT_OFF: usize = DESC_SIZE;
+const KERNEL_THUNK_SIZE: usize = 8 * (IMPORTS.len() + 1);
+const BCRYPT_ILT_OFF: usize = KERNEL_ILT_OFF + KERNEL_THUNK_SIZE;
+const BCRYPT_THUNK_SIZE: usize = 8 * (BCRYPT_IMPORTS.len() + 1);
+const KERNEL_IAT_OFF: usize = BCRYPT_ILT_OFF + BCRYPT_THUNK_SIZE;
+const BCRYPT_IAT_OFF: usize = KERNEL_IAT_OFF + KERNEL_THUNK_SIZE;
+const IAT_OFF: usize = KERNEL_IAT_OFF;
+const IAT_SIZE: usize = KERNEL_THUNK_SIZE + BCRYPT_THUNK_SIZE;
+const HINT_OFF: usize = BCRYPT_IAT_OFF + BCRYPT_THUNK_SIZE;
 
 pub struct PeBuilder {
     pub text: Vec<u8>,
@@ -52,38 +59,69 @@ impl PeBuilder {
     pub fn for_machine(machine: u16) -> Self {
         let mut b = Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, machine };
         let mut cur = HINT_OFF;
-        let mut hints = Vec::new();
+        let mut kernel_hints = Vec::new();
         for name in IMPORTS {
             let mut e = vec![0u8, 0]; // Hint = 0
             e.extend_from_slice(name.as_bytes());
             e.push(0);
             if e.len() % 2 != 0 { e.push(0); }
-            hints.push((cur, e.len()));
+            kernel_hints.push((cur, e.len()));
             cur += e.len();
         }
-        let dll_off = cur;
-        let dll_name = b"KERNEL32.dll\0";
-        cur += dll_name.len();
+        let kernel_dll_off = cur;
+        let kernel_dll_name = b"KERNEL32.dll\0";
+        cur += kernel_dll_name.len();
+        let mut bcrypt_hints = Vec::new();
+        for name in BCRYPT_IMPORTS {
+            let mut e = vec![0u8, 0];
+            e.extend_from_slice(name.as_bytes());
+            e.push(0);
+            if e.len() % 2 != 0 { e.push(0); }
+            bcrypt_hints.push((cur, e.len()));
+            cur += e.len();
+        }
+        let bcrypt_dll_off = cur;
+        let bcrypt_dll_name = b"bcrypt.dll\0";
+        cur += bcrypt_dll_name.len();
         b.data.resize(align_up(cur, 8), 0);
 
-        put_u32_at(&mut b.data, DESC_OFF, (DATA_RVA + ILT_OFF) as u32);
-        put_u32_at(&mut b.data, DESC_OFF + 12, (DATA_RVA + dll_off) as u32);
-        put_u32_at(&mut b.data, DESC_OFF + 16, (DATA_RVA + IAT_OFF) as u32);
-        for (i, (hint_pos, _)) in hints.iter().enumerate() {
+        put_u32_at(&mut b.data, DESC_OFF, (DATA_RVA + KERNEL_ILT_OFF) as u32);
+        put_u32_at(&mut b.data, DESC_OFF + 12, (DATA_RVA + kernel_dll_off) as u32);
+        put_u32_at(&mut b.data, DESC_OFF + 16, (DATA_RVA + KERNEL_IAT_OFF) as u32);
+        put_u32_at(&mut b.data, DESC_OFF + 20, (DATA_RVA + BCRYPT_ILT_OFF) as u32);
+        put_u32_at(&mut b.data, DESC_OFF + 32, (DATA_RVA + bcrypt_dll_off) as u32);
+        put_u32_at(&mut b.data, DESC_OFF + 36, (DATA_RVA + BCRYPT_IAT_OFF) as u32);
+        for (i, (hint_pos, _)) in kernel_hints.iter().enumerate() {
             let hint_rva = (DATA_RVA + *hint_pos) as u64;
-            b.data[ILT_OFF + i * 8..ILT_OFF + i * 8 + 8].copy_from_slice(&hint_rva.to_le_bytes());
-            b.data[IAT_OFF + i * 8..IAT_OFF + i * 8 + 8].copy_from_slice(&hint_rva.to_le_bytes());
+            b.data[KERNEL_ILT_OFF + i * 8..KERNEL_ILT_OFF + i * 8 + 8].copy_from_slice(&hint_rva.to_le_bytes());
+            b.data[KERNEL_IAT_OFF + i * 8..KERNEL_IAT_OFF + i * 8 + 8].copy_from_slice(&hint_rva.to_le_bytes());
+        }
+        for (i, (hint_pos, _)) in bcrypt_hints.iter().enumerate() {
+            let hint_rva = (DATA_RVA + *hint_pos) as u64;
+            b.data[BCRYPT_ILT_OFF + i * 8..BCRYPT_ILT_OFF + i * 8 + 8].copy_from_slice(&hint_rva.to_le_bytes());
+            b.data[BCRYPT_IAT_OFF + i * 8..BCRYPT_IAT_OFF + i * 8 + 8].copy_from_slice(&hint_rva.to_le_bytes());
         }
         for (i, name) in IMPORTS.iter().enumerate() {
-            let start = hints[i].0 + 2;
+            let start = kernel_hints[i].0 + 2;
             b.data[start..start + name.len()].copy_from_slice(name.as_bytes());
         }
-        b.data[dll_off..dll_off + dll_name.len()].copy_from_slice(dll_name);
+        for (i, name) in BCRYPT_IMPORTS.iter().enumerate() {
+            let start = bcrypt_hints[i].0 + 2;
+            b.data[start..start + name.len()].copy_from_slice(name.as_bytes());
+        }
+        b.data[kernel_dll_off..kernel_dll_off + kernel_dll_name.len()].copy_from_slice(kernel_dll_name);
+        b.data[bcrypt_dll_off..bcrypt_dll_off + bcrypt_dll_name.len()].copy_from_slice(bcrypt_dll_name);
         b
     }
 
     /// IAT 槽在 .data 中的偏移。
-    pub fn iat_offset(&self, index: usize) -> usize { IAT_OFF + index * 8 }
+    pub fn iat_offset(&self, index: usize) -> usize {
+        if index < IMPORTS.len() {
+            KERNEL_IAT_OFF + index * 8
+        } else {
+            BCRYPT_IAT_OFF + (index - IMPORTS.len()) * 8
+        }
+    }
 
     pub fn align_data(&mut self, align: usize) -> usize {
         let off = align_up(self.data.len(), align);
@@ -150,7 +188,7 @@ impl PeBuilder {
         put_u32(&mut out, o + 112 + 12, DESC_SIZE as u32);
         // DataDirectory[12] = IAT
         put_u32(&mut out, o + 112 + 96, (DATA_RVA + IAT_OFF) as u32);
-        put_u32(&mut out, o + 112 + 100, THUNK_SIZE as u32);
+        put_u32(&mut out, o + 112 + 100, IAT_SIZE as u32);
 
         let s = o + 240;
         write_section(&mut out, s, b".text\0\0\0", TEXT_VSIZE, TEXT_RVA, text_rawsize, TEXT_RAW, 0x60000020);

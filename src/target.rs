@@ -197,6 +197,10 @@ pub trait TargetAbi {
     fn emit_now_ms<I: Image, M: MachineCode>(
         &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
     );
+    /// `rt_os_random`：`A0=缓冲区, A1=长度`，返回 0 表示成功，非 0 表示熵源不可用
+    fn emit_random_bytes<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
     /// `rt_sleep_ms`：`A0=毫秒`，休眠后返回
     fn emit_sleep_ms<I: Image, M: MachineCode>(
         &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
@@ -283,6 +287,33 @@ impl TargetAbi for Win64Abi {
         a.sub_rr(T3, T1);
         a.mov_rr(RET, T3);
         a.add_sp((shadow + 16) as i32);
+        a.ret();
+    }
+
+    fn emit_random_bytes<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
+        use crate::pe::IAT_BCRYPT_GEN_RANDOM;
+        let shadow = self.shadow_space::<M>();
+        a.test_rr(A1, A1);
+        let zero = a.jcc(Cond::Eq);
+        a.sub_sp(shadow as i32);
+        a.clear_r(ARG0);
+        a.mov_rr(ARG1, A0);
+        a.mov_rr(ARG2, A1);
+        a.mov_imm32(ARG3, 2);
+        call_indirect(a, base, img, img.iat_offset(IAT_BCRYPT_GEN_RANDOM));
+        a.add_sp(shadow as i32);
+        a.test_rr(RET, RET);
+        let fail = a.jcc(Cond::Ne);
+        a.clear_r(RET);
+        let done = a.jmp();
+        let fail_pos = a.pos();
+        a.patch_branch(fail, fail_pos as i64);
+        a.mov_imm32(RET, 1);
+        let zpos = a.pos();
+        a.patch_branch(zero, zpos as i64);
+        a.clear_r(RET);
+        let done_pos = a.pos();
+        a.patch_branch(done, done_pos as i64);
         a.ret();
     }
 
@@ -394,6 +425,48 @@ impl TargetAbi for SysVLinuxAbi {
         a.ret();
     }
 
+    fn emit_random_bytes<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(T3, A0);
+        a.mov_rr(T4, A1);
+        let loop_pos = a.pos();
+        a.test_rr(T4, T4);
+        let done = a.jcc(Cond::Eq);
+        a.mov_rr(SYSV_ARG0, T3);
+        a.mov_rr(SYSV_ARG1, T4);
+        a.clear_r(SYSV_ARG2);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_GETRANDOM);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let negative = a.jcc(Cond::Lt);
+        let zero = a.jcc(Cond::Eq);
+        a.add_rr(T3, RET);
+        a.sub_rr(T4, RET);
+        let back = a.jmp();
+        a.patch_branch(back, loop_pos as i64);
+        let negative_pos = a.pos();
+        a.patch_branch(negative, negative_pos as i64);
+        a.cmp_imm(RET, -4);
+        let interrupted = a.jcc(Cond::Eq);
+        let bad = a.jmp();
+        let interrupted_pos = a.pos();
+        a.patch_branch(interrupted, interrupted_pos as i64);
+        let retry = a.jmp();
+        a.patch_branch(retry, loop_pos as i64);
+        let zero_pos = a.pos();
+        a.patch_branch(zero, zero_pos as i64);
+        let bad_after_zero = a.jmp();
+        let bad_pos = a.pos();
+        a.patch_branch(bad, bad_pos as i64);
+        a.patch_branch(bad_after_zero, bad_pos as i64);
+        a.mov_imm32(RET, 1);
+        a.ret();
+        let done_pos = a.pos();
+        a.patch_branch(done, done_pos as i64);
+        a.clear_r(RET);
+        a.ret();
+    }
+
     fn emit_sleep_ms<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
         a.test_rr(A0, A0);
         let skip = a.jcc(Cond::Le);
@@ -486,6 +559,11 @@ impl TargetAbi for BareMetalAarch64Abi {
         a.ret();
     }
 
+    fn emit_random_bytes<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_imm32(RET, 1);
+        a.ret();
+    }
+
     fn emit_sleep_ms<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
         a.clear_r(RET);
         a.ret();
@@ -565,6 +643,39 @@ impl TargetAbi for DarwinAbi {
         a.add_rr(T0, T3);
         a.mov_rr(RET, T0);
         a.add_sp(32);
+        a.ret();
+    }
+
+    fn emit_random_bytes<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(T3, A0);
+        a.mov_rr(T4, A1);
+        let loop_pos = a.pos();
+        a.test_rr(T4, T4);
+        let done = a.jcc(Cond::Eq);
+        a.mov_rr(T5, T4);
+        a.cmp_imm(T5, 256);
+        let chunk_ok = a.jcc(Cond::Le);
+        a.mov_imm32(T5, 256);
+        let chunk_ready = a.pos();
+        a.patch_branch(chunk_ok, chunk_ready as i64);
+        a.mov_rr(SYSV_ARG0, T3);
+        a.mov_rr(SYSV_ARG1, T5);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 500);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let fail = a.jcc(Cond::Ne);
+        a.add_rr(T3, T5);
+        a.sub_rr(T4, T5);
+        let back = a.jmp();
+        a.patch_branch(back, loop_pos as i64);
+        let fail_pos = a.pos();
+        a.patch_branch(fail, fail_pos as i64);
+        a.mov_imm32(RET, 1);
+        a.ret();
+        let done_pos = a.pos();
+        a.patch_branch(done, done_pos as i64);
+        a.clear_r(RET);
         a.ret();
     }
 

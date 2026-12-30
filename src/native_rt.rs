@@ -252,6 +252,7 @@ pub struct RuntimeLayout {
     pub list_ids: Vec<i64>,
     pub sha_k_off: usize,
     pub rand_state_off: usize,
+    pub rand_testing_off: usize,
     pub msg_overflow: (usize, i64),
     pub msg_div0: (usize, i64),
     pub msg_depth: (usize, i64),
@@ -337,9 +338,12 @@ pub struct RuntimeLabels {
     pub hex_decode: usize,
     pub base64_encode: usize,
     pub base64_decode: usize,
-    pub rand_init: usize,
+    pub os_random: usize,
+    pub testing_seed: usize,
+    pub rand_fill: usize,
     pub rand_next: usize,
     pub rand_int: usize,
+    pub rand_bytes: usize,
     pub str_len: usize,
     pub print: usize,
     pub enter: usize,
@@ -415,6 +419,7 @@ impl RuntimeLayout {
         }
         let sha_k_off = img.add_data(&k_bytes);
         let rand_state_off = img.add_data(&[0u8; 32]);
+        let rand_testing_off = img.add_u64_slot();
 
         // 静态字符串直接指向 .data，不占 arena；指针与长度在构造期填好。
         let mut nl_off = 0;
@@ -452,6 +457,7 @@ impl RuntimeLayout {
             static_str_count: total_count, const_str_ids, list_ids,
             sha_k_off,
             rand_state_off,
+            rand_testing_off,
             msg_overflow, msg_div0, msg_depth, msg_str_cap, msg_arena_cap, msg_assert, msg_invalid,
         })
     }
@@ -471,7 +477,7 @@ enum RtLabel {
     ListGet, ListLen, RangeMake,
     JsonMake, JsonSkipWs, JsonParseValue, JsonParseString, JsonParseNumber,
     JsonParseArray, JsonParseObject, JsonDisplay, JsonPutByte, JsonPutCp,
-    JsonStringify, JsonQuote, JsonCat, JsonPutCtrl, NowMs, RandInit, RandNext,
+    JsonStringify, JsonQuote, JsonCat, JsonPutCtrl, NowMs, OsRandom, RandFill, RandNext,
 }
 
 impl RtLabel {
@@ -505,7 +511,8 @@ impl RtLabel {
             RtLabel::JsonParseArray => l.json_parse_array,
             RtLabel::JsonParseObject => l.json_parse_object,
             RtLabel::JsonDisplay => l.json_display,
-            RtLabel::RandInit => l.rand_init,
+            RtLabel::OsRandom => l.os_random,
+            RtLabel::RandFill => l.rand_fill,
             RtLabel::RandNext => l.rand_next,
             RtLabel::JsonPutByte => l.json_put_byte,
             RtLabel::JsonPutCp => l.json_put_cp,
@@ -547,7 +554,6 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     // ---- rt_start：OS 入口 ----
     l.start = base + a.pos();
     abi.emit_start_prologue(&mut a, base, img, rt);
-    rcall!(RtLabel::RandInit);
     abi.emit_before_main_call(&mut a, base, img, rt);
     l.main_call_patch = base + a.call(); // call main，外层回填
     abi.emit_start_epilogue(&mut a, base, img, rt);
@@ -4782,12 +4788,13 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.add_sp(16448);
     a.ret();
 
-    // ---- rt_rand_init：用当前毫秒时间经 splitmix64 初始化 xoshiro256** ----
-    l.rand_init = base + a.pos();
-    a.sub_sp(8);
-    rcall!(RtLabel::NowMs);
-    a.add_sp(8);
-    a.mov_rr(T3, RET);
+    // ---- rt_os_random(A0=ptr, A1=len) -> RET（0 成功，非 0 表示无熵源） ----
+    l.os_random = base + a.pos();
+    abi.emit_random_bytes(&mut a, base, img, rt);
+
+    // ---- rt_testing_seed(A0=seed)：仅测试模式使用的可复现随机数 ----
+    l.testing_seed = base + a.pos();
+    a.mov_rr(T3, A0);
     lea_data(&mut a, base, img, T7, rt.rand_state_off);
     for slot in 0..4 {
         a.mov_imm64(T0, 0x9e3779b97f4a7c15);
@@ -4805,10 +4812,82 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
         a.xor_rr(T4, T1);
         a.store_base(T7, (slot * 8) as i32, T4);
     }
+    lea_data(&mut a, base, img, T7, rt.rand_testing_off);
+    a.mov_imm32(T0, 1);
+    a.store_base(T7, 0, T0);
+    a.clear_r(RET);
     a.ret();
 
-    // ---- rt_rand_next -> RET（xoshiro256** 下一个 64 位输出） ----
+    // ---- rt_rand_fill(A0=ptr, A1=len)：安全随机数或测试确定性填充 ----
+    l.rand_fill = base + a.pos();
+    a.test_rr(A1, A1);
+    let fill_zero = a.jcc(Cond::Eq);
+    lea_data(&mut a, base, img, T0, rt.rand_testing_off);
+    a.load_base(T1, T0, 0);
+    a.test_rr(T1, T1);
+    let secure_path = a.jcc(Cond::Eq);
+    a.sub_sp(32);
+    a.store_sp(0, A0);
+    a.store_sp(8, A1);
+    a.clear_r(T2);
+    a.store_sp(16, T2);
+    let test_loop = a.pos();
+    a.load_sp(T2, 16);
+    a.load_sp(T3, 8);
+    a.cmp_rr(T2, T3);
+    let test_done = a.jcc(Cond::Uge);
+    rcall!(RtLabel::RandNext);
+    a.load_sp(T2, 16);
+    a.load_sp(T3, 8);
+    a.sub_rr(T3, T2);
+    a.mov_rr(T5, T3);
+    a.cmp_imm(T5, 8);
+    let small_chunk = a.jcc(Cond::Le);
+    a.mov_imm32(T5, 8);
+    let chunk_ready = a.pos();
+    a.patch_branch(small_chunk, chunk_ready as i64);
+    a.load_sp(T4, 0);
+    a.add_rr(T4, T2);
+    a.clear_r(T6);
+    let byte_loop = a.pos();
+    a.cmp_rr(T6, T5);
+    let byte_done = a.jcc(Cond::Uge);
+    a.store_byte(T4, 0, RET);
+    a.mov_imm32(T0, 256);
+    a.div_u(RET, T0, RET, T1);
+    a.inc_r(T4);
+    a.inc_r(T6);
+    let byte_back = a.jmp();
+    a.patch_branch(byte_back, byte_loop as i64);
+    let byte_end = a.pos();
+    a.patch_branch(byte_done, byte_end as i64);
+    a.load_sp(T2, 16);
+    a.add_rr(T2, T5);
+    a.store_sp(16, T2);
+    let test_back = a.jmp();
+    a.patch_branch(test_back, test_loop as i64);
+    let test_end = a.pos();
+    a.patch_branch(test_done, test_end as i64);
+    a.add_sp(32);
+    a.clear_r(RET);
+    a.ret();
+    let secure_pos = a.pos();
+    a.patch_branch(secure_path, secure_pos as i64);
+    rcall!(RtLabel::OsRandom);
+    a.test_rr(RET, RET);
+    let no_entropy = a.jcc(Cond::Ne);
+    a.patch_branch(no_entropy, l.panic_invalid as i64 - base as i64);
+    a.clear_r(RET);
+    let zero_pos = a.pos();
+    a.patch_branch(fill_zero, zero_pos as i64);
+    a.ret();
+
+    // ---- rt_rand_next -> RET（安全随机数；仅测试模式使用 xoshiro256**） ----
     l.rand_next = base + a.pos();
+    lea_data(&mut a, base, img, T0, rt.rand_testing_off);
+    a.load_base(T1, T0, 0);
+    a.test_rr(T1, T1);
+    let secure_random = a.jcc(Cond::Eq);
     lea_data(&mut a, base, img, T7, rt.rand_state_off);
     a.load_base(T3, T7, 0);
     a.load_base(T4, T7, 8);
@@ -4836,23 +4915,87 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.store_base(T7, 24, T6);
     a.mov_rr(RET, T8);
     a.ret();
+    let secure_random_pos = a.pos();
+    a.patch_branch(secure_random, secure_random_pos as i64);
+    a.sub_sp(16);
+    a.mov_rr(A0, SP);
+    a.mov_imm32(A1, 8);
+    rcall!(RtLabel::OsRandom);
+    a.test_rr(RET, RET);
+    let no_entropy = a.jcc(Cond::Ne);
+    a.patch_branch(no_entropy, l.panic_invalid as i64 - base as i64);
+    a.load_sp(RET, 0);
+    a.add_sp(16);
+    a.ret();
 
-    // ---- rt_rand_int(A0=lo, A1=hi) -> RET（左闭右开） ----
+    // ---- rt_rand_int(A0=lo, A1=hi) -> RET（左闭右开，拒绝采样避免偏差） ----
     l.rand_int = base + a.pos();
     a.cmp_rr(A1, A0);
     let bad_range = a.jcc(Cond::Le);
     a.patch_branch(bad_range, l.panic_invalid as i64 - base as i64);
-    a.sub_sp(16);
+    a.sub_sp(32);
     a.store_sp(0, A0);
-    a.store_sp(8, A1);
+    a.mov_rr(T4, A1);
+    a.sub_rr(T4, A0);
+    a.mov_rr(T3, T4);
+    a.neg_r(T3);
+    a.div_u(T3, T4, T5, T6);
+    a.store_sp(8, T4);
+    a.store_sp(16, T6);
+    let draw_loop = a.pos();
     rcall!(RtLabel::RandNext);
-    a.load_sp(T3, 0);
+    a.load_sp(T3, 16);
+    a.cmp_rr(RET, T3);
+    let draw_retry = a.jcc(Cond::Ult);
     a.load_sp(T4, 8);
-    a.sub_rr(T4, T3);
     a.div_u(RET, T4, T5, T6);
+    a.load_sp(T3, 0);
     a.add_rr(T3, T6);
     a.mov_rr(RET, T3);
-    a.add_sp(16);
+    a.add_sp(32);
+    a.ret();
+    let draw_retry_pos = a.pos();
+    a.patch_branch(draw_retry, draw_retry_pos as i64);
+    let draw_back = a.jmp();
+    a.patch_branch(draw_back, draw_loop as i64);
+
+    // ---- rt_rand_bytes(A0=len) -> RET=bytes_id ----
+    l.rand_bytes = base + a.pos();
+    a.test_rr(A0, A0);
+    let neg_len = a.jcc(Cond::Lt);
+    a.patch_branch(neg_len, l.panic_invalid as i64 - base as i64);
+    a.cmp_imm(A0, 1_000_000);
+    let huge_len = a.jcc(Cond::Gt);
+    a.patch_branch(huge_len, l.panic_invalid as i64 - base as i64);
+    a.sub_sp(32);
+    a.store_sp(0, A0);
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.load_base(T1, T0, OFF_COUNT as i32);
+    a.cmp_imm(T1, MAX_STR as i32);
+    let full_slots = a.jcc(Cond::Uge);
+    a.patch_branch(full_slots, l.panic_str_cap as i64 - base as i64);
+    a.load_base(T2, T0, OFF_USED as i32);
+    a.mov_rr(T3, T2);
+    a.add_rr(T3, A0);
+    a.cmp_imm(T3, ARENA_SIZE as i32);
+    let arena_full = a.jcc(Cond::Ugt);
+    a.patch_branch(arena_full, l.panic_arena_cap as i64 - base as i64);
+    lea_data(&mut a, base, img, T4, rt.arena_off);
+    a.add_rr(T4, T2);
+    lea_data(&mut a, base, img, T5, rt.str_ptrs_off);
+    a.store_indexed(T5, T1, 3, T4);
+    lea_data(&mut a, base, img, T5, rt.str_lens_off);
+    a.store_indexed(T5, T1, 3, A0);
+    a.store_sp(8, T1);
+    a.store_sp(16, T4);
+    a.inc_r(T1);
+    a.store_base(T0, OFF_COUNT as i32, T1);
+    a.store_base(T0, OFF_USED as i32, T3);
+    a.mov_rr(A0, T4);
+    a.load_sp(A1, 0);
+    rcall!(RtLabel::RandFill);
+    a.load_sp(RET, 8);
+    a.add_sp(32);
     a.ret();
 
     // ---- rt_str_len(A0=id) -> RET（UTF-8 字符数） ----

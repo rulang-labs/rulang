@@ -5,7 +5,7 @@
 //! - 31 个 64 位通用寄存器，AAPCS64 在 Linux / macOS / Windows 之间高度一致；
 //! - 原生单指令 `UDIV` / `SDIV` / `MSUB` / `CSET`，运行时 helper 更短。
 
-use crate::mc::{MachineCode, Cond, NREG};
+use crate::mc::{MachineCode, Cond, NREG, A0, RET};
 
 const X0: u8 = 0;
 const X8: u8 = 8;
@@ -238,6 +238,7 @@ impl MachineCode for Arm64Asm {
     const LINUX_SYS_WRITE: i32 = 64;
     const LINUX_SYS_EXIT: i32 = 93;
     const LINUX_SYS_GETTIMEOFDAY: i32 = 169;
+    const LINUX_SYS_GETRANDOM: i32 = 278;
     const DARWIN_SYS_GETTIMEOFDAY: i32 = 116;
     const LINUX_SYS_NANOSLEEP: i32 = 101;
     const LINUX_SYS_GETCWD: i32 = 17;
@@ -482,6 +483,7 @@ impl MachineCode for Arm64Asm {
     fn add_sp(&mut self, imm: i32) { self.add_imm(SP, SP, (imm + 15) & !15); }
     /// `SVC #0`，Linux/macOS 的 syscall 号由 ABI 放入 X8
     fn syscall(&mut self) { self.emit(0xD4000001); }
+    fn syscall_return(&mut self) { self.mov_rr(RET, A0); }
 
     fn lea_data(&mut self, dst: u8, target_rva: usize, from_rva: usize) -> usize {
         let p = phys(dst);

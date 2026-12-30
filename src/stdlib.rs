@@ -42,8 +42,10 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::math::pow", 2, 2), ("std::math::sqrt", 1, 1), ("std::math::gcd", 2, 2),
     ("std::math::clamp", 3, 3),
     // std::rand
-    ("std::rand::seed", 1, 1), ("std::rand::int", 2, 2),
+    ("std::rand::int", 2, 2),
     ("std::rand::bytes", 1, 1), ("std::rand::shuffle", 1, 1), ("std::rand::pick", 1, 1),
+    // std::testing
+    ("std::testing::seed", 1, 1),
     // std::hash
     ("std::hash::fnv1a", 1, 1), ("std::hash::sha256", 1, 1),
     // std::encoding
@@ -423,23 +425,19 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             Ok(Value::Int(v.clamp(a[1].as_int()?, a[2].as_int()?)))
         }
 
-        // ── std::rand（xoshiro256** + 系统熵种子） ──
-        "std::rand::seed" => {
-            let s = a[0].as_int()? as u64;
-            with_rng(|r| *r = splitmix64_seed(s));
-            Ok(Value::Unit)
-        }
+        // ── std::rand（操作系统密码学安全随机数） ──
         "std::rand::int" => {
             let lo = a[0].as_int()?;
             let hi = a[1].as_int()?;
             if hi <= lo { return Err("rand::int(lo, hi) requires hi > lo".to_string()); }
-            let span = (hi - lo) as u64;
-            Ok(Value::Int(lo + (next_rand() % span) as i64))
+            let span = hi.wrapping_sub(lo) as u64;
+            Ok(Value::Int(lo.wrapping_add(random_below(span)? as i64)))
         }
         "std::rand::bytes" => {
             let n = a[0].as_int()?;
             if n < 0 || n > 1_000_000 { return Err("invalid rand::bytes length".to_string()); }
-            let out: Vec<u8> = (0..n).map(|_| (next_rand() & 0xff) as u8).collect();
+            let mut out = vec![0u8; n as usize];
+            fill_random(&mut out)?;
             Ok(Value::bytes(out))
         }
         "std::rand::shuffle" => match &a[0] {
@@ -447,7 +445,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 let mut v = l.borrow_mut();
                 let len = v.len();
                 for i in (1..len).rev() {
-                    let j = (next_rand() as usize) % (i + 1);
+                    let j = random_below((i + 1) as u64)? as usize;
                     v.swap(i, j);
                 }
                 Ok(Value::Unit)
@@ -458,10 +456,15 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             Value::List(l) => {
                 let v = l.borrow();
                 if v.is_empty() { return Err("pick cannot select from an empty list".to_string()); }
-                Ok(v[(next_rand() as usize) % v.len()].clone())
+                Ok(v[random_below(v.len() as u64)? as usize].clone())
             }
             other => Err(format!("pick expects a list, got `{}`", other.type_name())),
         },
+        "std::testing::seed" => {
+            let s = a[0].as_int()? as u64;
+            RNG.with(|cell| *cell.borrow_mut() = RngMode::Deterministic(splitmix64_seed(s)));
+            Ok(Value::Unit)
+        }
 
         // ── std::hash / std::encoding ──
         "std::hash::fnv1a" => {
@@ -714,16 +717,52 @@ fn format_utc(ms: i64) -> String {
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, d, hour, minute, second)
 }
 
-thread_local! {
-    static RNG: RefCell<[u64; 4]> = RefCell::new(entropy_seed());
+#[derive(Clone)]
+enum RngMode {
+    Secure,
+    Deterministic([u64; 4]),
 }
 
-fn entropy_seed() -> [u64; 4] {
-    let t = now_ms() as u64;
-    let pid = std::process::id() as u64;
-    let addr = &t as *const u64 as u64;
-    let s = t ^ (pid << 32) ^ addr;
-    splitmix64_seed(s)
+thread_local! {
+    static RNG: RefCell<RngMode> = RefCell::new(RngMode::Secure);
+}
+
+fn fill_random(out: &mut [u8]) -> Result<(), String> {
+    RNG.with(|cell| {
+        let mut mode = cell.borrow_mut();
+        match &mut *mode {
+            RngMode::Secure => fill_os_random(out),
+            RngMode::Deterministic(state) => {
+                let mut offset = 0;
+                while offset < out.len() {
+                    let bytes = next_xoshiro(state).to_le_bytes();
+                    let take = (out.len() - offset).min(bytes.len());
+                    out[offset..offset + take].copy_from_slice(&bytes[..take]);
+                    offset += take;
+                }
+                Ok(())
+            }
+        }
+    })
+}
+
+fn random_below(n: u64) -> Result<u64, String> {
+    if n == 0 {
+        return Err("random range must not be zero".to_string());
+    }
+    let threshold = n.wrapping_neg() % n;
+    loop {
+        let value = next_rand()?;
+        if value >= threshold {
+            return Ok(value % n);
+        }
+    }
+}
+
+fn next_rand() -> Result<u64, String> {
+    let mut bytes = [0u8; 8];
+    fill_random(&mut bytes)?;
+    Ok(u64::from_le_bytes(bytes))
 }
 
 fn splitmix64_seed(mut s: u64) -> [u64; 4] {
@@ -737,23 +776,88 @@ fn splitmix64_seed(mut s: u64) -> [u64; 4] {
     [next(), next(), next(), next()]
 }
 
-fn next_rand() -> u64 {
-    RNG.with(|cell| {
-        let mut r = cell.borrow_mut();
-        let result = r[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9);
-        let t = r[1] << 17;
-        r[2] ^= r[0];
-        r[3] ^= r[1];
-        r[1] ^= r[2];
-        r[0] ^= r[3];
-        r[2] ^= t;
-        r[3] = r[3].rotate_left(45);
-        result
-    })
+fn next_xoshiro(r: &mut [u64; 4]) -> u64 {
+    let result = r[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9);
+    let t = r[1] << 17;
+    r[2] ^= r[0];
+    r[3] ^= r[1];
+    r[1] ^= r[2];
+    r[0] ^= r[3];
+    r[2] ^= t;
+    r[3] = r[3].rotate_left(45);
+    result
 }
 
-fn with_rng(f: impl FnOnce(&mut [u64; 4])) {
-    RNG.with(|cell| f(&mut cell.borrow_mut()));
+#[cfg(target_os = "linux")]
+fn fill_os_random(out: &mut [u8]) -> Result<(), String> {
+    extern "C" {
+        fn getrandom(buf: *mut u8, buflen: usize, flags: u32) -> isize;
+    }
+    let mut offset = 0;
+    while offset < out.len() {
+        let n = unsafe { getrandom(out.as_mut_ptr().add(offset), out.len() - offset, 0) };
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("getrandom failed: {}", err));
+        }
+        if n == 0 {
+            return Err("getrandom returned no bytes".to_string());
+        }
+        offset += n as usize;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn fill_os_random(out: &mut [u8]) -> Result<(), String> {
+    extern "C" {
+        fn getentropy(buf: *mut std::ffi::c_void, len: usize) -> i32;
+    }
+    for chunk in out.chunks_mut(256) {
+        let rc = unsafe { getentropy(chunk.as_mut_ptr() as *mut std::ffi::c_void, chunk.len()) };
+        if rc != 0 {
+            return Err(format!("getentropy failed: {}", std::io::Error::last_os_error()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn fill_os_random(out: &mut [u8]) -> Result<(), String> {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(
+            algorithm: *mut std::ffi::c_void,
+            buffer: *mut u8,
+            length: u32,
+            flags: u32,
+        ) -> i32;
+    }
+    let mut offset = 0;
+    while offset < out.len() {
+        let take = (out.len() - offset).min(0x7fff_ffff) as u32;
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                out.as_mut_ptr().add(offset),
+                take,
+                2,
+            )
+        };
+        if status != 0 {
+            return Err(format!("BCryptGenRandom failed with status 0x{:08x}", status));
+        }
+        offset += take as usize;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn fill_os_random(_out: &mut [u8]) -> Result<(), String> {
+    Err("secure OS entropy source is unavailable on this target".to_string())
 }
 
 /// 纯 Rust SHA-256（FIPS 180-4）。

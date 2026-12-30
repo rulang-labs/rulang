@@ -212,7 +212,7 @@ fn normalize_name(name: str) -> str {
 
 fn call_builtin(original_name: str, args: list, program_args: list) -> any {
     let name = normalize_name(original_name);
-    needs { std::io, std::fs, std::rand, std::time, std::env, std::net, std::json, std::encoding, std::hash, std::bytes, std::math, std::str, std::assert }
+    needs { std::io, std::fs, std::rand, std::testing, std::time, std::env, std::net, std::json, std::encoding, std::hash, std::bytes, std::math, std::str, std::assert }
     if name == "std::io::args" { return program_args; }
     if name == "std::io::println" { println(join(args, " ")); return unit_value(); }
     if name == "std::io::print" && len(args) == 1 { return std::io::print(get(args, 0)); }
@@ -258,7 +258,7 @@ fn call_builtin(original_name: str, args: list, program_args: list) -> any {
     if name == "std::math::sqrt" && len(args) == 1 { return std::math::sqrt(get(args, 0)); }
     if name == "std::math::gcd" && len(args) == 2 { return std::math::gcd(get(args, 0), get(args, 1)); }
     if name == "std::math::clamp" && len(args) == 3 { return std::math::clamp(get(args, 0), get(args, 1), get(args, 2)); }
-    if name == "std::rand::seed" && len(args) == 1 { return std::rand::seed(get(args, 0)); }
+    if name == "std::testing::seed" && len(args) == 1 { return std::testing::seed(get(args, 0)); }
     if name == "std::rand::int" && len(args) == 2 { return std::rand::int(get(args, 0), get(args, 1)); }
     if name == "std::rand::bytes" && len(args) == 1 { return std::rand::bytes(get(args, 0)); }
     if name == "std::rand::shuffle" && len(args) == 1 { return std::rand::shuffle(get(args, 0)); }

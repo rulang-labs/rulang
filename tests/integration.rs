@@ -523,7 +523,7 @@ fn 原生AOT静态诊断() {
     assert!(ok, "maps, ranges and json should build natively: {}", err);
 
     let unsupported = temp_file("native_unsupported.ru",
-        "use std::rand;\nfn main() { println(str(len(rand::bytes(4)))); }");
+        "use std::rand;\nfn main() { let xs = [1, 2, 3]; rand::shuffle(xs); println(str(len(xs))); }");
     let exe = unsupported.with_extension("exe");
     let (ok, _, err) = run_cli(&["build", "--native", unsupported.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
     assert!(!ok);
@@ -1568,4 +1568,85 @@ fn main() {
     let (ok, _, err) = run_cli(&["run", bad.to_str().unwrap()]);
     assert!(!ok);
     assert!(err.contains("rand::int(lo, hi) requires hi > lo"), "{}", err);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生RandBytes() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_rand_bytes.ru", r#"
+use std::io;
+use std::rand;
+use std::bytes;
+
+fn main() {
+    let a = rand::bytes(64);
+    let b = rand::bytes(64);
+    println(str(len(a)));
+    println(str(len(rand::bytes(0))));
+    println(str(len(rand_bytes(7))));
+    var same = true;
+    var i = 0;
+    while i < 64 {
+        if bytes::get(a, i) != bytes::get(b, i) {
+            same = false;
+        }
+        i = i + 1;
+    }
+    println(str(same));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_rand_bytes");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "64\n0\n7\nfalse\n");
+
+    let bad = temp_file("native_rand_bytes_bad.ru", r#"
+use std::io;
+use std::rand;
+
+fn main() {
+    println(str(len(rand::bytes(-1))));
+}
+"#);
+    let bad_out = root().join(".ruc").join("test").join("native_rand_bytes_bad");
+    assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
+    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&bad_out).output().unwrap();
+    assert!(!native.status.success());
+    assert!(String::from_utf8_lossy(&native.stderr).contains("invalid argument"));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生TestingSeed与VM一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_testing_seed.ru", r#"
+use std::io;
+use std::rand;
+use std::testing;
+use std::bytes;
+
+fn main() {
+    testing::seed(12345);
+    println(str(rand::int(-1000, 1000)));
+    println(str(rand::int(0, 10)));
+    let b = rand::bytes(8);
+    println(str(bytes::get(b, 0)));
+    println(str(bytes::get(b, 3)));
+    println(str(bytes::get(b, 7)));
+    testing::seed(12345);
+    println(str(rand::int(-1000, 1000)));
+}
+"#);
+    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(vm_ok, "{}", vm_err);
+    let out = root().join(".ruc").join("test").join("native_testing_seed");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
 }

@@ -533,7 +533,7 @@ fn known_type(t: str) -> bool {
 
 fn known_effect(e: str) -> bool {
     return e == "std::io" || e == "std::fs" || e == "std::str" || e == "std::bytes"
-        || e == "std::math" || e == "std::rand" || e == "std::hash" || e == "std::encoding"
+        || e == "std::math" || e == "std::rand" || e == "std::testing" || e == "std::hash" || e == "std::encoding"
         || e == "std::json" || e == "std::time" || e == "std::env" || e == "std::net"
         || e == "std::task" || e == "std::assert" || e == "std::mmio";
 }
@@ -677,8 +677,9 @@ fn init_builtins() -> map {
         ["std::math::abs", 1, 1], ["std::math::min", 2, 2], ["std::math::max", 2, 2],
         ["std::math::pow", 2, 2], ["std::math::sqrt", 1, 1], ["std::math::gcd", 2, 2],
         ["std::math::clamp", 3, 3],
-        ["std::rand::seed", 1, 1], ["std::rand::int", 2, 2],
+        ["std::rand::int", 2, 2],
         ["std::rand::bytes", 1, 1], ["std::rand::shuffle", 1, 1], ["std::rand::pick", 1, 1],
+        ["std::testing::seed", 1, 1],
         ["std::hash::fnv1a", 1, 1], ["std::hash::sha256", 1, 1],
         ["std::encoding::base64_encode", 1, 1], ["std::encoding::base64_decode", 1, 1],
         ["std::encoding::hex_encode", 1, 1], ["std::encoding::hex_decode", 1, 1],

@@ -556,6 +556,7 @@ impl MachineCode for Asm {
     const LINUX_SYS_WRITE: i32 = 1;
     const LINUX_SYS_EXIT: i32 = 60;
     const LINUX_SYS_GETTIMEOFDAY: i32 = 96;
+    const LINUX_SYS_GETRANDOM: i32 = 318;
     const DARWIN_SYS_GETTIMEOFDAY: i32 = 116;
     const LINUX_SYS_NANOSLEEP: i32 = 35;
     const LINUX_SYS_GETCWD: i32 = 79;
@@ -736,6 +737,7 @@ impl MachineCode for Asm {
     fn sub_sp(&mut self, imm: i32) { Asm::sub_rsp(self, imm); }
     fn add_sp(&mut self, imm: i32) { Asm::add_rsp(self, imm); }
     fn syscall(&mut self) { Asm::syscall(self); }
+    fn syscall_return(&mut self) {}
 
     fn lea_data(&mut self, dst: u8, _target_rva: usize, _from_rva: usize) -> usize {
         Asm::lea_r_rip(self, phys(dst))

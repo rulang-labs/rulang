@@ -88,6 +88,7 @@ pub trait MachineCode {
     const LINUX_SYS_EXIT: i32;
     /// Linux / Darwin gettimeofday syscall 号
     const LINUX_SYS_GETTIMEOFDAY: i32;
+    const LINUX_SYS_GETRANDOM: i32;
     const DARWIN_SYS_GETTIMEOFDAY: i32;
     /// Linux nanosleep syscall 号
     const LINUX_SYS_NANOSLEEP: i32;
@@ -186,6 +187,8 @@ pub trait MachineCode {
     fn add_sp(&mut self, imm: i32);
     /// 发起系统调用（参数与破坏寄存器由目标 ABI 约定）
     fn syscall(&mut self);
+    /// 将系统调用返回值统一搬运到 RET（x64 原生在 RET，ARM64 在 A0）
+    fn syscall_return(&mut self);
 
     /// 取 `.data[off]` 的运行时地址（从 `from_rva` 处发出指令），返回回填位置
     fn lea_data(&mut self, dst: u8, target_rva: usize, from_rva: usize) -> usize;
