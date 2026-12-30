@@ -3141,17 +3141,18 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                 }
                 OP_MAKE_LIST => {
                     let n = ins.c as usize;
-                    let static_id = self.rt.list_ids[self.list_cursor];
+                    let _static_id = self.rt.list_ids[self.list_cursor];
                     self.list_cursor += 1;
                     let dynamic = n > 0
                         && !(st[sp - n..sp].iter().all(|t| *t == st[sp - n])
                             && matches!(st[sp - n], Ty::I64 | Ty::Str | Ty::Bytes));
+                    // 列表字面量每次求值都要生成独立实例，不能用静态共享表项。
+                    a.mov_rr(A0, SP);
+                    a.clear_r(A1);
+                    let p = a.call();
+                    a.patch_branch(p, self.l.str_new as i64 - base as i64);
+                    a.store_base(FP, ss(sp), RET);
                     if dynamic {
-                        a.mov_rr(A0, SP);
-                        a.clear_r(A1);
-                        let p = a.call();
-                        a.patch_branch(p, self.l.str_new as i64 - base as i64);
-                        a.store_base(FP, ss(sp), RET);
                         for i in 0..n {
                             let ty = st[sp - n + i];
                             a.mov_imm64(A0, ty.tag());
@@ -3167,20 +3168,14 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                         a.load_base(A1, FP, ss(sp));
                         let p = a.call();
                         a.patch_branch(p, self.l.json_make as i64 - base as i64);
-                    } else {
-                        if n == 0 {
-                            a.mov_imm64(RET, static_id as u64);
-                        } else {
-                            let disp = ss(sp - 1);
-                            let off = -disp;
-                            a.mov_rr(A1, FP);
-                            a.mov_imm32(T0, off);
-                            a.sub_rr(A1, T0);
-                            a.mov_imm64(A0, static_id as u64);
-                            a.mov_imm32(A2, n as i32);
+                    } else if n > 0 {
+                        for i in 0..n {
+                            a.load_base(A0, FP, ss(sp));
+                            a.load_base(A1, FP, ss(sp - n + i));
                             let p = a.call();
-                            a.patch_branch(p, self.l.list_pack as i64 - base as i64);
+                            a.patch_branch(p, self.l.list_push as i64 - base as i64);
                         }
+                        a.load_base(RET, FP, ss(sp));
                     }
                     a.store_base(FP, ss(sp - n), RET);
                 }

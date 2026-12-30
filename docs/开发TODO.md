@@ -9,7 +9,7 @@
 
 ## 马上可以做的 5 件事（当前）
 
-- [ ] **P0-1** 修复原生 Stage 1 字节码与 Stage 0 的差异 → 逐字节一致。
+- [x] **P0-1** 修复原生 Stage 1 字节码与 Stage 0 的差异 → 逐字节一致。（根因：原生 `OP_MAKE_LIST` 复用静态列表，已改为每次求值新建）
 - [ ] **P0-2** 原生运行时查表前统一补 `id < count` 检查。
 - [ ] **P0-3** `.rubc` 加载器完整校验（不信任输入文件）。
 - [ ] **P0-4** 随机程序差分 fuzz 骨架（VM ↔ 原生）。
@@ -19,10 +19,11 @@
 
 ## P0 一致性加固
 
-- [ ] **P0-1 原生 Stage 1 字节码对齐**
-  - 复现：用原生 Stage 1 编译 `examples/hello.ru`，与 `ruc build` / VM 版 Stage 1 输出比较（当前常量池顺序/内容不同，字节 21 起）。
-  - 涉及：`bootstrap/stage1/main.ru`、`src/native.rs`、`src/native_rt.rs`。
-  - 验收：`cmp` 逐字节一致；原生 Stage 1 构建 `bootstrap/stage1/main.ru` 与 Stage 0 输出一致。
+- [x] **P0-1 原生 Stage 1 字节码对齐**
+  - 根因：`src/native.rs` 的 `OP_MAKE_LIST` 对空列表/同质列表字面量返回静态共享表项 `list_ids`，导致同一字面量每次求值共享同一列表（`scan_needs` 返回的 `[]` 被多次调用累积），进而常量池顺序错乱。
+  - 修复：`OP_MAKE_LIST` 每次求值调用 `StrNew(SP, 0)` 新建独立列表并按元素 `list_push`；动态列表维持 `json_convert` + `json_make`。
+  - 回归：`tests/integration.rs` 新增 `原生列表字面量每次求值独立`、`原生Stage1字节码与Stage0一致`（examples/hello.ru、std/collections.ru、bootstrap/stage1/main.ru）。
+  - 验证：`cargo test --offline`、`ruc test examples std` 全绿；原生 Stage 1 编译上述文件与 Stage 0 逐字节一致。
 
 - [ ] **P0-2 运行时 id 越界检查**
   - 范围：`str_ptrs_off`、`str_lens_off`、`str_caps_off`、函数表、通道/任务表的所有查表点。

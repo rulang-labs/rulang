@@ -544,6 +544,55 @@ fn 自编译不动点() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生列表字面量每次求值独立() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_list_literal_fresh.ru", r#"
+use std::io;
+fn pair() -> list { return [1, 2]; }
+fn empty() -> list { return []; }
+fn main() {
+    needs { std::io }
+    let a = pair();
+    push(a, 3);
+    let b = pair();
+    let c = empty();
+    push(c, 4);
+    let d = empty();
+    println(str(len(a)) + " " + str(len(b)) + " " + str(len(c)) + " " + str(len(d)));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_list_literal_fresh");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "3 2 1 0\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生Stage1字节码与Stage0一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage1 = root().join(".ruc").join("test").join("stage1_native_parity");
+    let (ok, _, err) = run_cli(&["build", "--native", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]);
+    assert!(ok, "native stage1 build failed: {}", err);
+    fs::set_permissions(&stage1, fs::Permissions::from_mode(0o755)).unwrap();
+    for name in ["examples/hello.ru", "std/collections.ru", "bootstrap/stage1/main.ru"] {
+        let s0 = root().join(".ruc").join("test").join("parity_s0.rubc");
+        let s1 = root().join(".ruc").join("test").join("parity_s1.rubc");
+        let (ok, _, err) = run_cli(&["build", name, "-o", s0.to_str().unwrap()]);
+        assert!(ok, "stage0 build {} failed: {}", name, err);
+        let st = Command::new(&stage1).current_dir(root())
+            .args(["build", name, "-o", s1.to_str().unwrap()]).output().unwrap();
+        assert!(st.status.success(), "native stage1 build {} failed: {}",
+            name, String::from_utf8_lossy(&st.stderr));
+        assert_eq!(fs::read(&s0).unwrap(), fs::read(&s1).unwrap(),
+            "native stage1 bytecode must match stage0 for {}", name);
+    }
+}
+
+#[test]
 fn Stage1覆盖完整核心语法() {
     let src = r#"
 // 综合语法回归：Stage1 与 Stage0 必须逐字节一致
