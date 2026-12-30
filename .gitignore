@@ -6,3 +6,5 @@
 !bootstrap/seed_py/stage1.rubc
 *.exe
 __pycache__/
+
+/.workbuddy-ai/
