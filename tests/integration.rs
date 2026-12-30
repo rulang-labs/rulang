@@ -2419,3 +2419,40 @@ fn main() {
     assert!(!ok, "move should be rejected");
     assert!(err.contains("use of moved value `xs`"), "{}", err);
 }
+
+#[test]
+fn 循环体区域化与逃逸分析() {
+    let isolated = temp_file("region_isolated.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    for i in 0..10 {
+        let s = "line " + str(i);
+        println(s);
+    }
+}
+"#);
+    let (ok, out, err) = run_cli(&["ir", isolated.to_str().unwrap(), "--json"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("REGION_ENTER") && out.contains("REGION_EXIT"),
+        "isolated loop should be wrapped in a region");
+
+    let escaping = temp_file("region_escaping.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    var acc = "";
+    for i in 0..10 {
+        acc = acc + "x";
+    }
+    println(str(len(acc)));
+}
+"#);
+    let (ok, out, err) = run_cli(&["ir", escaping.to_str().unwrap(), "--json"]);
+    assert!(ok, "{}", err);
+    assert!(!out.contains("REGION_ENTER"), "escaping loop must not be wrapped in a region");
+
+    let (ok, vm_out, err) = run_cli(&["run", isolated.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert!(vm_out.contains("line 9"), "{}", vm_out);
+}

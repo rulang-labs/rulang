@@ -167,6 +167,70 @@ impl<'a> Gen<'a> {
         code[at as usize].b = target;
     }
 
+    /// P1-4：保守逃逸分析。循环体若是自包含的（无赋值、无 return/break/continue、
+    /// 调用仅限纯内建），可在每次迭代结束时回滚区域内存（REGION_ENTER/EXIT）。
+    fn body_isolated(&self, body: &[NodeId]) -> bool {
+        body.iter().all(|&id| self.stmt_isolated(id))
+    }
+
+    fn stmt_isolated(&self, id: NodeId) -> bool {
+        match self.prog.get(id) {
+            Node::Let { init, .. } => self.expr_isolated(*init),
+            Node::ExprStmt(e) => self.expr_isolated(*e),
+            Node::If { cond, then_body, else_body } => {
+                self.expr_isolated(*cond)
+                    && self.body_isolated(then_body)
+                    && self.body_isolated(else_body)
+            }
+            Node::While { cond, body } => self.expr_isolated(*cond) && self.body_isolated(body),
+            Node::For { iter, body, .. } => self.expr_isolated(*iter) && self.body_isolated(body),
+            _ => false,
+        }
+    }
+
+    fn expr_isolated(&self, id: NodeId) -> bool {
+        match self.prog.get(id) {
+            Node::Int(_) | Node::Bool(_) | Node::Str(_) | Node::Var(_) => true,
+            Node::Unary { expr, .. } => self.expr_isolated(*expr),
+            Node::Binary { lhs, rhs, .. } => self.expr_isolated(*lhs) && self.expr_isolated(*rhs),
+            Node::Range { start, end } => self.expr_isolated(*start) && self.expr_isolated(*end),
+            Node::Try { expr } => self.expr_isolated(*expr),
+            Node::List(items) => items.iter().all(|&i| self.expr_isolated(i)),
+            Node::Map(pairs) => pairs.iter().all(|&(k, v)| self.expr_isolated(k) && self.expr_isolated(v)),
+            Node::Index { target, index } => self.expr_isolated(*target) && self.expr_isolated(*index),
+            Node::Call { callee, args } => {
+                self.is_safe_builtin(callee) && args.iter().all(|&a| self.expr_isolated(a))
+            }
+            _ => false,
+        }
+    }
+
+    /// 纯内建白名单：无副作用、不会把值存进外层容器。
+    fn is_safe_builtin(&self, callee: &str) -> bool {
+        let resolved = resolve_callee(callee, &self.uses);
+        let canonical = crate::stdlib::canonical_name(&resolved);
+        matches!(
+            canonical,
+            "std::io::print" | "std::io::println"
+                | "std::core::to_str" | "std::core::to_int" | "std::core::to_bool"
+                | "std::core::type_of" | "std::core::clone" | "std::core::slice"
+                | "std::core::concat"
+                | "std::str::len" | "std::str::upper" | "std::str::lower" | "std::str::trim"
+                | "std::str::contains" | "std::str::find" | "std::str::starts_with"
+                | "std::str::ends_with" | "std::str::ord" | "std::str::chr"
+                | "std::str::slice" | "std::str::split" | "std::str::join"
+                | "std::str::replace" | "std::str::chars"
+                | "std::math::abs" | "std::math::min" | "std::math::max" | "std::math::pow"
+                | "std::math::sqrt" | "std::math::gcd" | "std::math::clamp"
+                | "std::hash::fnv1a" | "std::hash::sha256"
+                | "std::encoding::hex_encode" | "std::encoding::hex_decode"
+                | "std::encoding::base64_encode" | "std::encoding::base64_decode"
+                | "std::json::parse" | "std::json::stringify"
+                | "std::bytes::from_str" | "std::bytes::to_str" | "std::bytes::concat"
+                | "std::bytes::slice"
+        )
+    }
+
     fn emit_stmt(&mut self, id: NodeId, code: &mut Vec<Instr>) {
         let node = self.prog.get(id).clone();
         match node {
@@ -226,9 +290,12 @@ impl<'a> Gen<'a> {
                     continue_patches: Vec::new(),
                 });
                 self.scopes.push(HashMap::new());
+                let isolated = self.body_isolated(&body);
+                if isolated { code.push(Instr::new(OP_REGION_ENTER, 0, 0, 0)); }
                 for s in body {
                     self.emit_stmt(s, code);
                 }
+                if isolated { code.push(Instr::new(OP_REGION_EXIT, 0, 0, 0)); }
                 self.scopes.pop();
                 code.push(Instr::new(OP_JMP, 0, head, 0));
                 let end = code.len() as u32;
@@ -271,9 +338,12 @@ impl<'a> Gen<'a> {
                     continue_patches: Vec::new(),
                 });
                 self.scopes.push(HashMap::new());
+                let isolated = self.body_isolated(&body);
+                if isolated { code.push(Instr::new(OP_REGION_ENTER, 0, 0, 0)); }
                 for s in body {
                     self.emit_stmt(s, code);
                 }
+                if isolated { code.push(Instr::new(OP_REGION_EXIT, 0, 0, 0)); }
                 self.scopes.pop();
 
                 let inc = code.len() as u32;

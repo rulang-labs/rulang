@@ -1248,6 +1248,87 @@ fn compile_var_decl(st: map, mutable: bool, is_init_global: bool, at: int) -> un
     }
 }
 
+// P1-4：与 Stage 0 一致的纯内建白名单（循环体逃逸分析用）。
+fn safe_builtin_name(name: str) -> bool {
+    return name == "print" || name == "println"
+        || name == "str" || name == "int" || name == "bool" || name == "type_of"
+        || name == "len" || name == "abs" || name == "min" || name == "max"
+        || name == "pow" || name == "sqrt" || name == "gcd" || name == "clamp"
+        || name == "upper" || name == "lower" || name == "trim"
+        || name == "contains" || name == "find" || name == "starts_with" || name == "ends_with"
+        || name == "ord" || name == "chr" || name == "slice" || name == "split"
+        || name == "join" || name == "replace" || name == "chars"
+        || name == "fnv1a" || name == "sha256"
+        || name == "hex_encode" || name == "hex_decode"
+        || name == "base64_encode" || name == "base64_decode"
+        || name == "json_parse" || name == "json_stringify"
+        || name == "bytes_of" || name == "text_of" || name == "concat" || name == "clone"
+        || name == "std::io::print" || name == "std::io::println"
+        || name == "std::core::to_str" || name == "std::core::to_int" || name == "std::core::to_bool"
+        || name == "std::core::type_of" || name == "std::core::clone" || name == "std::core::slice"
+        || name == "std::core::concat"
+        || name == "std::str::len" || name == "std::str::upper" || name == "std::str::lower"
+        || name == "std::str::trim" || name == "std::str::contains" || name == "std::str::find"
+        || name == "std::str::starts_with" || name == "std::str::ends_with" || name == "std::str::ord"
+        || name == "std::str::chr" || name == "std::str::slice" || name == "std::str::split"
+        || name == "std::str::join" || name == "std::str::replace" || name == "std::str::chars"
+        || name == "std::math::abs" || name == "std::math::min" || name == "std::math::max"
+        || name == "std::math::pow" || name == "std::math::sqrt" || name == "std::math::gcd"
+        || name == "std::math::clamp"
+        || name == "std::hash::fnv1a" || name == "std::hash::sha256"
+        || name == "std::encoding::hex_encode" || name == "std::encoding::hex_decode"
+        || name == "std::encoding::base64_encode" || name == "std::encoding::base64_decode"
+        || name == "std::json::parse" || name == "std::json::stringify"
+        || name == "std::bytes::from_str" || name == "std::bytes::to_str"
+        || name == "std::bytes::concat" || name == "std::bytes::slice";
+}
+
+fn keyword_name(t: str) -> bool {
+    return t == "let" || t == "var" || t == "fn" || t == "if" || t == "else"
+        || t == "while" || t == "for" || t == "in" || t == "return"
+        || t == "break" || t == "continue" || t == "needs" || t == "use"
+        || t == "true" || t == "false";
+}
+
+// 判断 `=` 是否来自 let/var 声明（向上扫到语句边界，看到 let/var 即声明）。
+fn decl_equals(toks: list, q: int) -> bool {
+    var j = q - 1;
+    while j >= 0 {
+        let k = get(get(toks, j), "k");
+        let t = get(get(toks, j), "t");
+        if k == 32 || k == 27 || k == 28 { return false; }
+        if k == 1 && (t == "let" || t == "var") { return true; }
+        j = j - 1;
+    }
+    return false;
+}
+
+// P1-4：保守逃逸分析——循环体自包含时可在每次迭代结束回滚区域内存。
+fn body_isolated(st: map, start: int) -> bool {
+    let toks = get(st, "toks");
+    var q = start;
+    var depth = 1;
+    while q < len(toks) {
+        let k = get(get(toks, q), "k");
+        let t = get(get(toks, q), "t");
+        if k == 27 {
+            depth = depth + 1;
+        } else if k == 28 {
+            depth = depth - 1;
+            if depth == 0 { return true; }
+        } else if k == 1 {
+            if t == "return" || t == "break" || t == "continue" { return false; }
+            if q + 1 < len(toks) && get(get(toks, q + 1), "k") == 25 && !keyword_name(t) {
+                if !safe_builtin_name(t) { return false; }
+            }
+        } else if k == 15 {
+            if !decl_equals(toks, q) { return false; }
+        }
+        q = q + 1;
+    }
+    return false;
+}
+
 fn compile_stmt(st: map) -> unit {
     let at = get(st, "pos");
     let k = kind(st);
@@ -1318,9 +1399,12 @@ fn compile_stmt(st: map) -> unit {
         expect_op(st, "{");
         push_scope(st);
         push_tscope(st);
+        let iso = body_isolated(st, get(st, "pos"));
+        if iso { emit(st, 37, 0, 0, 0); }
         while !at_op(st, "}") {
             compile_stmt(st);
         }
+        if iso { emit(st, 38, 0, 0, 0); }
         pop_tscope(st);
         pop_scope(st);
         expect_op(st, "}");
@@ -1373,9 +1457,12 @@ fn compile_stmt(st: map) -> unit {
         push_scope(st);
         push_tscope(st);
         tdeclare(st, vname, "int");
+        let iso = body_isolated(st, get(st, "pos"));
+        if iso { emit(st, 37, 0, 0, 0); }
         while !at_op(st, "}") {
             compile_stmt(st);
         }
+        if iso { emit(st, 38, 0, 0, 0); }
         pop_tscope(st);
         pop_scope(st);
         expect_op(st, "}");
@@ -2622,7 +2709,8 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             if has(global_types, name) { set(global_types, name, merge_types(get(global_types, name), kind)); }
             else { set(global_types, name, kind); }
         }
-        else if op == 6 { take_type(stack, "any"); }
+        else if op == 6 || op == 36 { take_type(stack, "any"); }
+        else if op == 37 || op == 38 { }
         else if op == 7 {
             let kind = get_original_type(stack);
             push(stack, kind); push(stack, kind);
@@ -3194,7 +3282,8 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     slot_address(code, [73, 137, 135], slot * 8);
                 }
             }
-            else if op == 6 { push(code, 88); }
+            else if op == 6 || op == 36 { push(code, 88); }
+            else if op == 37 || op == 38 { }
             else if op == 7 { emit_bytes(code, [88, 80, 80]); }
             else if op == 21 {
                 let type_stack = normalize_stack(get(reachable, str(pc)));
