@@ -434,6 +434,9 @@ impl Vm {
                     let items = (start..end).map(Value::Int).collect();
                     push!(Value::list(items));
                 }
+                OP_TRY => {
+                    return Err("`?` requires option/result support; use `ruc build --native`".to_string());
+                }
                 OP_PUSH_TRUE => push!(Value::Bool(true)),
                 OP_PUSH_FALSE => push!(Value::Bool(false)),
                 OP_PUSH_UNIT => push!(Value::Unit),

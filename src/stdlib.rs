@@ -66,7 +66,11 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     // std::assert
     ("std::assert::eq", 2, 2), ("std::assert::that", 1, 1), ("std::assert::fail", 1, 1),
     // std::mmio
+    ("std::mmio::read8", 1, 1), ("std::mmio::write8", 2, 2),
+    ("std::mmio::read16", 1, 1), ("std::mmio::write16", 2, 2),
     ("std::mmio::read32", 1, 1), ("std::mmio::write32", 2, 2),
+    ("std::mmio::read64", 1, 1), ("std::mmio::write64", 2, 2),
+    ("std::mmio::barrier", 0, 0),
     // 通用容器操作（放在 std::str 名字空间下亦可直接短用）
     ("std::core::type_of", 1, 1), ("std::core::to_str", 1, 1),
     ("std::core::to_int", 1, 1), ("std::core::to_bool", 1, 1),
@@ -74,6 +78,18 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::core::get", 2, 2), ("std::core::set", 3, 3), ("std::core::slice", 3, 3),
     ("std::core::keys", 1, 1), ("std::core::has", 2, 2), ("std::core::del", 2, 2),
     ("std::core::concat", 2, 2), ("std::core::panic", 1, 1),
+    // 固定宽度整数显式转换（带范围检查）
+    ("std::core::to_i8", 1, 1), ("std::core::to_i16", 1, 1), ("std::core::to_i32", 1, 1),
+    ("std::core::to_u8", 1, 1), ("std::core::to_u16", 1, 1), ("std::core::to_u32", 1, 1),
+    ("std::core::to_i64", 1, 1), ("std::core::to_u64", 1, 1),
+    // std::option / std::result
+    ("std::option::some", 1, 1), ("std::option::none", 0, 0),
+    ("std::option::is_some", 1, 1), ("std::option::is_none", 1, 1),
+    ("std::option::unwrap", 1, 1), ("std::option::unwrap_or", 2, 2),
+    ("std::result::ok", 1, 1), ("std::result::err", 1, 1),
+    ("std::result::is_ok", 1, 1), ("std::result::is_err", 1, 1),
+    ("std::result::unwrap", 1, 1), ("std::result::unwrap_or", 2, 2),
+    ("std::result::unwrap_err", 1, 1),
 ];
 
 /// 短别名 → 规范名
@@ -114,6 +130,19 @@ const ALIASES: &[(&str, &str)] = &[
     ("keys", "std::core::keys"), ("has", "std::core::has"), ("del", "std::core::del"),
     ("concat", "std::core::concat"),
     ("mmio_read32", "std::mmio::read32"), ("mmio_write32", "std::mmio::write32"),
+    ("mmio_read64", "std::mmio::read64"), ("mmio_write64", "std::mmio::write64"),
+    ("mmio_barrier", "std::mmio::barrier"),
+    ("mmio_read8", "std::mmio::read8"), ("mmio_write8", "std::mmio::write8"),
+    ("mmio_read16", "std::mmio::read16"), ("mmio_write16", "std::mmio::write16"),
+    ("i8", "std::core::to_i8"), ("i16", "std::core::to_i16"), ("i32", "std::core::to_i32"),
+    ("u8", "std::core::to_u8"), ("u16", "std::core::to_u16"), ("u32", "std::core::to_u32"),
+    ("i64", "std::core::to_i64"), ("u64", "std::core::to_u64"),
+    ("some", "std::option::some"), ("none", "std::option::none"),
+    ("is_some", "std::option::is_some"), ("is_none", "std::option::is_none"),
+    ("unwrap", "std::option::unwrap"), ("unwrap_or", "std::option::unwrap_or"),
+    ("ok", "std::result::ok"), ("err", "std::result::err"),
+    ("is_ok", "std::result::is_ok"), ("is_err", "std::result::is_err"),
+    ("unwrap_err", "std::result::unwrap_err"),
 ];
 
 pub fn builtin_arities() -> HashMap<String, (usize, usize)> {
@@ -135,6 +164,14 @@ pub fn canonical_name(name: &str) -> &str {
         if *short == name { return full; }
     }
     name
+}
+
+fn width_checked_int(v: &Value, lo: i64, hi: i64) -> Result<Value, String> {
+    let n = v.as_int()?;
+    if n < lo || n > hi {
+        return Err(format!("integer {} is outside range {}..={}", n, lo, hi));
+    }
+    Ok(Value::Int(n))
 }
 
 /// 内置函数统一分派。
@@ -630,7 +667,19 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         },
         "std::core::concat" => call_builtin(vm, "std::bytes::concat", a),
         "std::core::panic" => Err(format!("program triggered panic: {}", a[0].to_display())),
-        "std::mmio::read32" | "std::mmio::write32" =>
+        "std::core::to_i8" => width_checked_int(&a[0], -128, 127),
+        "std::core::to_i16" => width_checked_int(&a[0], -32768, 32767),
+        "std::core::to_i32" => width_checked_int(&a[0], -2_147_483_648, 2_147_483_647),
+        "std::core::to_u8" => width_checked_int(&a[0], 0, 255),
+        "std::core::to_u16" => width_checked_int(&a[0], 0, 65_535),
+        "std::core::to_u32" => width_checked_int(&a[0], 0, 4_294_967_295),
+        "std::core::to_i64" => width_checked_int(&a[0], i64::MIN, i64::MAX),
+        "std::core::to_u64" => width_checked_int(&a[0], 0, i64::MAX),
+        "std::mmio::read8" | "std::mmio::write8"
+        | "std::mmio::read16" | "std::mmio::write16"
+        | "std::mmio::read32" | "std::mmio::write32"
+        | "std::mmio::read64" | "std::mmio::write64"
+        | "std::mmio::barrier" =>
             Err("std::mmio is only available on bare-metal targets".to_string()),
         _ => Err(format!("unregistered builtin `{}`", name)),
     }

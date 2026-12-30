@@ -15,25 +15,35 @@
 ```sh
 ruc build bootstrap/native_compiler/main.ru -o .ruc/native_compiler.rubc
 ruc build bootstrap/native_x64/main.ru -o .ruc/native_x64.rubc
-ruc run-bc .ruc/native_x64.rubc -- .ruc/native_compiler.rubc .ruc/native_compiler.elf
-chmod +x .ruc/native_compiler.elf
+ruc run-bc .ruc/native_x64.rubc -- .ruc/native_compiler.rubc .ruc/ruc
+chmod +x .ruc/ruc
 ```
 
-也可以使用 `bootstrap/native_x64/ruc.py` 的无 Rust 引导链完成同样的首次生成。
+也可以使用 `bootstrap/native_x64/ruc.py` 的无 Rust 引导链完成同样的首次生成。生成的原生编译器直接命名为 `ruc`，用于替换 Stage 0 工具。
+
+如果只需要从源码重建，也可以直接使用仓库内的固定原生种子：
+
+```sh
+chmod +x bootstrap/native_seed/linux-x86_64/ruc
+bootstrap/native_seed/linux-x86_64/ruc build bootstrap/native_compiler/main.ru -o .ruc/ruc
+```
 
 ## 使用
 
 ```sh
-.ruc/native_compiler.elf check examples/minimal.ru
-.ruc/native_compiler.elf build examples/minimal.ru -o minimal.elf
+.ruc/ruc check examples/minimal.ru
+.ruc/ruc build examples/minimal.ru -o minimal.elf
+.ruc/ruc ir examples/minimal.ru --symbols
+.ruc/ruc ir examples/minimal.ru --json
+.ruc/ruc self-host -o .ruc/ruc_self
 ./minimal.elf
 ```
 
 ## 原生自编译不动点
 
 ```sh
-.ruc/native_compiler.elf build bootstrap/native_compiler/main.ru -o .ruc/native_compiler_self.elf
-cmp .ruc/native_compiler.elf .ruc/native_compiler_self.elf
+.ruc/ruc build bootstrap/native_compiler/main.ru -o .ruc/ruc_self
+cmp .ruc/ruc .ruc/ruc_self
 ```
 
 比较通过表示原生编译器已经能够独立重编译自身，两代 ELF 逐字节一致。

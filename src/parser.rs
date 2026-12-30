@@ -116,6 +116,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type_name(&mut self) -> Result<String, ParseError> {
+        if self.at(TokKind::LBracket) {
+            self.bump();
+            let elem = self.parse_type_name()?;
+            self.expect(TokKind::Semi, "`;`")?;
+            let len = self.expect(TokKind::Int, "array length")?.lexeme.clone();
+            self.expect(TokKind::RBracket, "`]`")?;
+            return Ok(format!("[{};{}]", elem, len));
+        }
         Ok(self.expect(TokKind::Ident, "type name")?.lexeme.clone())
     }
 
@@ -393,11 +401,18 @@ impl<'a> Parser<'a> {
 
     fn parse_postfix(&mut self) -> Result<NodeId, ParseError> {
         let mut node = self.parse_primary()?;
-        while self.at(TokKind::LBracket) {
-            let t = self.bump();
-            let index = self.parse_expr()?;
-            self.expect(TokKind::RBracket, "`]`")?;
-            node = self.node(Node::Index { target: node, index }, t.line, t.col);
+        loop {
+            if self.at(TokKind::LBracket) {
+                let t = self.bump();
+                let index = self.parse_expr()?;
+                self.expect(TokKind::RBracket, "`]`")?;
+                node = self.node(Node::Index { target: node, index }, t.line, t.col);
+            } else if self.at(TokKind::Question) {
+                let t = self.bump();
+                node = self.node(Node::Try { expr: node }, t.line, t.col);
+            } else {
+                break;
+            }
         }
         Ok(node)
     }

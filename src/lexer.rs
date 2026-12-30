@@ -57,6 +57,7 @@ pub enum TokKind {
     Dot,
     DotDot,
     Arrow,
+    Question,
     Eof,
 }
 
@@ -110,6 +111,7 @@ impl TokKind {
             TokKind::Dot => ".",
             TokKind::DotDot => "..",
             TokKind::Arrow => "->",
+            TokKind::Question => "?",
             TokKind::Eof => "end of file",
         }
     }
@@ -521,6 +523,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                 ';' => (TokKind::Semi, 1),
                 ':' => (TokKind::Colon, 1),
                 '.' => (TokKind::Dot, 1),
+                '?' => (TokKind::Question, 1),
                 _ => {
                     return Err(LexError {
                         line: tok_line,

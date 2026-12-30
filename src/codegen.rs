@@ -395,6 +395,10 @@ impl<'a> Gen<'a> {
                 self.emit_expr(end, code);
                 code.push(Instr::new(OP_RANGE, 0, 0, 0));
             }
+            Node::Try { expr } => {
+                self.emit_expr(expr, code);
+                code.push(Instr::new(OP_TRY, 0, 0, 0));
+            }
             Node::Unary { op, expr } => {
                 self.emit_expr(expr, code);
                 code.push(Instr::new(match op {

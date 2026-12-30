@@ -86,6 +86,14 @@ pub trait MachineCode {
     /// Linux syscall 号：write / exit（随 CPU 架构变化，交叉编译时也必须正确）
     const LINUX_SYS_WRITE: i32;
     const LINUX_SYS_EXIT: i32;
+    /// Linux / Darwin gettimeofday syscall 号
+    const LINUX_SYS_GETTIMEOFDAY: i32;
+    const DARWIN_SYS_GETTIMEOFDAY: i32;
+    /// Linux nanosleep syscall 号
+    const LINUX_SYS_NANOSLEEP: i32;
+    /// Linux / Darwin getcwd syscall 号
+    const LINUX_SYS_GETCWD: i32;
+    const DARWIN_SYS_GETCWD: i32;
     /// Darwin BSD syscall 号：write / exit（x86-64 与 ARM64 同号）
     const DARWIN_SYS_WRITE: i32 = 4;
     const DARWIN_SYS_EXIT: i32 = 1;
@@ -118,6 +126,13 @@ pub trait MachineCode {
     /// 32 位读写（MMIO 寄存器常用宽度）。
     fn load_u32(&mut self, dst: u8, base: u8, disp: i32);
     fn store_u32(&mut self, base: u8, disp: i32, src: u8);
+    /// 8/16 位读写，用于字节或半字寄存器。
+    fn load_u8(&mut self, dst: u8, base: u8, disp: i32);
+    fn store_u8(&mut self, base: u8, disp: i32, src: u8);
+    fn load_u16(&mut self, dst: u8, base: u8, disp: i32);
+    fn store_u16(&mut self, base: u8, disp: i32, src: u8);
+    /// 内存屏障（MMIO 顺序保证）。
+    fn memory_barrier(&mut self);
     /// `[FP + disp]` 与 `[SP + disp]` 读写
     fn load_fp(&mut self, dst: u8, disp: i32) { self.load_base(dst, FP, disp); }
     fn store_fp(&mut self, disp: i32, src: u8) { self.store_base(FP, disp, src); }

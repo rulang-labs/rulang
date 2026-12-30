@@ -10,7 +10,7 @@
 //! 内嵌 helper 之间统一使用内部调用约定 `A0..A3` 传参、`RET` 返回，与宿主 ABI 解耦；
 //! 只有用户函数调用与 `rt_start` 入口按目标 ABI 传参，因此新增平台无需重写运行时。
 
-use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, SP, T0, T1, T2, ARG0, ARG1, ARG2, ARG3, ARG4,
+use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, SP, T0, T1, T2, T3, T4, T5, T7, ARG0, ARG1, ARG2, ARG3, ARG4,
     SYSV_ARG0, SYSV_ARG1, SYSV_ARG2, SYSV_ARG3, SYSV_ARG4, SYSV_ARG5, SYSCALL_NUM,
     DARWIN_SYSCALL_NUM};
 use crate::native_rt::RuntimeLayout;
@@ -81,6 +81,91 @@ pub fn emit_relocate_static_strings<I: Image, M: MachineCode>(
     a.patch_branch(j_done, here as i64);
 }
 
+/// 从进程启动栈保存 `envp` 指针：栈布局为 `[argc][argv...][NULL][envp...]`。
+fn emit_capture_envp<I: Image, M: MachineCode>(
+    a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+) {
+    a.load_sp(T0, 0);
+    a.mov_rr(T1, SP);
+    a.mov_imm32(T2, 2);
+    a.add_rr(T0, T2);
+    a.mov_imm32(T2, 8);
+    a.imul_rr(T0, T2);
+    a.add_rr(T1, T0);
+    lea_data(a, base, img, T0, rt.globals_off);
+    a.store_base(T0, crate::native_rt::OFF_ENVP as i32, T1);
+}
+
+/// 在保存的 `envp` 中查找 `NAME=VALUE`。
+fn emit_envp_lookup<I: Image, M: MachineCode>(
+    a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+) {
+    lea_data(a, base, img, T0, rt.globals_off);
+    a.load_base(T7, T0, crate::native_rt::OFF_ENVP as i32);
+    let env_loop = a.pos();
+    a.load_base(T0, T7, 0);
+    a.test_rr(T0, T0);
+    let not_found = a.jcc(Cond::Eq);
+    a.clear_r(T1);
+    let cmp_loop = a.pos();
+    a.cmp_rr(T1, A1);
+    let cmp_match = a.jcc(Cond::Ge);
+    a.mov_rr(T2, A0);
+    a.add_rr(T2, T1);
+    a.load_u8(T3, T2, 0);
+    a.mov_rr(T2, T0);
+    a.add_rr(T2, T1);
+    a.load_u8(T4, T2, 0);
+    a.cmp_rr(T3, T4);
+    let mismatch = a.jcc(Cond::Ne);
+    a.inc_r(T1);
+    let cmp_back = a.jmp();
+    a.patch_branch(cmp_back, cmp_loop as i64);
+    let cmp_match_pos = a.pos();
+    a.patch_branch(cmp_match, cmp_match_pos as i64);
+    a.mov_rr(T2, T0);
+    a.add_rr(T2, A1);
+    a.load_u8(T3, T2, 0);
+    a.cmp_imm(T3, b'=' as i32);
+    let not_equal = a.jcc(Cond::Ne);
+    a.mov_imm32(T4, 1);
+    a.add_rr(T2, T4);
+    a.clear_r(T3);
+    let copy_loop = a.pos();
+    a.mov_imm32(T4, 1);
+    a.mov_rr(T5, A3);
+    a.sub_rr(T5, T4);
+    a.cmp_rr(T3, T5);
+    let copy_full = a.jcc(Cond::Uge);
+    a.load_u8(T4, T2, 0);
+    a.test_rr(T4, T4);
+    let copy_done = a.jcc(Cond::Eq);
+    a.mov_rr(T5, A2);
+    a.add_rr(T5, T3);
+    a.store_byte(T5, 0, T4);
+    a.inc_r(T2);
+    a.inc_r(T3);
+    let copy_back = a.jmp();
+    a.patch_branch(copy_back, copy_loop as i64);
+    let copy_after = a.pos();
+    a.patch_branch(copy_full, copy_after as i64);
+    a.patch_branch(copy_done, copy_after as i64);
+    a.mov_rr(RET, T3);
+    let found_done = a.jmp();
+    let next_pos = a.pos();
+    a.patch_branch(not_equal, next_pos as i64);
+    a.patch_branch(mismatch, next_pos as i64);
+    a.mov_imm32(T4, 8);
+    a.add_rr(T7, T4);
+    let env_back = a.jmp();
+    a.patch_branch(env_back, env_loop as i64);
+    let not_found_pos = a.pos();
+    a.patch_branch(not_found, not_found_pos as i64);
+    a.clear_r(RET);
+    let end_pos = a.pos();
+    a.patch_branch(found_done, end_pos as i64);
+}
+
 /// 操作系统 / 调用约定抽象。
 pub trait TargetAbi {
     /// 用户函数参数寄存器（前 `reg_arg_count()` 个），其余走栈
@@ -106,6 +191,26 @@ pub trait TargetAbi {
     );
     /// `rt_panic` 末尾以状态码 1 退出
     fn emit_exit_panic<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
+    /// `rt_now_ms`：无参数，返回 Unix epoch 毫秒
+    fn emit_now_ms<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
+    /// `rt_sleep_ms`：`A0=毫秒`，休眠后返回
+    fn emit_sleep_ms<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
+    /// 读取当前工作目录到缓冲区：`A0=ptr, A1=capacity`，返回字节长度或错误码
+    fn emit_cwd<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
+    /// 读取环境变量：`A0=name_cstr, A1=name_len, A2=buf, A3=capacity`，返回字节长度
+    fn emit_env_get<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
+    /// 获取完整环境块：返回 `A0=块指针`，`A1=格式`（0=char∗ 数组，1=连续 NUL 分隔块）
+    fn emit_env_all_open<I: Image, M: MachineCode>(
         &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
     );
 }
@@ -164,6 +269,68 @@ impl TargetAbi for Win64Abi {
         a.mov_imm32(A0, 1);
         call_indirect(a, base, img, img.iat_offset(IAT_EXIT_PROCESS));
     }
+
+    fn emit_now_ms<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
+        use crate::pe::IAT_GET_SYSTEM_TIME_AS_FILE_TIME;
+        let shadow = self.shadow_space::<M>();
+        a.sub_sp((shadow + 16) as i32);
+        a.mov_rr(ARG0, SP);
+        call_indirect(a, base, img, img.iat_offset(IAT_GET_SYSTEM_TIME_AS_FILE_TIME));
+        a.load_sp(T0, 0);
+        a.mov_imm32(T1, 10000);
+        a.div_s(T0, T1, T3, T4);
+        a.mov_imm64(T1, 11644473600000);
+        a.sub_rr(T3, T1);
+        a.mov_rr(RET, T3);
+        a.add_sp((shadow + 16) as i32);
+        a.ret();
+    }
+
+    fn emit_sleep_ms<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
+        use crate::pe::IAT_SLEEP;
+        let shadow = self.shadow_space::<M>();
+        a.test_rr(A0, A0);
+        let skip = a.jcc(Cond::Le);
+        a.sub_sp(shadow as i32);
+        a.mov_rr(ARG0, A0);
+        call_indirect(a, base, img, img.iat_offset(IAT_SLEEP));
+        a.add_sp(shadow as i32);
+        let done = a.pos();
+        a.patch_branch(skip, done as i64);
+        a.clear_r(RET);
+        a.ret();
+    }
+
+    fn emit_cwd<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
+        use crate::pe::IAT_GET_CURRENT_DIRECTORY_A;
+        let shadow = self.shadow_space::<M>();
+        a.sub_sp(shadow as i32);
+        a.mov_rr(ARG0, A1);
+        a.mov_rr(ARG1, A0);
+        call_indirect(a, base, img, img.iat_offset(IAT_GET_CURRENT_DIRECTORY_A));
+        a.add_sp(shadow as i32);
+    }
+
+    fn emit_env_get<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
+        use crate::pe::IAT_GET_ENVIRONMENT_VARIABLE_A;
+        let shadow = self.shadow_space::<M>();
+        a.sub_sp(shadow as i32);
+        a.mov_rr(ARG0, A0);
+        a.mov_rr(ARG1, A2);
+        a.mov_rr(ARG2, A3);
+        call_indirect(a, base, img, img.iat_offset(IAT_GET_ENVIRONMENT_VARIABLE_A));
+        a.add_sp(shadow as i32);
+    }
+
+    fn emit_env_all_open<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
+        use crate::pe::IAT_GET_ENVIRONMENT_STRINGS_A;
+        let shadow = self.shadow_space::<M>();
+        a.sub_sp(shadow as i32);
+        call_indirect(a, base, img, img.iat_offset(IAT_GET_ENVIRONMENT_STRINGS_A));
+        a.add_sp(shadow as i32);
+        a.mov_rr(A0, RET);
+        a.mov_imm32(A1, 1);
+    }
 }
 
 // ---- Linux x86-64 / AArch64（静态 PIE ELF64 + 直接 syscall） ----
@@ -176,6 +343,7 @@ impl TargetAbi for SysVLinuxAbi {
     fn shadow_space<M: MachineCode>(&self) -> usize { 0 }
 
     fn emit_start_prologue<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        emit_capture_envp(a, base, img, rt);
         a.and_sp_16();
         emit_relocate_static_strings(a, base, img, rt);
         // 直接 syscall，不需要动态链接器或 libc；stdout=1, stderr=2
@@ -206,6 +374,63 @@ impl TargetAbi for SysVLinuxAbi {
         a.mov_imm32(SYSV_ARG0, 1);
         a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_EXIT);
         a.syscall();
+    }
+
+    fn emit_now_ms<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.sub_sp(32);
+        a.mov_rr(SYSV_ARG0, SP);
+        a.clear_r(SYSV_ARG1);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_GETTIMEOFDAY);
+        a.syscall();
+        a.load_u32(T2, SP, 8);
+        a.mov_imm32(T1, 1000);
+        a.div_s(T2, T1, T3, T4);
+        a.load_sp(T0, 0);
+        a.mov_imm32(T1, 1000);
+        a.imul_rr(T0, T1);
+        a.add_rr(T0, T3);
+        a.mov_rr(RET, T0);
+        a.add_sp(32);
+        a.ret();
+    }
+
+    fn emit_sleep_ms<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.test_rr(A0, A0);
+        let skip = a.jcc(Cond::Le);
+        a.sub_sp(32);
+        a.mov_rr(T0, A0);
+        a.mov_imm32(T1, 1000);
+        a.div_s(T0, T1, T3, T4);
+        a.store_sp(0, T3);
+        a.mov_imm32(T1, 1_000_000);
+        a.imul_rr(T4, T1);
+        a.store_sp(8, T4);
+        a.mov_rr(SYSV_ARG0, SP);
+        a.clear_r(SYSV_ARG1);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_NANOSLEEP);
+        a.syscall();
+        a.add_sp(32);
+        let done = a.pos();
+        a.patch_branch(skip, done as i64);
+        a.clear_r(RET);
+        a.ret();
+    }
+
+    fn emit_cwd<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(SYSV_ARG0, A0);
+        a.mov_rr(SYSV_ARG1, A1);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_GETCWD);
+        a.syscall();
+    }
+
+    fn emit_env_get<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        emit_envp_lookup(a, base, img, rt);
+    }
+
+    fn emit_env_all_open<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        lea_data(a, base, img, T0, rt.globals_off);
+        a.load_base(A0, T0, crate::native_rt::OFF_ENVP as i32);
+        a.clear_r(A1);
     }
 }
 
@@ -255,6 +480,31 @@ impl TargetAbi for BareMetalAarch64Abi {
         let p = a.jmp();
         a.patch_branch(p, here as i64);
     }
+
+    fn emit_now_ms<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.clear_r(RET);
+        a.ret();
+    }
+
+    fn emit_sleep_ms<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.clear_r(RET);
+        a.ret();
+    }
+
+    fn emit_cwd<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_imm32(T0, b'.' as i32);
+        a.store_byte(A0, 0, T0);
+        a.mov_imm32(RET, 1);
+    }
+
+    fn emit_env_get<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.clear_r(RET);
+    }
+
+    fn emit_env_all_open<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.clear_r(A0);
+        a.clear_r(A1);
+    }
 }
 
 // ---- macOS x86-64 / ARM64（Mach-O + /usr/lib/dyld + Darwin 直接 syscall） ----
@@ -267,6 +517,7 @@ impl TargetAbi for DarwinAbi {
     fn shadow_space<M: MachineCode>(&self) -> usize { 0 }
 
     fn emit_start_prologue<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        emit_capture_envp(a, base, img, rt);
         a.and_sp_16();
         emit_relocate_static_strings(a, base, img, rt);
         // 无 libc：stdout=1, stderr=2；Darwin BSD syscall write=4, exit=1
@@ -297,5 +548,95 @@ impl TargetAbi for DarwinAbi {
         a.mov_imm32(SYSV_ARG0, 1);
         a.mov_imm32(DARWIN_SYSCALL_NUM, M::DARWIN_SYS_EXIT);
         a.syscall();
+    }
+
+    fn emit_now_ms<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.sub_sp(32);
+        a.mov_rr(SYSV_ARG0, SP);
+        a.clear_r(SYSV_ARG1);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, M::DARWIN_SYS_GETTIMEOFDAY);
+        a.syscall();
+        a.load_u32(T2, SP, 8);
+        a.mov_imm32(T1, 1000);
+        a.div_s(T2, T1, T3, T4);
+        a.load_sp(T0, 0);
+        a.mov_imm32(T1, 1000);
+        a.imul_rr(T0, T1);
+        a.add_rr(T0, T3);
+        a.mov_rr(RET, T0);
+        a.add_sp(32);
+        a.ret();
+    }
+
+    fn emit_sleep_ms<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.test_rr(A0, A0);
+        let skip = a.jcc(Cond::Le);
+        a.sub_sp(48);
+        a.store_sp(16, A0);
+        a.mov_rr(SYSV_ARG0, SP);
+        a.clear_r(SYSV_ARG1);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, M::DARWIN_SYS_GETTIMEOFDAY);
+        a.syscall();
+        a.load_u32(T2, SP, 8);
+        a.mov_imm32(T1, 1000);
+        a.div_s(T2, T1, T3, T4);
+        a.load_sp(T0, 0);
+        a.mov_imm32(T1, 1000);
+        a.imul_rr(T0, T1);
+        a.add_rr(T0, T3);
+        a.load_sp(T1, 16);
+        a.add_rr(T0, T1);
+        a.store_sp(24, T0);
+        let loop_pos = a.pos();
+        a.mov_rr(SYSV_ARG0, SP);
+        a.clear_r(SYSV_ARG1);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, M::DARWIN_SYS_GETTIMEOFDAY);
+        a.syscall();
+        a.load_u32(T2, SP, 8);
+        a.mov_imm32(T1, 1000);
+        a.div_s(T2, T1, T3, T4);
+        a.load_sp(T0, 0);
+        a.mov_imm32(T1, 1000);
+        a.imul_rr(T0, T1);
+        a.add_rr(T0, T3);
+        a.load_sp(T1, 24);
+        a.cmp_rr(T0, T1);
+        let back = a.jcc(Cond::Lt);
+        a.patch_branch(back, loop_pos as i64);
+        a.add_sp(48);
+        let done = a.pos();
+        a.patch_branch(skip, done as i64);
+        a.clear_r(RET);
+        a.ret();
+    }
+
+    fn emit_cwd<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(T7, A0);
+        a.mov_rr(SYSV_ARG0, A0);
+        a.mov_rr(SYSV_ARG1, A1);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, M::DARWIN_SYS_GETCWD);
+        a.syscall();
+        a.clear_r(RET);
+        let loop_pos = a.pos();
+        a.mov_rr(T0, T7);
+        a.add_rr(T0, RET);
+        a.load_u8(T1, T0, 0);
+        a.test_rr(T1, T1);
+        let done = a.jcc(Cond::Eq);
+        a.inc_r(RET);
+        let back = a.jmp();
+        a.patch_branch(back, loop_pos as i64);
+        let done_pos = a.pos();
+        a.patch_branch(done, done_pos as i64);
+    }
+
+    fn emit_env_get<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        emit_envp_lookup(a, base, img, rt);
+    }
+
+    fn emit_env_all_open<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        lea_data(a, base, img, T0, rt.globals_off);
+        a.load_base(A0, T0, crate::native_rt::OFF_ENVP as i32);
+        a.clear_r(A1);
     }
 }

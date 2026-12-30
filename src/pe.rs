@@ -19,10 +19,15 @@ const TEXT_VSIZE: usize = 0xF000; // 60 KB 虚拟代码空间
 const TEXT_RAW: usize = HEADER_SIZE;
 
 /// kernel32.dll 导出函数（顺序固定，IAT 偏移在构造期即可确定）。
-pub const IMPORTS: [&str; 3] = ["GetStdHandle", "WriteFile", "ExitProcess"];
+pub const IMPORTS: [&str; 8] = ["GetStdHandle", "WriteFile", "ExitProcess", "GetSystemTimeAsFileTime", "Sleep", "GetCurrentDirectoryA", "GetEnvironmentVariableA", "GetEnvironmentStringsA"];
 pub const IAT_GET_STD_HANDLE: usize = 0;
 pub const IAT_WRITE_FILE: usize = 1;
 pub const IAT_EXIT_PROCESS: usize = 2;
+pub const IAT_GET_SYSTEM_TIME_AS_FILE_TIME: usize = 3;
+pub const IAT_SLEEP: usize = 4;
+pub const IAT_GET_CURRENT_DIRECTORY_A: usize = 5;
+pub const IAT_GET_ENVIRONMENT_VARIABLE_A: usize = 6;
+pub const IAT_GET_ENVIRONMENT_STRINGS_A: usize = 7;
 
 const DESC_OFF: usize = 0;
 const DESC_SIZE: usize = 20 * (IMPORTS.len() + 1);       // 80，末尾全零描述符

@@ -32,6 +32,7 @@ pub enum Node {
     Unary { op: UnOp, expr: NodeId },
     Binary { op: BinOp, lhs: NodeId, rhs: NodeId },
     Range { start: NodeId, end: NodeId },
+    Try { expr: NodeId },
     // ── 语句 ──
     Let {
         name: String,

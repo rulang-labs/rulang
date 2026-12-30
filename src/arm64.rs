@@ -237,6 +237,11 @@ impl Arm64Asm {
 impl MachineCode for Arm64Asm {
     const LINUX_SYS_WRITE: i32 = 64;
     const LINUX_SYS_EXIT: i32 = 93;
+    const LINUX_SYS_GETTIMEOFDAY: i32 = 169;
+    const DARWIN_SYS_GETTIMEOFDAY: i32 = 116;
+    const LINUX_SYS_NANOSLEEP: i32 = 101;
+    const LINUX_SYS_GETCWD: i32 = 17;
+    const DARWIN_SYS_GETCWD: i32 = 326;
     const SLOT_SIZE: i32 = 16;
     fn new() -> Self { Arm64Asm::new() }
     fn pos(&self) -> usize { self.buf.len() }
@@ -297,6 +302,25 @@ impl MachineCode for Arm64Asm {
     fn store_u32(&mut self, base: u8, disp: i32, src: u8) {
         let imm = ((disp >> 2) & 0xFFF) as u32;
         self.emit(0xB9000000 | (imm << 10) | ((phys(base) as u32) << 5) | phys(src) as u32);
+    }
+    fn load_u8(&mut self, dst: u8, base: u8, disp: i32) {
+        let imm = (disp & 0xFFF) as u32;
+        self.emit(0x39400000 | (imm << 10) | ((phys(base) as u32) << 5) | phys(dst) as u32);
+    }
+    fn store_u8(&mut self, base: u8, disp: i32, src: u8) {
+        let imm = (disp & 0xFFF) as u32;
+        self.emit(0x39000000 | (imm << 10) | ((phys(base) as u32) << 5) | phys(src) as u32);
+    }
+    fn load_u16(&mut self, dst: u8, base: u8, disp: i32) {
+        let imm = ((disp >> 1) & 0xFFF) as u32;
+        self.emit(0x79400000 | (imm << 10) | ((phys(base) as u32) << 5) | phys(dst) as u32);
+    }
+    fn store_u16(&mut self, base: u8, disp: i32, src: u8) {
+        let imm = ((disp >> 1) & 0xFFF) as u32;
+        self.emit(0x79000000 | (imm << 10) | ((phys(base) as u32) << 5) | phys(src) as u32);
+    }
+    fn memory_barrier(&mut self) {
+        self.emit(0xD5033BBF); // DMB ISH
     }
 
     fn load_indexed(&mut self, dst: u8, base: u8, index: u8, _scale: u8) {

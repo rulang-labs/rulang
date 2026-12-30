@@ -15,11 +15,33 @@ pub struct Diag {
     pub message: String,
 }
 
-const KNOWN_TYPES: &[&str] = &["int", "bool", "str", "bytes", "list", "map", "unit", "any"];
+const KNOWN_TYPES: &[&str] = &[
+    "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+    "bool", "str", "bytes", "list", "map", "unit", "any", "option", "result",
+];
+
+fn known_type_name(t: &str) -> bool {
+    if KNOWN_TYPES.contains(&t) {
+        return true;
+    }
+    let inner = match t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        Some(v) => v,
+        None => return false,
+    };
+    let mut parts = inner.split(';');
+    let elem = match parts.next() { Some(v) => v.trim(), None => return false };
+    let len = match parts.next() { Some(v) => v.trim(), None => return false };
+    if parts.next().is_some() { return false; }
+    known_type_name(elem) && len.parse::<usize>().map(|n| n > 0).unwrap_or(false)
+}
+
+fn is_array_type(t: &str) -> bool {
+    t.starts_with('[') && t.ends_with(']')
+}
 const KNOWN_EFFECTS: &[&str] = &[
     "std::io", "std::fs", "std::str", "std::bytes", "std::math", "std::rand",
     "std::hash", "std::encoding", "std::json", "std::time", "std::env",
-    "std::net", "std::task", "std::assert", "std::mmio",
+    "std::net", "std::task", "std::assert", "std::mmio", "std::option", "std::result",
 ];
 
 /// Validate a program and return English diagnostics (empty means success).
@@ -47,7 +69,7 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
                     diags.push(Diag { line, col, message: format!("global variable `{}` is already defined", name) });
                 }
                 if let Some(t) = ty {
-                    if !KNOWN_TYPES.contains(&t.as_str()) {
+                    if !known_type_name(t) {
                     diags.push(Diag { line, col, message: format!("unknown type `{}`; available types: {}", t, KNOWN_TYPES.join(", ")) });
                     }
                 }
@@ -58,7 +80,7 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
                     diags.push(Diag { line, col, message: format!("function `{}` is already defined", name) });
                 }
                 for (p, t) in params {
-                    if !KNOWN_TYPES.contains(&t.as_str()) {
+                    if !known_type_name(t) {
                         diags.push(Diag {
                             line, col,
                             message: format!("function `{}` has parameter `{}` with unknown type `{}`", name, p, t),
@@ -66,7 +88,7 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
                     }
                 }
                 if let Some(t) = ret {
-                    if !KNOWN_TYPES.contains(&t.as_str()) {
+                    if !known_type_name(t) {
                         diags.push(Diag {
                             line, col,
                             message: format!("function `{}` has unknown return type `{}`", name, t),
@@ -87,6 +109,8 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
                 let scope: HashMap<String, String> = globals.clone();
                 let inferred = infer_type(prog, *init, &scope, builtins, &funcs, &uses, &mut diags);
                 if let (Some(t), Some(it)) = (ty, inferred) {
+                    check_int_literal_width(prog, *init, t, &mut diags);
+                    check_array_literal(prog, *init, t, &mut diags);
                     if !type_compatible(t, &it) {
                         diags.push(Diag {
                             line, col,
@@ -148,10 +172,12 @@ fn check_stmt(
             let it = infer_type(prog, *init, scope, builtins, funcs, uses, diags);
             let declared = match ty {
                 Some(t) => {
-                    if !KNOWN_TYPES.contains(&t.as_str()) {
+                    if !known_type_name(t) {
                         diags.push(Diag { line, col, message: format!("unknown type `{}`", t) });
                     }
                     if let Some(ref actual) = it {
+                        check_int_literal_width(prog, *init, t, diags);
+                        check_array_literal(prog, *init, t, diags);
                         if !type_compatible(t, actual) {
                             diags.push(Diag {
                                 line, col,
@@ -170,6 +196,8 @@ fn check_stmt(
             let vt = infer_type(prog, *value, scope, builtins, funcs, uses, diags);
             let tt = infer_type(prog, *target, scope, builtins, funcs, uses, diags);
             if let (Some(t), Some(v)) = (tt, vt) {
+                check_int_literal_width(prog, *value, &t, diags);
+                check_array_literal(prog, *value, &t, diags);
                 if !type_compatible(&t, &v) {
                     diags.push(Diag { line, col, message: format!("cannot assign `{}` to a target of type `{}`", v, t) });
                 }
@@ -196,7 +224,7 @@ fn check_stmt(
         Node::For { var, iter, body } => {
             let it = infer_type(prog, *iter, scope, builtins, funcs, uses, diags);
             if let Some(t) = it {
-                if !matches!(t.as_str(), "list" | "str" | "bytes" | "map") {
+                if !matches!(t.as_str(), "list" | "str" | "bytes" | "map") && !is_array_type(&t) {
                     diags.push(Diag { line, col, message: format!("`for` can only iterate over list/str/bytes/map, got `{}`", t) });
                 }
             }
@@ -211,6 +239,8 @@ fn check_stmt(
             if let Some(v) = val {
                 let vt = infer_type(prog, *v, scope, builtins, funcs, uses, diags);
                 if let (Some(expected), Some(actual)) = (ret_ty, vt) {
+                    check_int_literal_width(prog, *v, expected, diags);
+                    check_array_literal(prog, *v, expected, diags);
                     if !type_compatible(expected, &actual) {
                         diags.push(Diag {
                             line, col,
@@ -261,6 +291,18 @@ fn infer_type(
     match prog.get(id) {
         Node::Int(_) => Some("int".to_string()),
         Node::Range { .. } => Some("list".to_string()), // 区间展开为整数列表
+        Node::Try { expr } => {
+            let inner = infer_type(prog, *expr, scope, builtins, funcs, uses, diags);
+            if let Some(t) = inner {
+                if t != "option" && t != "result" && t != "any" {
+                    diags.push(Diag {
+                        line, col,
+                        message: format!("`?` requires an option or result, got `{}`", t),
+                    });
+                }
+            }
+            Some("any".to_string())
+        }
         Node::Bool(_) => Some("bool".to_string()),
         Node::Str(_) => Some("str".to_string()),
         Node::List(_) => Some("list".to_string()),
@@ -312,6 +354,10 @@ fn infer_type(
                         message: format!("call to `{}` expects {} arguments, got {}", callee, params.len(), args.len()),
                     });
                 }
+                for (arg, (_, ty)) in args.iter().zip(params.iter()) {
+                    check_int_literal_width(prog, *arg, ty, diags);
+                    check_array_literal(prog, *arg, ty, diags);
+                }
                 return ret.clone();
             }
             if let Some((min, max)) = builtins.get(&resolved) {
@@ -329,8 +375,26 @@ fn infer_type(
                     | "std::json::stringify" | "std::time::format_utc" => Some("str".to_string()),
                     "std::core::to_int" | "std::str::len" | "std::str::find" | "std::str::ord"
                     | "std::time::now_ms" | "std::time::now_sec" | "std::math::sqrt"
-                    | "std::task::chan" | "std::mmio::read32" => Some("int".to_string()),
+                    | "std::task::chan" | "std::mmio::read8"
+                    | "std::mmio::read16" | "std::mmio::read32"
+                    | "std::mmio::read64" => Some("int".to_string()),
                     "std::core::to_bool" | "std::str::contains" | "std::fs::exists" => Some("bool".to_string()),
+                    "std::core::to_i8" => Some("i8".to_string()),
+                    "std::core::to_i16" => Some("i16".to_string()),
+                    "std::core::to_i32" => Some("i32".to_string()),
+                    "std::core::to_u8" => Some("u8".to_string()),
+                    "std::core::to_u16" => Some("u16".to_string()),
+                    "std::core::to_u32" => Some("u32".to_string()),
+                    "std::core::to_i64" => Some("i64".to_string()),
+                    "std::core::to_u64" => Some("u64".to_string()),
+                    "std::option::some" | "std::option::none" => Some("option".to_string()),
+                    "std::result::ok" | "std::result::err" => Some("result".to_string()),
+                    "std::option::is_some" | "std::option::is_none"
+                    | "std::result::is_ok" | "std::result::is_err" => Some("bool".to_string()),
+                    "std::option::unwrap" | "std::option::unwrap_or"
+                    | "std::result::unwrap" | "std::result::unwrap_or"
+                    | "std::result::unwrap_err" => Some("any".to_string()),
+                    "std::mmio::barrier" => Some("unit".to_string()),
                     _ => Some("any".to_string()),
                 };
             }
@@ -344,8 +408,96 @@ fn infer_type(
     }
 }
 
+fn is_integer_type(t: &str) -> bool {
+    matches!(t, "int" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64")
+}
+
+fn strict_int_bounds(t: &str) -> Option<(i64, i64)> {
+    match t {
+        "i8" => Some((-128, 127)),
+        "i16" => Some((-32768, 32767)),
+        "i32" => Some((-2_147_483_648, 2_147_483_647)),
+        "u8" => Some((0, 255)),
+        "u16" => Some((0, 65_535)),
+        "u32" => Some((0, 4_294_967_295)),
+        "u64" => Some((0, i64::MAX)),
+        _ => None,
+    }
+}
+
+fn const_int(prog: &Program, id: u32) -> Option<i64> {
+    match prog.get(id) {
+        Node::Int(v) => Some(*v),
+        Node::Unary { op: crate::ast::UnOp::Neg, expr } => const_int(prog, *expr).map(|v| v.wrapping_neg()),
+        Node::Binary { op, lhs, rhs } => {
+            let a = const_int(prog, *lhs)?;
+            let b = const_int(prog, *rhs)?;
+            match op {
+                crate::ast::BinOp::Add => a.checked_add(b),
+                crate::ast::BinOp::Sub => a.checked_sub(b),
+                crate::ast::BinOp::Mul => a.checked_mul(b),
+                crate::ast::BinOp::Div if b != 0 => a.checked_div(b),
+                crate::ast::BinOp::Mod if b != 0 => a.checked_rem(b),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn check_int_literal_width(
+    prog: &Program,
+    id: u32,
+    ty: &str,
+    diags: &mut Vec<Diag>,
+) {
+    if let Some((lo, hi)) = strict_int_bounds(ty) {
+        if let Some(v) = const_int(prog, id) {
+            if v < lo || v > hi {
+                let (line, col) = prog.span(id);
+                diags.push(Diag {
+                    line, col,
+                    message: format!("integer literal {} does not fit in `{}` (range {}..={})", v, ty, lo, hi),
+                });
+            }
+        }
+    }
+}
+
+fn array_type_parts(ty: &str) -> Option<(&str, usize)> {
+    let inner = ty.strip_prefix('[')?.strip_suffix(']')?;
+    let (elem, len) = inner.split_once(';')?;
+    Some((elem.trim(), len.trim().parse::<usize>().ok()?))
+}
+
+fn check_array_literal(
+    prog: &Program,
+    id: u32,
+    ty: &str,
+    diags: &mut Vec<Diag>,
+) {
+    let (elem_ty, expected) = match array_type_parts(ty) {
+        Some(v) => v,
+        None => return,
+    };
+    if let Node::List(items) = prog.get(id) {
+        if items.len() != expected {
+            let (line, col) = prog.span(id);
+            diags.push(Diag {
+                line, col,
+                message: format!("array type expects {} elements, got {}", expected, items.len()),
+            });
+        }
+        for &item in items {
+            check_int_literal_width(prog, item, elem_ty, diags);
+        }
+    }
+}
+
 fn type_compatible(declared: &str, actual: &str) -> bool {
     declared == "any" || actual == "any" || declared == actual
+        || (is_array_type(declared) && actual == "list")
+        || (is_integer_type(declared) && is_integer_type(actual))
         || (declared == "int" && actual == "bool") // bool 与 int 在当前实现可互转
 }
 

@@ -83,12 +83,32 @@ impl Asm {
         let rex = Self::rex(reg, base);
         if rex != 0 { self.buf.push(rex); }
         self.buf.push(opcode);
+        self.emit_modrm_mem(reg, base, disp32);
+    }
+
+    fn emit_modrm_mem(&mut self, reg: u8, base: u8, disp32: i32) {
         let modrm = 0x80 | ((reg & 7) << 3) | (base & 7);
         self.buf.push(modrm);
         if (base & 7) == 4 {
             self.buf.push(0x24);
         }
         self.buf.extend_from_slice(&disp32.to_le_bytes());
+    }
+
+    fn emit_mem16(&mut self, opcode: u8, reg: u8, base: u8, disp32: i32) {
+        self.buf.push(0x66);
+        let rex = Self::rex(reg, base);
+        if rex != 0 { self.buf.push(rex); }
+        self.buf.push(opcode);
+        self.emit_modrm_mem(reg, base, disp32);
+    }
+
+    fn emit_mem_0f(&mut self, second: u8, reg: u8, base: u8, disp32: i32) {
+        let rex = Self::rex(reg, base);
+        if rex != 0 { self.buf.push(rex); }
+        self.buf.push(0x0F);
+        self.buf.push(second);
+        self.emit_modrm_mem(reg, base, disp32);
     }
 
     pub fn push(&mut self, r: u8) {
@@ -535,6 +555,11 @@ fn x64_cc(cc: Cond) -> u8 {
 impl MachineCode for Asm {
     const LINUX_SYS_WRITE: i32 = 1;
     const LINUX_SYS_EXIT: i32 = 60;
+    const LINUX_SYS_GETTIMEOFDAY: i32 = 96;
+    const DARWIN_SYS_GETTIMEOFDAY: i32 = 116;
+    const LINUX_SYS_NANOSLEEP: i32 = 35;
+    const LINUX_SYS_GETCWD: i32 = 79;
+    const DARWIN_SYS_GETCWD: i32 = 326;
     const SLOT_SIZE: i32 = 8;
     fn new() -> Self { Asm::new() }
     fn pos(&self) -> usize { Asm::pos(self) }
@@ -570,6 +595,21 @@ impl MachineCode for Asm {
     }
     fn store_u32(&mut self, base: u8, disp: i32, src: u8) {
         self.emit_mem32(0x89, phys(src), phys(base), disp);
+    }
+    fn load_u8(&mut self, dst: u8, base: u8, disp: i32) {
+        self.emit_mem_0f(0xB6, phys(dst), phys(base), disp);
+    }
+    fn store_u8(&mut self, base: u8, disp: i32, src: u8) {
+        self.emit_mem32(0x88, phys(src), phys(base), disp);
+    }
+    fn load_u16(&mut self, dst: u8, base: u8, disp: i32) {
+        self.emit_mem_0f(0xB7, phys(dst), phys(base), disp);
+    }
+    fn store_u16(&mut self, base: u8, disp: i32, src: u8) {
+        self.emit_mem16(0x89, phys(src), phys(base), disp);
+    }
+    fn memory_barrier(&mut self) {
+        self.buf.extend_from_slice(&[0x0F, 0xAE, 0xF0]); // MFENCE
     }
     fn load_sp(&mut self, dst: u8, disp: i32) { Asm::load_rsp(self, phys(dst), disp as i8); }
     fn store_sp(&mut self, disp: i32, src: u8) { Asm::store_rsp(self, phys(src), disp as i8); }

@@ -515,8 +515,19 @@ fn find_const(st: map, s: str) -> int {
 
 // ─────────────────────────── 语义检查工具 ───────────────────────────
 
+fn is_array_type(t: str) -> bool {
+    return starts_with(t, "[") && ends_with(t, "]");
+}
+
 fn known_type(t: str) -> bool {
-    return t == "int" || t == "bool" || t == "str" || t == "bytes"
+    if is_array_type(t) {
+        let parts = split(slice(t, 1, len(t) - 1), ";");
+        if len(parts) != 2 { return false; }
+        return known_type(get(parts, 0)) && get(parts, 1) != "";
+    }
+    return t == "int" || t == "i8" || t == "i16" || t == "i32" || t == "i64"
+        || t == "u8" || t == "u16" || t == "u32" || t == "u64"
+        || t == "bool" || t == "str" || t == "bytes"
         || t == "list" || t == "map" || t == "unit" || t == "any";
 }
 
@@ -527,10 +538,83 @@ fn known_effect(e: str) -> bool {
         || e == "std::task" || e == "std::assert" || e == "std::mmio";
 }
 
+fn is_integer_type(t: str) -> bool {
+    return t == "int" || t == "i8" || t == "i16" || t == "i32" || t == "i64"
+        || t == "u8" || t == "u16" || t == "u32" || t == "u64";
+}
+
+fn strict_int_bounds(ty: str) -> list {
+    if ty == "i8" { return [-128, 127]; }
+    if ty == "i16" { return [-32768, 32767]; }
+    if ty == "i32" { return [-2147483648, 2147483647]; }
+    if ty == "u8" { return [0, 255]; }
+    if ty == "u16" { return [0, 65535]; }
+    if ty == "u32" { return [0, 4294967295]; }
+    if ty == "u64" { return [0, 9223372036854775807]; }
+    return [];
+}
+
+fn check_literal_width(st: map, start: int, end: int, ty: str, at: int) -> unit {
+    let bounds = strict_int_bounds(ty);
+    if len(bounds) == 0 || end != start + 1 { return; }
+    let tk = get(get(st, "toks"), start);
+    if get(tk, "k") != 2 { return; }
+    let text = get(tk, "t");
+    if starts_with(text, "0x") || starts_with(text, "0X")
+        || starts_with(text, "0b") || starts_with(text, "0B")
+        || contains(text, "_") {
+        return;
+    }
+    let v = int(text);
+    if v < get(bounds, 0) || v > get(bounds, 1) {
+        add_diag(st, at, "integer literal " + text + " does not fit in `" + ty + "`");
+    }
+}
+
+fn count_list_items(st: map, start: int, end: int) -> int {
+    if start >= end { return -1; }
+    let toks = get(st, "toks");
+    if get(get(toks, start), "t") != "[" { return -1; }
+    if get(get(toks, end - 1), "t") != "]" { return -1; }
+    var depth = 0;
+    var count = 0;
+    var has_item = false;
+    var i = start + 1;
+    while i < end - 1 {
+        let t = get(get(toks, i), "t");
+        if t == "[" || t == "(" || t == "{" {
+            if depth == 0 { has_item = true; }
+            depth = depth + 1;
+        } else if t == "]" || t == ")" || t == "}" {
+            depth = depth - 1;
+        } else if depth == 0 && t == "," {
+            count = count + 1;
+        } else if depth == 0 {
+            has_item = true;
+        }
+        i = i + 1;
+    }
+    if has_item { count = count + 1; }
+    return count;
+}
+
+fn check_literal_array(st: map, start: int, end: int, ty: str, at: int) -> unit {
+    if !is_array_type(ty) { return; }
+    let parts = split(slice(ty, 1, len(ty) - 1), ";");
+    if len(parts) != 2 { return; }
+    let expected = int(get(parts, 1));
+    let actual = count_list_items(st, start, end);
+    if actual >= 0 && actual != expected {
+        add_diag(st, at, "array type expects " + str(expected) + " elements, got " + str(actual));
+    }
+}
+
 fn type_compatible(declared: str, actual: str) -> bool {
     // 空串表示类型未知（None）：跳过兼容性检查，与 Stage 0 一致
     if declared == "" || actual == "" { return true; }
     return declared == "any" || actual == "any" || declared == actual
+        || (is_array_type(declared) && actual == "list")
+        || (is_integer_type(declared) && is_integer_type(actual))
         || (declared == "int" && actual == "bool");
 }
 
@@ -608,13 +692,20 @@ fn init_builtins() -> map {
         ["std::task::spawn", 2, 2], ["std::task::join", 1, 1], ["std::task::wait_all", 0, 0],
         ["std::task::chan", 0, 0], ["std::task::send", 2, 2], ["std::task::recv", 1, 1],
         ["std::assert::eq", 2, 2], ["std::assert::that", 1, 1], ["std::assert::fail", 1, 1],
+        ["std::mmio::read8", 1, 1], ["std::mmio::write8", 2, 2],
+        ["std::mmio::read16", 1, 1], ["std::mmio::write16", 2, 2],
         ["std::mmio::read32", 1, 1], ["std::mmio::write32", 2, 2],
+        ["std::mmio::read64", 1, 1], ["std::mmio::write64", 2, 2],
+        ["std::mmio::barrier", 0, 0],
         ["std::core::type_of", 1, 1], ["std::core::to_str", 1, 1],
         ["std::core::to_int", 1, 1], ["std::core::to_bool", 1, 1],
         ["std::core::push", 2, 2], ["std::core::pop", 1, 1],
         ["std::core::get", 2, 2], ["std::core::set", 3, 3], ["std::core::slice", 3, 3],
         ["std::core::keys", 1, 1], ["std::core::has", 2, 2], ["std::core::del", 2, 2],
-        ["std::core::concat", 2, 2], ["std::core::panic", 1, 1]
+        ["std::core::concat", 2, 2], ["std::core::panic", 1, 1],
+        ["std::core::to_i8", 1, 1], ["std::core::to_i16", 1, 1], ["std::core::to_i32", 1, 1],
+        ["std::core::to_u8", 1, 1], ["std::core::to_u16", 1, 1], ["std::core::to_u32", 1, 1],
+        ["std::core::to_i64", 1, 1], ["std::core::to_u64", 1, 1]
     ];
     for sp in specs {
         set(m, get(sp, 0), {"min": get(sp, 1), "max": get(sp, 2)});
@@ -658,7 +749,14 @@ fn init_builtins() -> map {
         ["get", "std::core::get"], ["set", "std::core::set"],
         ["keys", "std::core::keys"], ["has", "std::core::has"], ["del", "std::core::del"],
         ["concat", "std::core::concat"],
-        ["mmio_read32", "std::mmio::read32"], ["mmio_write32", "std::mmio::write32"]
+        ["mmio_read32", "std::mmio::read32"], ["mmio_write32", "std::mmio::write32"],
+        ["mmio_read64", "std::mmio::read64"], ["mmio_write64", "std::mmio::write64"],
+        ["mmio_barrier", "std::mmio::barrier"],
+        ["mmio_read8", "std::mmio::read8"], ["mmio_write8", "std::mmio::write8"],
+        ["mmio_read16", "std::mmio::read16"], ["mmio_write16", "std::mmio::write16"],
+        ["i8", "std::core::to_i8"], ["i16", "std::core::to_i16"], ["i32", "std::core::to_i32"],
+        ["u8", "std::core::to_u8"], ["u16", "std::core::to_u16"], ["u32", "std::core::to_u32"],
+        ["i64", "std::core::to_i64"], ["u64", "std::core::to_u64"]
     ];
     for al in aliases {
         let full = get(al, 1);
@@ -682,13 +780,24 @@ fn builtin_ret_type(name: str) -> str {
     if name == "std::core::to_int" || name == "std::str::len" || name == "std::str::find"
         || name == "std::str::ord" || name == "std::time::now_ms"
         || name == "std::time::now_sec" || name == "std::math::sqrt"
-        || name == "std::task::chan" || name == "std::mmio::read32" {
+        || name == "std::task::chan" || name == "std::mmio::read8"
+        || name == "std::mmio::read16" || name == "std::mmio::read32"
+        || name == "std::mmio::read64" {
         return "int";
     }
     if name == "std::core::to_bool" || name == "std::str::contains"
         || name == "std::fs::exists" {
         return "bool";
     }
+    if name == "std::core::to_i8" { return "i8"; }
+    if name == "std::core::to_i16" { return "i16"; }
+    if name == "std::core::to_i32" { return "i32"; }
+    if name == "std::core::to_u8" { return "u8"; }
+    if name == "std::core::to_u16" { return "u16"; }
+    if name == "std::core::to_u32" { return "u32"; }
+    if name == "std::core::to_i64" { return "i64"; }
+    if name == "std::core::to_u64" { return "u64"; }
+    if name == "std::mmio::barrier" { return "unit"; }
     return "any";
 }
 
@@ -742,6 +851,22 @@ fn expect_ident_as(st: map, expected: str) -> str {
         return "";
     }
     return get(bump(st), "t");
+}
+
+fn parse_type_name(st: map) -> str {
+    if at_op(st, "[") {
+        bump(st);
+        let elem = parse_type_name(st);
+        expect_op(st, ";");
+        if kind(st) != 2 {
+            fail_at(st, get(st, "pos"), "expected array length, found " + token_desc(st));
+            return "";
+        }
+        let len = get(bump(st), "t");
+        expect_op(st, "]");
+        return "[" + elem + ";" + len + "]";
+    }
+    return expect_ident_as(st, "type name");
 }
 
 fn parse_path_name(st: map) -> str {
@@ -1056,12 +1181,18 @@ fn compile_var_decl(st: map, mutable: bool, is_init_global: bool, at: int) -> un
     var ty = "";
     if at_op(st, ":") {
         bump(st);
-        ty = expect_ident_as(st, "type name");
+        ty = parse_type_name(st);
     }
     var it_ty = "";
+    var lit_start = -1;
     if at_op(st, "=") {
         bump(st);
+        lit_start = get(st, "pos");
         it_ty = compile_range(st);
+        if lit_start >= 0 {
+            check_literal_width(st, lit_start, get(st, "pos"), ty, at);
+            check_literal_array(st, lit_start, get(st, "pos"), ty, at);
+        }
     } else {
         if !mutable { fail_at(st, at, "`let " + name + "` requires an initializer"); }
         emit(st, 1, 0, intern_int(st, 0), 0);
@@ -1205,7 +1336,7 @@ fn compile_stmt(st: map) -> unit {
         let vname = expect_ident(st);
         expect_kw(st, "in");
         let it_ty = compile_range(st);
-        if it_ty != "" && it_ty != "list" && it_ty != "str" && it_ty != "bytes" && it_ty != "map" {
+        if it_ty != "" && it_ty != "list" && it_ty != "str" && it_ty != "bytes" && it_ty != "map" && !is_array_type(it_ty) {
             add_diag(st, at, "`for` can only iterate over list/str/bytes/map, got `" + it_ty + "`");
         }
         let iter_slot = declare_local(st, "$iter");
@@ -1265,11 +1396,17 @@ fn compile_stmt(st: map) -> unit {
             bump(st);
             emit(st, 33, 0, 0, 0);
         } else {
+            let lit_start = get(st, "pos");
             let vt = compile_range(st);
+            let lit_end = get(st, "pos");
             expect_op(st, ";");
             let cur = get(st, "cur_ret");
             if cur != "" && vt != "" && !type_compatible(cur, vt) {
                 add_diag(st, at, "function declares return type `" + cur + "`, but `return` expression has type `" + vt + "`");
+            }
+            if cur != "" {
+                check_literal_width(st, lit_start, lit_end, cur, at);
+                check_literal_array(st, lit_start, lit_end, cur, at);
             }
         }
         set(st, "has_return", true);
@@ -1304,10 +1441,16 @@ fn compile_stmt(st: map) -> unit {
             if tt == "" {
                 add_diag(st, at, "undefined variable `" + name + "`");
             }
+            let lit_start = get(st, "pos");
             let vt = compile_range(st);
+            let lit_end = get(st, "pos");
             expect_op(st, ";");
             if tt != "" && vt != "" && !type_compatible(tt, vt) {
                 add_diag(st, at, "cannot assign `" + vt + "` to a target of type `" + tt + "`");
+            }
+            if tt != "" {
+                check_literal_width(st, lit_start, lit_end, tt, at);
+                check_literal_array(st, lit_start, lit_end, tt, at);
             }
             emit(st, 7, 0, 0, 0);
             let g = get(st, "globals");
@@ -1325,10 +1468,16 @@ fn compile_stmt(st: map) -> unit {
         } else {
             let tt = compile_lvalue(st, true);
             expect_op(st, "=");
+            let lit_start = get(st, "pos");
             let vt = compile_range(st);
+            let lit_end = get(st, "pos");
             expect_op(st, ";");
             if tt != "" && vt != "" && !type_compatible(tt, vt) {
                 add_diag(st, at, "cannot assign `" + vt + "` to a target of type `" + tt + "`");
+            }
+            if tt != "" {
+                check_literal_width(st, lit_start, lit_end, tt, at);
+                check_literal_array(st, lit_start, lit_end, tt, at);
             }
             emit(st, 22, 0, 0, 0);
             emit(st, 6, 0, 0, 0);
@@ -1424,7 +1573,7 @@ fn compile_fn(st: map) -> unit {
     var ret_ty = "";
     if at_op(st, "->") {
         bump(st);
-        ret_ty = expect_ident_as(st, "return type");
+        ret_ty = parse_type_name(st);
     }
     set(st, "cur_ret", ret_ty);
     expect_op(st, "{");
@@ -1547,7 +1696,7 @@ fn collect_symbols(st: map, items: list) -> unit {
             var ty = "any";
             if at_op(st, ":") {
                 bump(st);
-                ty = expect_ident_as(st, "type name");
+                ty = parse_type_name(st);
                 if !known_type(ty) {
                     add_diag(st, at, "unknown type `" + ty + "`");
                 }
@@ -1580,7 +1729,7 @@ fn collect_symbols(st: map, items: list) -> unit {
             var ret = "";
             if at_op(st, "->") {
                 bump(st);
-                ret = expect_ident_as(st, "return type");
+                ret = parse_type_name(st);
                 if !known_type(ret) {
                     add_diag(st, at, "function `" + name + "` has unknown return type `" + ret + "`");
                 }

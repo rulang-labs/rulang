@@ -58,6 +58,31 @@ fn 编译器诊断使用英文消息() {
     let (ok, _, err) = run_cli(&["check", temp_file("bad_var.ru", src2).to_str().unwrap()]);
     assert!(!ok);
     assert!(err.contains("semantic: undefined variable `未知变量`"), "{}", err);
+
+    let src3 = "fn main() { let x: u8 = 300; }";
+    let (ok, _, err) = run_cli(&["check", temp_file("bad_width.ru", src3).to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("semantic: integer literal 300 does not fit in `u8`"), "{}", err);
+
+    let src4 = "fn main() { println(str(u8(200))); }";
+    let (ok, out, err) = run_cli(&["run", temp_file("width_convert_ok.ru", src4).to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("200"), "{}", out);
+
+    let src5 = "fn main() { println(str(u8(300))); }";
+    let (ok, _, err) = run_cli(&["run", temp_file("width_convert_bad.ru", src5).to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("outside range 0..=255"), "{}", err);
+
+    let src6 = "fn main() { let x: u8 = 200 + 100; }";
+    let (ok, _, err) = run_cli(&["check", temp_file("width_const_expr.ru", src6).to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("integer literal 300 does not fit in `u8`"), "{}", err);
+
+    let src7 = "fn main() { let xs: [u8; 3] = [1, 2]; }";
+    let (ok, _, err) = run_cli(&["check", temp_file("array_len_bad.ru", src7).to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("array type expects 3 elements, got 2"), "{}", err);
 }
 
 #[test]
@@ -321,6 +346,40 @@ fn 原生AOT_Linux_ELF确定性与头校验() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生定长数组静态布局与边界检查() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_fixed_array.ru", r#"
+fn main() {
+    needs { std::io }
+    let xs: [u8; 3] = [7, 8, 9];
+    println(str(len(xs)));
+    println(str(xs[1]));
+    xs[1] = 42;
+    println(str(xs[1]));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_fixed_array");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "3\n8\n42\n");
+
+    let bad = temp_file("native_fixed_array_oob.ru", r#"
+fn main() {
+    let xs: [u8; 3] = [1, 2, 3];
+    println(str(xs[5]));
+}
+"#);
+    let bad_out = root().join(".ruc").join("test").join("native_fixed_array_oob");
+    assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
+    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&bad_out).output().unwrap();
+    assert!(!native.status.success());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生AOT_Linux与VM输出逐字节一致() {
     use std::os::unix::fs::PermissionsExt;
     let src = root().join("examples").join("native_bench.ru");
@@ -457,9 +516,16 @@ fn 原生AOT_Linux_AArch64与VM输出逐字节一致() {
 
 #[test]
 fn 原生AOT静态诊断() {
-    let p = temp_file("native_unsupported.ru", "fn main() { let xs = [1, 2, 3]; println(str(len(xs))); }");
-    let exe = p.with_extension("exe");
-    let (ok, _, err) = run_cli(&["build", "--native", p.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
+    let supported = temp_file("native_map_supported.ru",
+        "use std::json;\nfn main() { let m = {\"a\": 1}; m[\"b\"] = 2; let r = 0..3; let v = json::parse(\"[1,2]\"); let s = json::stringify(v); println(str(len(m) + len(r) + len(v)) + s); println(str(has(m, \"b\"))); }");
+    let exe = supported.with_extension("exe");
+    let (ok, _, err) = run_cli(&["build", "--native", supported.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
+    assert!(ok, "maps, ranges and json should build natively: {}", err);
+
+    let unsupported = temp_file("native_unsupported.ru",
+        "use std::rand;\nfn main() { println(str(rand::int(0, 10))); }");
+    let exe = unsupported.with_extension("exe");
+    let (ok, _, err) = run_cli(&["build", "--native", unsupported.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
     assert!(!ok);
     assert!(err.contains("ruc run"), "应提示改用 VM 模式：{}", err);
 }
@@ -590,6 +656,10 @@ fn Stage1语义诊断使用英文消息() {
         ("stage1_bad_fn.ru", "fn main() { 不存在(); }\n", "semantic: undefined function `不存在`"),
         ("stage1_bad_mod.ru", "use foo::bar;\nfn main() {}\n", "semantic: unknown standard library module"),
         ("stage1_bad_ret.ru", "fn f() -> int { let x = 1; }\nfn main() {}\n", "semantic: function `f` declares return type `int` but its body has no `return` statement"),
+        ("stage1_bad_width.ru", "fn main() { let x: u8 = 300; }\n", "semantic: integer literal 300 does not fit in `u8`"),
+        ("stage1_bad_width_assign.ru", "fn main() { var x: u8 = 1; x = 300; }\n", "semantic: integer literal 300 does not fit in `u8`"),
+        ("stage1_bad_width_return.ru", "fn f() -> u8 { return 300; }\nfn main() {}\n", "semantic: integer literal 300 does not fit in `u8`"),
+        ("stage1_bad_array.ru", "fn main() { let xs: [u8; 3] = [1, 2]; }\n", "semantic: array type expects 3 elements, got 2"),
     ];
     for (name, src, needle) in cases {
         let p = temp_file(name, src);
@@ -697,4 +767,755 @@ fn main() {
     let (ok, out, err) = run_cli(&["run-bc", compiled.to_str().unwrap()]);
     assert!(ok, "执行失败：{}", err);
     assert_eq!(out.replace("\r\n", "\n"), "22\n5,33,12\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生OptionResult运行时() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_option_result.ru", r#"
+use std::option;
+use std::result;
+
+fn main() {
+    needs { std::io, std::option, std::result }
+    let a = option::some(42);
+    let b = option::none();
+    println(str(option::is_some(a)));
+    println(str(option::is_none(b)));
+    println(str(option::unwrap(a)));
+    println(str(option::unwrap_or(b, 99)));
+    let r = result::ok(7);
+    let e = result::err(8);
+    println(str(result::is_ok(r)));
+    println(str(result::is_err(e)));
+    println(str(result::unwrap(r)));
+    println(str(result::unwrap_or(e, 5)));
+    println(str(result::unwrap_err(e)));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_option_result");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "true\ntrue\n42\n99\ntrue\ntrue\n7\n5\n8\n");
+
+    let bad = temp_file("native_option_bad.ru", r#"
+use std::option;
+fn main() {
+    let x = option::none();
+    println(str(option::unwrap(x)));
+}
+"#);
+    let bad_out = root().join(".ruc").join("test").join("native_option_bad");
+    assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
+    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&bad_out).output().unwrap();
+    assert!(!native.status.success());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生OptionResult问号错误传播() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_try_question.ru", r#"
+use std::option;
+use std::result;
+
+fn maybe(mode: int) -> option {
+    var o = option::some(4);
+    if mode == 0 { o = option::none(); }
+    let v = o?;
+    return option::some(v + 1);
+}
+
+fn inner(mode: int) -> result {
+    var r = result::ok(10);
+    if mode == 0 { r = result::err(7); }
+    let x = r?;
+    return result::ok(x + 1);
+}
+
+fn outer(mode: int) -> result {
+    let v = inner(mode)?;
+    return result::ok(v * 2);
+}
+
+fn main() {
+    let o_ok = maybe(1);
+    let o_none = maybe(0);
+    println(str(option::is_some(o_ok)));
+    println(str(option::unwrap(o_ok)));
+    println(str(option::is_none(o_none)));
+
+    let r_ok = outer(1);
+    let r_err = outer(0);
+    println(str(result::is_ok(r_ok)));
+    println(str(result::unwrap(r_ok)));
+    println(str(result::is_err(r_err)));
+    println(str(result::unwrap_err(r_err)));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_try_question");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "true\n5\ntrue\ntrue\n22\ntrue\n7\n");
+
+    let bad = temp_file("native_try_bad.ru", r#"
+fn main() {
+    let x = 1?;
+    println(str(x));
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", bad.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("`?` requires an option or result"), "{}", err);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生Map字面量与索引读写() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_map_literal.ru", r#"
+use std::io;
+
+fn main() {
+    let m = {"a": 1, "b": 2, "c": 3};
+    println(str(len(m)));
+    println(str(m["a"]));
+    m["b"] = 20;
+    println(str(m["b"]));
+    println(str(m["missing"]));
+    println(str(has(m, "a")));
+    println(str(has(m, "x")));
+
+    let empty = {};
+    println(str(len(empty)));
+    empty["k"] = 7;
+    println(str(empty["k"]));
+    println(str(len(empty)));
+
+    let alias = m;
+    alias["d"] = 4;
+    println(str(m["d"]));
+    println(str(len(m)));
+
+    let dup = {"x": 1, "x": 2};
+    println(str(len(dup)));
+    println(str(dup["x"]));
+
+    let labels = {"one": "一", "two": "二"};
+    println(labels["two"]);
+    labels["three"] = "三";
+    println(labels["three"]);
+    println(str(has(labels, "one")));
+    println(str(has(labels, "four")));
+
+    let by_id = {1: 10, 2: 20};
+    by_id[3] = 30;
+    println(str(by_id[2]));
+    println(str(len(by_id)));
+    println(str(has(by_id, 4)));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_map_literal");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "3\n1\n20\n0\ntrue\nfalse\n0\n7\n1\n4\n4\n1\n2\n二\n三\ntrue\nfalse\n20\n3\nfalse\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生Range字面量与列表操作() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_range_literal.ru", r#"
+use std::io;
+
+fn sum_range(start: int, end: int) -> int {
+    let xs = start..end;
+    var total = 0;
+    for x in xs { total = total + x; }
+    return total;
+}
+
+fn main() {
+    let a = 0..4;
+    println(str(len(a)));
+    println(str(a[0]));
+    println(str(a[3]));
+    println(str(sum_range(1, 5)));
+    let empty = 3..3;
+    println(str(len(empty)));
+    let neg = -2..2;
+    println(str(neg[0]));
+    println(str(neg[3]));
+    var acc = 0;
+    for v in 1..5 { acc = acc + v; }
+    println(str(acc));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_range_literal");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "4\n0\n3\n10\n0\n-2\n1\n10\n");
+
+    let bad = temp_file("native_range_bad.ru", "fn main() { let r = 4..2; println(str(len(r))); }");
+    let bad_out = root().join(".ruc").join("test").join("native_range_bad");
+    assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
+    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&bad_out).output().unwrap();
+    assert!(!native.status.success());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生Map内置接口() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_map_api.ru", r#"
+use std::io;
+
+fn main() {
+    let m = {"b": 2, "a": 1, "c": 3};
+    let ks = keys(m);
+    println(str(len(ks)));
+    println(ks[0]);
+    println(ks[1]);
+    println(ks[2]);
+    println(str(get(m, "a")));
+    set(m, "b", 20);
+    println(str(m["b"]));
+    del(m, "a");
+    println(str(len(m)));
+    println(str(has(m, "a")));
+    println(str(get(m, "a")));
+
+    let by_id = {10: 1, 2: 2, 1: 3};
+    let ids = keys(by_id);
+    println(ids[0]);
+    println(ids[1]);
+    println(ids[2]);
+    del(by_id, 2);
+    println(str(len(by_id)));
+    println(str(has(by_id, 2)));
+
+    let xs = [5, 6, 7];
+    set(xs, 1, 60);
+    println(str(get(xs, 1)));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_map_api");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "3\na\nb\nc\n1\n20\n2\nfalse\n0\n1\n10\n2\n2\nfalse\n60\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生JsonParse() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_json_parse.ru", r#"
+use std::io;
+use std::json;
+
+fn main() {
+    let v = json::parse("{\"a\":1,\"b\":[true,null,\"x\"],\"c\":{\"d\":2}}");
+    println(str(v["a"]));
+    println(str(v["b"][0]));
+    println(str(v["b"][1]));
+    println(str(v["b"][2]));
+    println(str(v["c"]["d"]));
+    println(str(len(v)));
+    println(str(len(v["b"])));
+    let s = json::parse("\"hi\\u4f60\\u597d\"");
+    println(s);
+    println(str(json::parse("-42")));
+    println(str(json::parse("3.14")));
+    println(str(json::parse("1e3")));
+    println(str(json::parse("true")));
+    println(str(json::parse("false")));
+    println(str(json::parse("null")));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_json_parse");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "1\ntrue\nnull\nx\n2\n3\n3\nhi你好\n-42\n3\n1\ntrue\nfalse\nnull\n");
+
+    let bad = temp_file("native_json_bad.ru", r#"
+use std::json;
+fn main() {
+    let v = json::parse("{\"a\":");
+    println(str(len(v)));
+}
+"#);
+    let bad_out = root().join(".ruc").join("test").join("native_json_bad");
+    assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
+    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&bad_out).output().unwrap();
+    assert!(!native.status.success());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生JsonStringify() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_json_stringify.ru", r#"
+use std::io;
+use std::json;
+
+fn main() {
+    let v = json::parse("{\"b\":[1,true,null],\"a\":\"hi\\n\\u4f60\"}");
+    println(json::stringify(v));
+    println(json::stringify(json::parse("42")));
+    println(json::stringify(json::parse("[]")));
+    println(json::stringify(json::parse("{}")));
+    println(json::stringify(json::parse("{\"z\":1,\"a\":{\"x\":2,\"b\":[3]}}")));
+    let escaped = json::parse("\"a\\\"b\\\\c\\t\\u0001\"");
+    println(json::stringify(escaped));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_json_stringify");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "{\"a\":\"hi\\n你\",\"b\":[1,true,null]}\n42\n[]\n{}\n{\"a\":{\"b\":[3],\"x\":2},\"z\":1}\n\"a\\\"b\\\\c\\t\\u0001\"\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生TimeNowMs() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let src = temp_file("native_time_now.ru", r#"
+use std::io;
+use std::time;
+
+fn main() {
+    let a = time::now_ms();
+    let b = time::now_ms();
+    println(str(a));
+    println(str(b));
+    println(str(b >= a));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_time_now");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+    let native = Command::new(&out).output().unwrap();
+    let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+    assert!(native.status.success());
+    let text = String::from_utf8_lossy(&native.stdout);
+    let lines: Vec<&str> = text.trim().split('\n').collect();
+    assert_eq!(lines.len(), 3, "{}", text);
+    assert_eq!(lines[2], "true", "{}", text);
+    let a: i64 = lines[0].parse().unwrap();
+    let b: i64 = lines[1].parse().unwrap();
+    assert!(b >= a, "{}", text);
+    assert!(a >= before - 60_000 && a <= after + 60_000,
+        "now_ms out of expected window: before={}, after={}, a={}, b={}", before, after, a, b);
+    assert!(b <= after + 60_000, "{}", text);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生TimeSleepMs() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_time_sleep.ru", r#"
+use std::io;
+use std::time;
+
+fn main() {
+    let a = time::now_ms();
+    time::sleep_ms(20);
+    let b = time::now_ms();
+    println(str(b - a));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_time_sleep");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    let diff: i64 = String::from_utf8_lossy(&native.stdout).trim().parse().unwrap();
+    assert!(diff >= 10, "sleep_ms(20) elapsed too short: {}ms", diff);
+    assert!(diff < 5_000, "sleep_ms(20) elapsed unexpectedly long: {}ms", diff);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生TimeNowSec() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let src = temp_file("native_time_now_sec.ru", r#"
+use std::io;
+use std::time;
+
+fn main() {
+    let a = time::now_sec();
+    let b = time::now_sec();
+    println(str(a));
+    println(str(b));
+    println(str(b >= a));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_time_now_sec");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    let native = Command::new(&out).output().unwrap();
+    let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    assert!(native.status.success());
+    let text = String::from_utf8_lossy(&native.stdout);
+    let lines: Vec<&str> = text.trim().split('\n').collect();
+    assert_eq!(lines.len(), 3, "{}", text);
+    assert_eq!(lines[2], "true", "{}", text);
+    let a: i64 = lines[0].parse().unwrap();
+    let b: i64 = lines[1].parse().unwrap();
+    assert!(b >= a, "{}", text);
+    assert!(a >= before - 60 && a <= after + 60,
+        "now_sec out of expected window: before={}, after={}, a={}, b={}", before, after, a, b);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生TimeFormatUtc() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_time_format_utc.ru", r#"
+use std::io;
+use std::time;
+
+fn main() {
+    println(time::format_utc(0));
+    println(time::format_utc(-1));
+    println(time::format_utc(1700000000000));
+    println(time::format_utc(951782400000));
+    println(time::format_utc(4102444800000));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_time_format_utc");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "1970-01-01T00:00:00Z\n1969-12-31T23:59:59Z\n2023-11-14T22:13:20Z\n2000-02-29T00:00:00Z\n2100-01-01T00:00:00Z\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生EnvCwd() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_env_cwd.ru", r#"
+use std::io;
+use std::env;
+
+fn main() {
+    println(env::cwd());
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_env_cwd");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let expected = fs::canonicalize(root()).unwrap();
+    let native = Command::new(&out).current_dir(&expected).output().unwrap();
+    assert!(native.status.success());
+    let actual = String::from_utf8_lossy(&native.stdout).trim().to_string();
+    assert!(!actual.is_empty());
+    assert_eq!(actual, expected.to_string_lossy());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生EnvGet() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_env_get.ru", r#"
+use std::io;
+use std::env;
+
+fn main() {
+    println(env::get("RULANG_TEST_ENV"));
+    println("[" + env::get("RULANG_MISSING_ENV") + "]");
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_env_get");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out)
+        .env("RULANG_TEST_ENV", "hello-世界")
+        .env_remove("RULANG_MISSING_ENV")
+        .output()
+        .unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "hello-世界\n[]\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生EnvSet() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_env_set.ru", r#"
+use std::io;
+use std::env;
+
+fn main() {
+    env::set("RULANG_SET_TEST", "value-世界");
+    println(env::get("RULANG_SET_TEST"));
+    env::set("RULANG_SET_TEST", "updated");
+    println(env::get("RULANG_SET_TEST"));
+    env::set("RULANG_NUM", 42);
+    println(env::get("RULANG_NUM"));
+    println("[" + env::get("RULANG_NEVER_SET") + "]");
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_env_set");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out)
+        .env_remove("RULANG_SET_TEST")
+        .env_remove("RULANG_NUM")
+        .env_remove("RULANG_NEVER_SET")
+        .output()
+        .unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "value-世界\nupdated\n42\n[]\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生EnvAll() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_env_all.ru", r#"
+use std::io;
+use std::env;
+
+fn main() {
+    env::set("RULANG_ALL_TEST", "value-世界");
+    let m = env::all();
+    println(str(has(m, "RULANG_ALL_TEST")));
+    println(m["RULANG_ALL_TEST"]);
+    println(str(has(m, "RULANG_FROM_OS")));
+    println(m["RULANG_FROM_OS"]);
+    println(str(has(m, "RULANG_ALL_MISSING")));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_env_all");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out)
+        .env("RULANG_FROM_OS", "from-os")
+        .env_remove("RULANG_ALL_TEST")
+        .env_remove("RULANG_ALL_MISSING")
+        .output()
+        .unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "true\nvalue-世界\ntrue\nfrom-os\nfalse\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生HashFnv1a() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_hash_fnv1a.ru", r#"
+use std::io;
+use std::hash;
+
+fn main() {
+    println(hash::fnv1a(""));
+    println(hash::fnv1a("hello"));
+    println(hash::fnv1a("你好😀"));
+    println(hash::fnv1a(42));
+    println(hash::fnv1a(true));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_hash_fnv1a");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "cbf29ce484222325\na430d84680aabd0b\n70f279a87009820a\n07ee7e07b4b19223\n5b5c98ef514dbfa5\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生HashSha256() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_hash_sha256.ru", r#"
+use std::io;
+use std::hash;
+
+fn main() {
+    println(hash::sha256(""));
+    println(hash::sha256("abc"));
+    println(hash::sha256("hello"));
+    println(hash::sha256("你好😀"));
+    println(hash::sha256(42));
+    println(hash::sha256("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_hash_sha256");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\n3fe21f1528f50ff70f66dcc897c54e682d482fb0b40155d0b6b3b90d5dd0c17f\n73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049\n2816597888e4a0d3a36b82b83316ab32680eb8f00f8cd3b904d681246d285a0e\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生EncodingHexEncode() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_encoding_hex.ru", r#"
+use std::io;
+use std::encoding;
+
+fn main() {
+    println(encoding::hex_encode(""));
+    println(encoding::hex_encode("abc"));
+    println(encoding::hex_encode("你好"));
+    println(encoding::hex_encode(42));
+    println(encoding::hex_encode(true));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_encoding_hex");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "\n616263\ne4bda0e5a5bd\n3432\n74727565\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生EncodingHexDecode() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_encoding_hex_decode.ru", r#"
+use std::io;
+use std::encoding;
+use std::bytes;
+
+fn main() {
+    let b = encoding::hex_decode("616263");
+    println(str(len(b)));
+    println(bytes::to_str(b));
+    let u = encoding::hex_decode("e4bda0e5a5bd");
+    println(str(len(u)));
+    println(bytes::to_str(u));
+    println(str(len(encoding::hex_decode(""))));
+    println(bytes::to_str(encoding::hex_decode("4A6b")));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_encoding_hex_decode");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "3\nabc\n6\n你好\n0\nJk\n");
+
+    let bad = temp_file("native_encoding_hex_bad.ru", r#"
+use std::encoding;
+use std::io;
+fn main() {
+    let b = encoding::hex_decode("0g");
+    println(str(len(b)));
+}
+"#);
+    let bad_out = root().join(".ruc").join("test").join("native_encoding_hex_bad");
+    assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
+    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&bad_out).output().unwrap();
+    assert!(!native.status.success());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生EncodingBase64Encode() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_encoding_base64.ru", r#"
+use std::io;
+use std::encoding;
+
+fn main() {
+    println(encoding::base64_encode(""));
+    println(encoding::base64_encode("f"));
+    println(encoding::base64_encode("fo"));
+    println(encoding::base64_encode("foo"));
+    println(encoding::base64_encode("hello"));
+    println(encoding::base64_encode("你好"));
+    println(encoding::base64_encode(42));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_encoding_base64");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "\nZg==\nZm8=\nZm9v\naGVsbG8=\n5L2g5aW9\nNDI=\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生EncodingBase64Decode() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_encoding_base64_decode.ru", r#"
+use std::io;
+use std::encoding;
+use std::bytes;
+
+fn main() {
+    println(bytes::to_str(encoding::base64_decode("")));
+    println(bytes::to_str(encoding::base64_decode("Zg==")));
+    println(bytes::to_str(encoding::base64_decode("Zm8=")));
+    println(bytes::to_str(encoding::base64_decode("Zm9v")));
+    println(bytes::to_str(encoding::base64_decode("aGVsbG8=")));
+    println(bytes::to_str(encoding::base64_decode("5L2g5aW9")));
+    println(str(len(encoding::base64_decode(" Y W J j\n"))));
+    println(bytes::to_str(encoding::base64_decode("YWJj")));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_encoding_base64_decode");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout),
+        "\nf\nfo\nfoo\nhello\n你好\n3\nabc\n");
+
+    let bad = temp_file("native_encoding_base64_bad.ru", r#"
+use std::encoding;
+use std::io;
+fn main() {
+    let b = encoding::base64_decode("!");
+    println(str(len(b)));
+}
+"#);
+    let bad_out = root().join(".ruc").join("test").join("native_encoding_base64_bad");
+    assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
+    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&bad_out).output().unwrap();
+    assert!(!native.status.success());
 }

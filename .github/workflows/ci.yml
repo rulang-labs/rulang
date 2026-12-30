@@ -50,6 +50,19 @@ jobs:
         shell: bash
         run: ./target/debug/ruc self-host
 
+  native-seed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify fixed native seed
+        shell: bash
+        run: |
+          mkdir -p .ruc
+          chmod +x bootstrap/native_seed/linux-x86_64/ruc
+          bootstrap/native_seed/linux-x86_64/ruc build bootstrap/native_compiler/main.ru -o .ruc/ruc_from_seed
+          cmp bootstrap/native_seed/linux-x86_64/ruc .ruc/ruc_from_seed
+
   native-toolchain:
     runs-on: ubuntu-latest
     timeout-minutes: 30

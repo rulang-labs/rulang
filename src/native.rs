@@ -17,29 +17,55 @@ use crate::elf64::Elf64Builder;
 use crate::macho::MachOBuilder;
 use crate::pe::PeBuilder;
 use std::marker::PhantomData;
-use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, FP, T0};
+use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, FP, T0, T1, T2, T3, T4, T5, T6, T7, T8};
 use crate::target::{BareMetalAarch64Abi, DarwinAbi, lea_data, Image, SysVLinuxAbi, TargetAbi, Win64Abi};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Ty { I64, Bool, Str, Unit }
+pub enum Ty { I64, Bool, Str, Bytes, List, StrList, BytesList, Option, Result, Map, MapStr, Json, Unit }
 
 impl Ty {
     /// 与运行时 rt_to_str 的 tag 编号一致。
     pub fn tag(self) -> u64 {
         match self {
             Ty::I64 => 0, Ty::Bool => 1, Ty::Str => 2, Ty::Unit => 3,
+            Ty::Bytes => 4, Ty::List => 5, Ty::StrList => 6, Ty::BytesList => 7,
+            Ty::Option => 8, Ty::Result => 9, Ty::Map => 12, Ty::MapStr => 13, Ty::Json => 14,
         }
     }
     fn is_num(self) -> bool { matches!(self, Ty::I64 | Ty::Bool) }
     fn name(self) -> &'static str {
         match self {
-            Ty::I64 => "int", Ty::Bool => "bool", Ty::Str => "str", Ty::Unit => "unit",
+            Ty::I64 => "int", Ty::Bool => "bool", Ty::Str => "str", Ty::Bytes => "bytes",
+            Ty::List | Ty::StrList | Ty::BytesList => "list",
+            Ty::Option => "option", Ty::Result => "result",
+            Ty::Map | Ty::MapStr => "map", Ty::Json => "json", Ty::Unit => "unit",
         }
     }
 }
 
+fn key_tag(ty: Ty) -> Result<u64, String> {
+    match ty {
+        Ty::I64 => Ok(0),
+        Ty::Str => Ok(1),
+        Ty::Bool => Ok(2),
+        _ => Err(format!(
+            "native AOT backend requires map keys to be int, bool or str, got `{}`", ty.name())),
+    }
+}
+
 #[derive(Clone, Copy)]
-enum Builtin { Print { newline: bool }, ToStr, StrLen, MmioRead32, MmioWrite32 }
+enum Builtin {
+    Print { newline: bool }, ToStr, ToBool, ToInt, StrLen, StrStartsWith, StrEndsWith, StrContains, StrFind, StrTrim, StrOrd, StrChr, StrSlice, StrCase { upper: bool }, StrJoin, StrSplit, StrReplace,
+    BytesFromStr, BytesToStr, BytesGet, BytesSet, BytesPush, BytesSlice, BytesConcat,
+    ListPush, ListPop, Has, Get, Set, Keys, Del, JsonParse, JsonStringify, NowMs, NowSec, SleepMs, FormatUtc, Cwd, EnvGet, EnvSet, EnvAll, FnV1a, Sha256, HexEncode, HexDecode, Base64Encode, Base64Decode,
+    OptionSome, OptionNone, OptionIsSome, OptionIsNone, OptionUnwrap, OptionUnwrapOr,
+    ResultOk, ResultErr, ResultIsOk, ResultIsErr, ResultUnwrap, ResultUnwrapOr, ResultUnwrapErr,
+    MmioRead8, MmioWrite8, MmioRead16, MmioWrite16, MmioRead32, MmioWrite32,
+    MmioRead64, MmioWrite64, MmioBarrier,
+    Abs, Min, Max, Clamp, Gcd, Pow, Sqrt,
+    AssertThat, AssertEq, AssertFail, TypeOf,
+    ToIntWidth { lo: i64, hi: i64 },
+}
 
 fn builtin(name: &str) -> Option<Builtin> {
     // 与 VM 共用同一张别名映射，保证短名（str/len/println）与全名等价。
@@ -47,9 +73,93 @@ fn builtin(name: &str) -> Option<Builtin> {
         "std::io::print" => Some(Builtin::Print { newline: false }),
         "std::io::println" => Some(Builtin::Print { newline: true }),
         "std::core::to_str" => Some(Builtin::ToStr),
+        "std::core::to_bool" => Some(Builtin::ToBool),
+        "std::core::to_int" => Some(Builtin::ToInt),
         "std::str::len" => Some(Builtin::StrLen),
+        "std::str::starts_with" => Some(Builtin::StrStartsWith),
+        "std::str::ends_with" => Some(Builtin::StrEndsWith),
+        "std::str::contains" => Some(Builtin::StrContains),
+        "std::str::find" => Some(Builtin::StrFind),
+        "std::str::trim" => Some(Builtin::StrTrim),
+        "std::str::ord" => Some(Builtin::StrOrd),
+        "std::str::chr" => Some(Builtin::StrChr),
+        "std::str::slice" | "std::core::slice" => Some(Builtin::StrSlice),
+        "std::str::upper" => Some(Builtin::StrCase { upper: true }),
+        "std::str::lower" => Some(Builtin::StrCase { upper: false }),
+        "std::str::join" => Some(Builtin::StrJoin),
+        "std::str::split" => Some(Builtin::StrSplit),
+        "std::str::replace" => Some(Builtin::StrReplace),
+        "std::bytes::from_str" => Some(Builtin::BytesFromStr),
+        "std::bytes::to_str" => Some(Builtin::BytesToStr),
+        "std::bytes::get" => Some(Builtin::BytesGet),
+        "std::bytes::set" => Some(Builtin::BytesSet),
+        "std::bytes::push" => Some(Builtin::BytesPush),
+        "std::bytes::slice" => Some(Builtin::BytesSlice),
+        "std::bytes::concat" => Some(Builtin::BytesConcat),
+        "std::core::push" => Some(Builtin::ListPush),
+        "std::core::pop" => Some(Builtin::ListPop),
+        "std::core::has" => Some(Builtin::Has),
+        "std::core::get" => Some(Builtin::Get),
+        "std::core::set" => Some(Builtin::Set),
+        "std::core::keys" => Some(Builtin::Keys),
+        "std::core::del" => Some(Builtin::Del),
+        "std::json::parse" => Some(Builtin::JsonParse),
+        "std::json::stringify" => Some(Builtin::JsonStringify),
+        "std::time::now_ms" => Some(Builtin::NowMs),
+        "std::time::now_sec" => Some(Builtin::NowSec),
+        "std::time::sleep_ms" => Some(Builtin::SleepMs),
+        "std::time::format_utc" => Some(Builtin::FormatUtc),
+        "std::env::cwd" => Some(Builtin::Cwd),
+        "std::env::get" => Some(Builtin::EnvGet),
+        "std::env::set" => Some(Builtin::EnvSet),
+        "std::env::all" => Some(Builtin::EnvAll),
+        "std::hash::fnv1a" => Some(Builtin::FnV1a),
+        "std::hash::sha256" => Some(Builtin::Sha256),
+        "std::encoding::hex_encode" => Some(Builtin::HexEncode),
+        "std::encoding::hex_decode" => Some(Builtin::HexDecode),
+        "std::encoding::base64_encode" => Some(Builtin::Base64Encode),
+        "std::encoding::base64_decode" => Some(Builtin::Base64Decode),
+        "std::option::some" => Some(Builtin::OptionSome),
+        "std::option::none" => Some(Builtin::OptionNone),
+        "std::option::is_some" => Some(Builtin::OptionIsSome),
+        "std::option::is_none" => Some(Builtin::OptionIsNone),
+        "std::option::unwrap" => Some(Builtin::OptionUnwrap),
+        "std::option::unwrap_or" => Some(Builtin::OptionUnwrapOr),
+        "std::result::ok" => Some(Builtin::ResultOk),
+        "std::result::err" => Some(Builtin::ResultErr),
+        "std::result::is_ok" => Some(Builtin::ResultIsOk),
+        "std::result::is_err" => Some(Builtin::ResultIsErr),
+        "std::result::unwrap" => Some(Builtin::ResultUnwrap),
+        "std::result::unwrap_or" => Some(Builtin::ResultUnwrapOr),
+        "std::result::unwrap_err" => Some(Builtin::ResultUnwrapErr),
+        "std::mmio::read8" => Some(Builtin::MmioRead8),
+        "std::mmio::write8" => Some(Builtin::MmioWrite8),
+        "std::mmio::read16" => Some(Builtin::MmioRead16),
+        "std::mmio::write16" => Some(Builtin::MmioWrite16),
         "std::mmio::read32" => Some(Builtin::MmioRead32),
         "std::mmio::write32" => Some(Builtin::MmioWrite32),
+        "std::mmio::read64" => Some(Builtin::MmioRead64),
+        "std::mmio::write64" => Some(Builtin::MmioWrite64),
+        "std::mmio::barrier" => Some(Builtin::MmioBarrier),
+        "std::math::abs" => Some(Builtin::Abs),
+        "std::math::min" => Some(Builtin::Min),
+        "std::math::max" => Some(Builtin::Max),
+        "std::math::clamp" => Some(Builtin::Clamp),
+        "std::math::gcd" => Some(Builtin::Gcd),
+        "std::math::pow" => Some(Builtin::Pow),
+        "std::math::sqrt" => Some(Builtin::Sqrt),
+        "std::assert::that" => Some(Builtin::AssertThat),
+        "std::assert::eq" => Some(Builtin::AssertEq),
+        "std::assert::fail" => Some(Builtin::AssertFail),
+        "std::core::type_of" => Some(Builtin::TypeOf),
+        "std::core::to_i8" => Some(Builtin::ToIntWidth { lo: -128, hi: 127 }),
+        "std::core::to_i16" => Some(Builtin::ToIntWidth { lo: -32768, hi: 32767 }),
+        "std::core::to_i32" => Some(Builtin::ToIntWidth { lo: -2_147_483_648, hi: 2_147_483_647 }),
+        "std::core::to_u8" => Some(Builtin::ToIntWidth { lo: 0, hi: 255 }),
+        "std::core::to_u16" => Some(Builtin::ToIntWidth { lo: 0, hi: 65_535 }),
+        "std::core::to_u32" => Some(Builtin::ToIntWidth { lo: 0, hi: 4_294_967_295 }),
+        "std::core::to_i64" => Some(Builtin::ToIntWidth { lo: i64::MIN, hi: i64::MAX }),
+        "std::core::to_u64" => Some(Builtin::ToIntWidth { lo: 0, hi: i64::MAX }),
         _ => None,
     }
 }
@@ -73,13 +183,16 @@ pub fn analyze(bc: &Bytecode) -> Result<Analysis, String> {
     let mut param_sigs: Vec<Vec<Option<Ty>>> = bc.funcs.iter()
         .map(|f| vec![None; f.param_count as usize]).collect();
     let mut ret_sigs: Vec<Option<Ty>> = vec![None; bc.funcs.len()];
+    let mut local_sigs: Vec<Vec<Option<Ty>>> = bc.funcs.iter()
+        .map(|f| vec![None; f.local_count as usize]).collect();
     let limit = bc.funcs.len() * 4 + 8;
     let mut result = Vec::new();
     for _ in 0..limit {
         let mut changed = false;
         result.clear();
         for fi in 0..bc.funcs.len() {
-            result.push(analyze_fn(bc, fi, &mut param_sigs, &mut ret_sigs, &mut changed)?);
+            let locals = &mut local_sigs[fi];
+            result.push(analyze_fn(bc, fi, &mut param_sigs, &mut ret_sigs, locals, &mut changed)?);
         }
         if !changed { return Ok(Analysis { funcs: result }); }
     }
@@ -99,6 +212,7 @@ fn unify(slot: &mut Option<Ty>, actual: Ty, fname: &str, idx: usize) -> Result<(
 fn analyze_fn(
     bc: &Bytecode, fi: usize,
     param_sigs: &mut [Vec<Option<Ty>>], ret_sigs: &mut [Option<Ty>],
+    local_sigs: &mut [Option<Ty>],
     changed: &mut bool,
 ) -> Result<FuncTypes, String> {
     let f = &bc.funcs[fi];
@@ -146,16 +260,28 @@ fn analyze_fn(
                 let slot = ins.a as usize;
                 let ty = if slot < param_sigs[fi].len() {
                     param_sigs[fi][slot].unwrap_or(Ty::I64)
+                } else if slot < local_sigs.len() {
+                    local_sigs[slot].unwrap_or(Ty::I64)
                 } else {
-                    // 局部变量槽类型由首次 STORE 决定：从后续状态推断，先默认 I64；
-                    // 若实际类型不同会在 RET/CALL 处触发严格校验。
                     Ty::I64
                 };
                 st.push(ty);
                 push_state(next, st);
             }
             OP_STORE => {
-                let _ = pop(&mut st, "STORE")?;
+                let value = pop(&mut st, "STORE")?;
+                let slot = ins.a as usize;
+                if slot < local_sigs.len() {
+                    if local_sigs[slot].is_none() {
+                        local_sigs[slot] = Some(value);
+                        *changed = true;
+                    } else if local_sigs[slot] != Some(value) {
+                        return Err(format!(
+                            "local slot type mismatch in function `{}`: {:?} vs {:?}",
+                            f.name, local_sigs[slot], value
+                        ));
+                    }
+                }
                 push_state(next, st);
             }
             OP_GLOAD | OP_GSTORE => {
@@ -226,15 +352,120 @@ fn analyze_fn(
             }
             OP_LEN => {
                 let a = pop(&mut st, "LEN")?;
-                if a != Ty::Str {
-                    return Err("native AOT backend len() supports only str; use `ruc run`".to_string());
+                if !matches!(a, Ty::Str | Ty::Bytes | Ty::List | Ty::StrList | Ty::BytesList | Ty::Map | Ty::MapStr | Ty::Json) {
+                    return Err("native AOT backend len() supports only str, bytes, list, map or json; use `ruc run`".to_string());
                 }
                 st.push(Ty::I64);
                 push_state(next, st);
             }
-            OP_INDEX | OP_INDEX_SET | OP_MAKE_LIST | OP_MAKE_MAP | OP_RANGE => {
-                return Err(format!("native AOT backend does not support instruction {}; use `ruc run`",
-                    Instr::mnemonic(ins.op)));
+            OP_MAKE_LIST => {
+                let n = ins.c as usize;
+                if st.len() < n {
+                    return Err(format!("argument stack underflow in function `{}` at instruction {} `MAKE_LIST`", f.name, pc));
+                }
+                let items = st.split_off(st.len() - n);
+                let first = items.first().copied().unwrap_or(Ty::I64);
+                if !items.iter().all(|t| *t == first) {
+                    return Err("native AOT backend requires homogeneous lists".to_string());
+                }
+                let list_ty = match first {
+                    Ty::I64 => Ty::List,
+                    Ty::Str => Ty::StrList,
+                    Ty::Bytes => Ty::BytesList,
+                    _ => return Err("native AOT backend supports only int, str or bytes lists".to_string()),
+                };
+                st.push(list_ty);
+                push_state(next, st);
+            }
+            OP_INDEX => {
+                let idx = pop(&mut st, "INDEX")?;
+                let target = pop(&mut st, "INDEX")?;
+                let elem = match target {
+                    Ty::Map => { key_tag(idx)?; Ty::I64 }
+                    Ty::MapStr => { key_tag(idx)?; Ty::Str }
+                    Ty::Json => {
+                        if !matches!(idx, Ty::I64 | Ty::Str | Ty::Bool) {
+                            return Err("native AOT backend json index must be int, bool or str".to_string());
+                        }
+                        Ty::Json
+                    }
+                    Ty::List | Ty::StrList | Ty::BytesList => {
+                        if idx != Ty::I64 {
+                            return Err("native AOT backend requires an int list index".to_string());
+                        }
+                        match target {
+                            Ty::List => Ty::I64,
+                            Ty::StrList => Ty::Str,
+                            Ty::BytesList => Ty::Bytes,
+                            _ => unreachable!(),
+                        }
+                    }
+                    _ => return Err("native AOT backend supports indexing only for lists and maps".to_string()),
+                };
+                st.push(elem);
+                push_state(next, st);
+            }
+            OP_INDEX_SET => {
+                let val = pop(&mut st, "INDEX_SET")?;
+                let idx = pop(&mut st, "INDEX_SET")?;
+                let target = pop(&mut st, "INDEX_SET")?;
+                match target {
+                    Ty::Map | Ty::MapStr => {
+                        key_tag(idx)?;
+                        let elem = if target == Ty::MapStr { Ty::Str } else { Ty::I64 };
+                        if val != elem {
+                            return Err("native AOT backend map value type mismatch".to_string());
+                        }
+                    }
+                    Ty::List | Ty::StrList | Ty::BytesList => {
+                        let elem = match target {
+                            Ty::List => Ty::I64,
+                            Ty::StrList => Ty::Str,
+                            Ty::BytesList => Ty::Bytes,
+                            _ => unreachable!(),
+                        };
+                        if idx != Ty::I64 || val != elem {
+                            return Err("native AOT backend list element type mismatch".to_string());
+                        }
+                    }
+                    _ => return Err("native AOT backend supports indexed assignment only for lists and maps".to_string()),
+                }
+                st.push(val);
+                push_state(next, st);
+            }
+            OP_MAKE_MAP => {
+                let n = ins.c as usize;
+                if st.len() < n * 2 {
+                    return Err(format!("stack underflow in function `{}` at instruction {} `MAKE_MAP`", f.name, pc));
+                }
+                let items = st.split_off(st.len() - n * 2);
+                let mut value_ty: Option<Ty> = None;
+                for i in 0..n {
+                    let key = items[2 * i];
+                    let value = items[2 * i + 1];
+                    key_tag(key)?;
+                    if value != Ty::I64 && value != Ty::Str {
+                        return Err("native AOT backend supports only int or str map values".to_string());
+                    }
+                    if let Some(prev) = value_ty {
+                        if prev != value {
+                            return Err("native AOT backend requires homogeneous map values".to_string());
+                        }
+                    } else {
+                        value_ty = Some(value);
+                    }
+                }
+                st.push(if value_ty == Some(Ty::Str) { Ty::MapStr } else { Ty::Map });
+                push_state(next, st);
+            }
+            OP_RANGE => {
+                let end = pop(&mut st, "RANGE")?;
+                let start = pop(&mut st, "RANGE")?;
+                if start != Ty::I64 || end != Ty::I64 {
+                    return Err("native AOT backend range bounds must be ints".to_string());
+                }
+                st.push(Ty::List);
+                push_state(next, st);
             }
             OP_CALL => {
                 let name = match bc.consts.get(ins.b as usize) {
@@ -262,29 +493,498 @@ fn analyze_fn(
                             if argc != 1 { return Err("str() expects 1 argument".to_string()); }
                             st.push(Ty::Str);
                         }
+                        Builtin::ToBool => {
+                            if argc != 1 ||
+                                !matches!(args[0], Ty::I64 | Ty::Bool | Ty::Str | Ty::Bytes | Ty::List | Ty::StrList | Ty::BytesList | Ty::Map | Ty::MapStr | Ty::Json | Ty::Unit) {
+                                return Err("bool() expects one value".to_string());
+                            }
+                            st.push(Ty::Bool);
+                        }
+                        Builtin::ToInt => {
+                            if argc != 1 || !matches!(args[0], Ty::I64 | Ty::Bool | Ty::Str | Ty::Bytes) {
+                                return Err("int() expects int, bool, str or bytes".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
                         Builtin::StrLen => {
+                            if argc != 1 || !matches!(args[0], Ty::Str | Ty::Bytes | Ty::List | Ty::StrList | Ty::BytesList | Ty::Map | Ty::MapStr | Ty::Json) {
+                                return Err("native AOT backend len() supports only str, bytes, list, map or json".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::StrStartsWith => {
+                            if argc != 2 || args[0] != Ty::Str || args[1] != Ty::Str {
+                                return Err("starts_with expects two strings".to_string());
+                            }
+                            st.push(Ty::Bool);
+                        }
+                        Builtin::StrEndsWith => {
+                            if argc != 2 || args[0] != Ty::Str || args[1] != Ty::Str {
+                                return Err("ends_with expects two strings".to_string());
+                            }
+                            st.push(Ty::Bool);
+                        }
+                        Builtin::StrContains => {
+                            if argc != 2 || args[0] != Ty::Str || args[1] != Ty::Str {
+                                return Err("contains expects two strings".to_string());
+                            }
+                            st.push(Ty::Bool);
+                        }
+                        Builtin::StrFind => {
+                            if argc != 2 || args[0] != Ty::Str || args[1] != Ty::Str {
+                                return Err("find expects two strings".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::StrTrim => {
                             if argc != 1 || args[0] != Ty::Str {
-                                return Err("native AOT backend len() supports only str".to_string());
+                                return Err("trim expects one string".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::StrOrd => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("ord expects one string".to_string());
                             }
                             st.push(Ty::I64);
                         }
-                        Builtin::MmioRead32 => {
+                        Builtin::StrChr => {
                             if argc != 1 || args[0] != Ty::I64 {
-                                return Err("mmio::read32 expects one int address".to_string());
+                                return Err("chr expects one int".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::StrSlice => {
+                            if argc != 3 || args[0] != Ty::Str || args[1] != Ty::I64 || args[2] != Ty::I64 {
+                                return Err("slice expects a string and two int indices".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::StrCase { .. } => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("upper/lower expects one string".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::StrJoin => {
+                            if argc != 2 || args[0] != Ty::StrList || args[1] != Ty::Str {
+                                return Err("join expects a string list and a separator".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::StrSplit => {
+                            if argc != 2 || args[0] != Ty::Str || args[1] != Ty::Str {
+                                return Err("split expects two strings".to_string());
+                            }
+                            st.push(Ty::StrList);
+                        }
+                        Builtin::StrReplace => {
+                            if argc != 3 || args[0] != Ty::Str || args[1] != Ty::Str || args[2] != Ty::Str {
+                                return Err("replace expects three strings".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::BytesFromStr => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("bytes_of expects one string".to_string());
+                            }
+                            st.push(Ty::Bytes);
+                        }
+                        Builtin::BytesToStr => {
+                            if argc != 1 || args[0] != Ty::Bytes {
+                                return Err("text_of expects one bytes".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::BytesGet => {
+                            if argc != 2 || args[0] != Ty::Bytes || args[1] != Ty::I64 {
+                                return Err("bytes::get expects bytes and an int".to_string());
                             }
                             st.push(Ty::I64);
                         }
-                        Builtin::MmioWrite32 => {
-                            if argc != 2 || args[0] != Ty::I64 || args[1] != Ty::I64 {
-                                return Err("mmio::write32 expects an int address and an int value".to_string());
+                        Builtin::BytesSet => {
+                            if argc != 3 || args[0] != Ty::Bytes || args[1] != Ty::I64 || args[2] != Ty::I64 {
+                                return Err("bytes::set expects bytes and two ints".to_string());
                             }
                             st.push(Ty::Unit);
+                        }
+                        Builtin::BytesPush => {
+                            if argc != 2 || args[0] != Ty::Bytes || args[1] != Ty::I64 {
+                                return Err("bytes::push expects bytes and an int".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::BytesSlice => {
+                            if argc != 3 || args[0] != Ty::Bytes || args[1] != Ty::I64 || args[2] != Ty::I64 {
+                                return Err("bytes::slice expects bytes and two ints".to_string());
+                            }
+                            st.push(Ty::Bytes);
+                        }
+                        Builtin::BytesConcat => {
+                            if argc != 2 || args[0] != Ty::Bytes || args[1] != Ty::Bytes {
+                                return Err("bytes::concat expects two bytes".to_string());
+                            }
+                            st.push(Ty::Bytes);
+                        }
+                        Builtin::ListPush => {
+                            if argc != 2 { return Err("push expects 2 arguments".to_string()); }
+                            let elem = match args[0] {
+                                Ty::List => Ty::I64,
+                                Ty::StrList => Ty::Str,
+                                Ty::BytesList => Ty::Bytes,
+                                _ => return Err("push expects a list".to_string()),
+                            };
+                            if args[1] != elem {
+                                return Err("push value type does not match list element type".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::ListPop => {
+                            if argc != 1 { return Err("pop expects 1 argument".to_string()); }
+                            let elem = match args[0] {
+                                Ty::List => Ty::I64,
+                                Ty::StrList => Ty::Str,
+                                Ty::BytesList => Ty::Bytes,
+                                _ => return Err("pop expects a list".to_string()),
+                            };
+                            st.push(elem);
+                        }
+                        Builtin::Has => {
+                            if argc != 2 {
+                                return Err("has expects 2 arguments".to_string());
+                            }
+                            if !matches!(args[0], Ty::Map | Ty::MapStr) {
+                                return Err("has expects a map as first argument".to_string());
+                            }
+                            key_tag(args[1])?;
+                            st.push(Ty::Bool);
+                        }
+                        Builtin::Get => {
+                            if argc != 2 {
+                                return Err("get expects 2 arguments".to_string());
+                            }
+                            let elem = match args[0] {
+                                Ty::Map => { key_tag(args[1])?; Ty::I64 }
+                                Ty::MapStr => { key_tag(args[1])?; Ty::Str }
+                                Ty::List | Ty::StrList | Ty::BytesList => {
+                                    if args[1] != Ty::I64 {
+                                        return Err("get expects an int list index".to_string());
+                                    }
+                                    match args[0] {
+                                        Ty::List => Ty::I64,
+                                        Ty::StrList => Ty::Str,
+                                        Ty::BytesList => Ty::Bytes,
+                                        _ => unreachable!(),
+                                    }
+                                }
+                                _ => return Err("get expects a list or map".to_string()),
+                            };
+                            st.push(elem);
+                        }
+                        Builtin::Set => {
+                            if argc != 3 {
+                                return Err("set expects 3 arguments".to_string());
+                            }
+                            match args[0] {
+                                Ty::Map | Ty::MapStr => {
+                                    key_tag(args[1])?;
+                                    let elem = if args[0] == Ty::MapStr { Ty::Str } else { Ty::I64 };
+                                    if args[2] != elem {
+                                        return Err("set map value type mismatch".to_string());
+                                    }
+                                }
+                                Ty::List | Ty::StrList | Ty::BytesList => {
+                                    if args[1] != Ty::I64 {
+                                        return Err("set expects an int list index".to_string());
+                                    }
+                                    let elem = match args[0] {
+                                        Ty::List => Ty::I64,
+                                        Ty::StrList => Ty::Str,
+                                        Ty::BytesList => Ty::Bytes,
+                                        _ => unreachable!(),
+                                    };
+                                    if args[2] != elem {
+                                        return Err("set list element type mismatch".to_string());
+                                    }
+                                }
+                                _ => return Err("set expects a list or map".to_string()),
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::Keys => {
+                            if argc != 1 {
+                                return Err("keys expects 1 argument".to_string());
+                            }
+                            if !matches!(args[0], Ty::Map | Ty::MapStr) {
+                                return Err("keys expects a map".to_string());
+                            }
+                            st.push(Ty::StrList);
+                        }
+                        Builtin::Del => {
+                            if argc != 2 {
+                                return Err("del expects 2 arguments".to_string());
+                            }
+                            if !matches!(args[0], Ty::Map | Ty::MapStr) {
+                                return Err("del expects a map".to_string());
+                            }
+                            key_tag(args[1])?;
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::JsonParse => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("json::parse expects one string".to_string());
+                            }
+                            st.push(Ty::Json);
+                        }
+                        Builtin::JsonStringify => {
+                            if argc != 1 || args[0] != Ty::Json {
+                                return Err("json::stringify expects one json value".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::NowMs => {
+                            if argc != 0 {
+                                return Err("time::now_ms takes no arguments".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::NowSec => {
+                            if argc != 0 {
+                                return Err("time::now_sec takes no arguments".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::SleepMs => {
+                            if argc != 1 || args[0] != Ty::I64 {
+                                return Err("time::sleep_ms expects one int".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::FormatUtc => {
+                            if argc != 1 || args[0] != Ty::I64 {
+                                return Err("time::format_utc expects one int".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::Cwd => {
+                            if argc != 0 {
+                                return Err("env::cwd takes no arguments".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::EnvGet => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("env::get expects one string".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::EnvSet => {
+                            if argc != 2 || args[0] != Ty::Str {
+                                return Err("env::set expects a name string and a value".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::EnvAll => {
+                            if argc != 0 {
+                                return Err("env::all takes no arguments".to_string());
+                            }
+                            st.push(Ty::MapStr);
+                        }
+                        Builtin::FnV1a => {
+                            if argc != 1 {
+                                return Err("hash::fnv1a expects one argument".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::Sha256 => {
+                            if argc != 1 {
+                                return Err("hash::sha256 expects one argument".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::HexEncode => {
+                            if argc != 1 {
+                                return Err("encoding::hex_encode expects one argument".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::HexDecode => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("encoding::hex_decode expects one string".to_string());
+                            }
+                            st.push(Ty::Bytes);
+                        }
+                        Builtin::Base64Encode => {
+                            if argc != 1 {
+                                return Err("encoding::base64_encode expects one argument".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::Base64Decode => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("encoding::base64_decode expects one string".to_string());
+                            }
+                            st.push(Ty::Bytes);
+                        }
+                        Builtin::OptionSome => {
+                            if argc != 1 { return Err("some expects 1 argument".to_string()); }
+                            st.push(Ty::Option);
+                        }
+                        Builtin::OptionNone => {
+                            if argc != 0 { return Err("none expects no arguments".to_string()); }
+                            st.push(Ty::Option);
+                        }
+                        Builtin::OptionIsSome | Builtin::OptionIsNone => {
+                            if argc != 1 || args[0] != Ty::Option {
+                                return Err("option predicate expects an option".to_string());
+                            }
+                            st.push(Ty::Bool);
+                        }
+                        Builtin::OptionUnwrap => {
+                            if argc != 1 || args[0] != Ty::Option {
+                                return Err("unwrap expects an option".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::OptionUnwrapOr => {
+                            if argc != 2 || args[0] != Ty::Option || args[1] != Ty::I64 {
+                                return Err("unwrap_or expects an option and an int".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::ResultOk | Builtin::ResultErr => {
+                            if argc != 1 { return Err("ok/err expects 1 argument".to_string()); }
+                            st.push(Ty::Result);
+                        }
+                        Builtin::ResultIsOk | Builtin::ResultIsErr => {
+                            if argc != 1 || args[0] != Ty::Result {
+                                return Err("result predicate expects a result".to_string());
+                            }
+                            st.push(Ty::Bool);
+                        }
+                        Builtin::ResultUnwrap => {
+                            if argc != 1 || args[0] != Ty::Result {
+                                return Err("result unwrap expects a result".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::ResultUnwrapOr => {
+                            if argc != 2 || args[0] != Ty::Result || args[1] != Ty::I64 {
+                                return Err("result unwrap_or expects a result and an int".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::ResultUnwrapErr => {
+                            if argc != 1 || args[0] != Ty::Result {
+                                return Err("unwrap_err expects a result".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::MmioRead32 | Builtin::MmioRead16 | Builtin::MmioRead8 | Builtin::MmioRead64 => {
+                            if argc != 1 || args[0] != Ty::I64 {
+                                return Err("mmio read expects one int address".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::MmioWrite32 | Builtin::MmioWrite16 | Builtin::MmioWrite8 | Builtin::MmioWrite64 => {
+                            if argc != 2 || args[0] != Ty::I64 || args[1] != Ty::I64 {
+                                return Err("mmio write expects an int address and an int value".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::MmioBarrier => {
+                            if argc != 0 { return Err("mmio::barrier takes no arguments".to_string()); }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::Abs => {
+                            if argc != 1 || args[0] != Ty::I64 {
+                                return Err("abs expects one int".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::Min | Builtin::Max => {
+                            if argc != 2 || args[0] != Ty::I64 || args[1] != Ty::I64 {
+                                return Err("min/max expect two ints".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::Clamp => {
+                            if argc != 3 || args.iter().any(|t| *t != Ty::I64) {
+                                return Err("clamp expects three ints".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::Gcd => {
+                            if argc != 2 || args[0] != Ty::I64 || args[1] != Ty::I64 {
+                                return Err("gcd expects two ints".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::Pow => {
+                            if argc != 2 || args[0] != Ty::I64 || args[1] != Ty::I64 {
+                                return Err("pow expects two ints".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::Sqrt => {
+                            if argc != 1 || args[0] != Ty::I64 {
+                                return Err("sqrt expects one int".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::AssertThat => {
+                            if argc != 1 || args[0] != Ty::Bool {
+                                return Err("assert::that expects one bool".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::AssertEq => {
+                            if argc != 2 {
+                                return Err("assert::eq expects two arguments".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::AssertFail => {
+                            if argc != 1 {
+                                return Err("assert::fail expects one argument".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::TypeOf => {
+                            if argc != 1 {
+                                return Err("type_of expects one argument".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::ToIntWidth { .. } => {
+                            if argc != 1 || args[0] != Ty::I64 {
+                                return Err("fixed-width integer conversion expects one int".to_string());
+                            }
+                            st.push(Ty::I64);
                         }
                     }
                 } else {
                     return Err(format!(
                         "native AOT backend does not support builtin `{}` yet; use `ruc run`", name));
                 }
+                push_state(next, st);
+            }
+            OP_TRY => {
+                let pair = pop(&mut st, "TRY")?;
+                if pair != Ty::Option && pair != Ty::Result {
+                    return Err(format!(
+                        "`?` requires an option or result in function `{}`", f.name));
+                }
+                if ret_sigs[fi].is_none() {
+                    ret_sigs[fi] = Some(pair);
+                    *changed = true;
+                } else if ret_sigs[fi] != Some(pair) {
+                    return Err(format!(
+                        "`?` early return type mismatch in function `{}`: {:?} vs {:?}",
+                        f.name, ret_sigs[fi], pair));
+                }
+                ret_ty = Some(pair);
+                st.push(Ty::I64);
                 push_state(next, st);
             }
             OP_RET => {
@@ -336,6 +1036,8 @@ struct Gen<I: Image, A: TargetAbi, M: MachineCode> {
     jump_fixups: Vec<(usize, String, usize)>,
     /// (函数名, PC) → 该指令在 .text 中的偏移
     pc_offsets: HashMap<(String, usize), usize>,
+    /// 下一个静态数组 ID 在 `rt.list_ids` 中的位置
+    list_cursor: usize,
 }
 
 impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
@@ -457,7 +1159,7 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                             a.cmp_imm(A0, -1);
                             let p2 = a.jcc(Cond::Eq);
                             a.patch_branch(p2, self.l.panic_overflow as i64 - base as i64);
-                            a.patch_branch(p, a.pos() as i64 - base as i64);
+                            a.patch_branch(p, a.pos() as i64);
                             let p = a.div_s(RET, A0, RET, T0);
                             let _ = p;
                             if ins.op == OP_MOD {
@@ -511,7 +1213,14 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                 }
                 OP_LEN => {
                     a.load_base(A0, FP, ss(sp - 1));
-                    let p = a.call(); a.patch_branch(p, self.l.str_len as i64 - base as i64);
+                    let label = match st[sp - 1] {
+                        Ty::Bytes => self.l.bytes_len,
+                        Ty::List | Ty::StrList | Ty::BytesList => self.l.list_len,
+                        Ty::Map | Ty::MapStr => self.l.map_len,
+                        Ty::Json => self.l.json_len,
+                        _ => self.l.str_len,
+                    };
+                    let p = a.call(); a.patch_branch(p, label as i64 - base as i64);
                     a.store_base(FP, ss(sp - 1), RET);
                 }
                 OP_JMP => {
@@ -568,16 +1277,539 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 let p = a.call(); a.patch_branch(p, self.l.to_str as i64 - base as i64);
                                 a.store_base(FP, ss(sp - 1), RET);
                             }
+                            Builtin::ToBool => {
+                                if argc != 1 { return Err("bool() expects 1 argument".to_string()); }
+                                match st[sp - 1] {
+                                    Ty::I64 | Ty::Bool => {
+                                        a.load_base(RET, FP, ss(sp - 1));
+                                        a.test_rr(RET, RET);
+                                        a.setcc(Cond::Ne, RET);
+                                    }
+                                    Ty::Str | Ty::Bytes | Ty::List | Ty::StrList | Ty::BytesList => {
+                                        a.load_base(A0, FP, ss(sp - 1));
+                                        let label = match st[sp - 1] {
+                                            Ty::Bytes => self.l.bytes_len,
+                                            Ty::List | Ty::StrList | Ty::BytesList => self.l.list_len,
+                                            _ => self.l.str_len,
+                                        };
+                                        let p = a.call();
+                                        a.patch_branch(p, label as i64 - base as i64);
+                                        a.cmp_imm(RET, 0);
+                                        a.setcc(Cond::Ne, RET);
+                                    }
+                                    Ty::Map | Ty::MapStr => {
+                                        a.load_base(A0, FP, ss(sp - 1));
+                                        let p = a.call();
+                                        a.patch_branch(p, self.l.map_len as i64 - base as i64);
+                                        a.cmp_imm(RET, 0);
+                                        a.setcc(Cond::Ne, RET);
+                                    }
+                                    Ty::Json => {
+                                        a.load_base(A0, FP, ss(sp - 1));
+                                        let p = a.call();
+                                        a.patch_branch(p, self.l.json_len as i64 - base as i64);
+                                        a.cmp_imm(RET, 0);
+                                        a.setcc(Cond::Ne, RET);
+                                    }
+                                    Ty::Option | Ty::Result => {
+                                        a.load_base(A0, FP, ss(sp - 1));
+                                        let p = a.call();
+                                        a.patch_branch(p, self.l.opt_tag as i64 - base as i64);
+                                        a.cmp_imm(RET, 1);
+                                        a.setcc(Cond::Eq, RET);
+                                    }
+                                    Ty::Unit => a.clear_r(RET),
+                                }
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::ToInt => {
+                                if argc != 1 { return Err("int() expects 1 argument".to_string()); }
+                                match st[sp - 1] {
+                                    Ty::I64 | Ty::Bool => {
+                                        a.load_base(RET, FP, ss(sp - 1));
+                                    }
+                                    Ty::Str | Ty::Bytes => {
+                                        a.load_base(A0, FP, ss(sp - 1));
+                                        let p = a.call();
+                                        a.patch_branch(p, self.l.str_to_int as i64 - base as i64);
+                                    }
+                                    _ => return Err("int() expects int, bool, str or bytes".to_string()),
+                                }
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
                             Builtin::StrLen => {
                                 if argc != 1 { return Err("len() expects 1 argument".to_string()); }
                                 a.load_base(A0, FP, ss(sp - 1));
-                                let p = a.call(); a.patch_branch(p, self.l.str_len as i64 - base as i64);
+                                let label = match st[sp - 1] {
+                                    Ty::Bytes => self.l.bytes_len,
+                                    Ty::List | Ty::StrList | Ty::BytesList => self.l.list_len,
+                                    Ty::Map | Ty::MapStr => self.l.map_len,
+                                    Ty::Json => self.l.json_len,
+                                    _ => self.l.str_len,
+                                };
+                                let p = a.call();
+                                a.patch_branch(p, label as i64 - base as i64);
                                 a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::StrStartsWith => {
+                                if argc != 2 { return Err("starts_with expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.str_starts_with as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::StrEndsWith => {
+                                if argc != 2 { return Err("ends_with expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.str_ends_with as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::StrContains => {
+                                if argc != 2 { return Err("contains expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.str_find as i64 - base as i64);
+                                a.cmp_imm(RET, 0);
+                                a.setcc(Cond::Ge, RET);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::StrFind => {
+                                if argc != 2 { return Err("find expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.str_find as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::StrTrim => {
+                                if argc != 1 { return Err("trim expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.str_trim as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::StrOrd => {
+                                if argc != 1 { return Err("ord expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.str_ord as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::StrChr => {
+                                if argc != 1 { return Err("chr expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.str_chr as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::StrSlice => {
+                                if argc != 3 { return Err("slice expects 3 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 3));
+                                a.load_base(A1, FP, ss(sp - 2));
+                                a.load_base(A2, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.str_slice as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 3), RET);
+                            }
+                            Builtin::StrCase { upper } => {
+                                if argc != 1 { return Err("upper/lower expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.mov_imm32(A1, if upper { 1 } else { 0 });
+                                let p = a.call();
+                                a.patch_branch(p, self.l.str_case as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::StrJoin => {
+                                if argc != 2 { return Err("join expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.str_join as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::StrSplit => {
+                                if argc != 2 { return Err("split expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.str_split as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::StrReplace => {
+                                if argc != 3 { return Err("replace expects 3 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 3));
+                                a.load_base(A1, FP, ss(sp - 2));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.str_split as i64 - base as i64);
+                                a.mov_rr(A0, RET);
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p2 = a.call();
+                                a.patch_branch(p2, self.l.str_join as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 3), RET);
+                            }
+                            Builtin::BytesFromStr => {
+                                if argc != 1 { return Err("bytes_of expects 1 argument".to_string()); }
+                            }
+                            Builtin::BytesToStr => {
+                                if argc != 1 { return Err("text_of expects 1 argument".to_string()); }
+                            }
+                            Builtin::BytesGet => {
+                                if argc != 2 { return Err("bytes::get expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.bytes_get as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::BytesSet => {
+                                if argc != 3 { return Err("bytes::set expects 3 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 3));
+                                a.load_base(A1, FP, ss(sp - 2));
+                                a.load_base(A2, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.bytes_set as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 3), RET);
+                            }
+                            Builtin::BytesPush => {
+                                if argc != 2 { return Err("bytes::push expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.bytes_push as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::BytesSlice => {
+                                if argc != 3 { return Err("bytes::slice expects 3 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 3));
+                                a.load_base(A1, FP, ss(sp - 2));
+                                a.load_base(A2, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.bytes_slice as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 3), RET);
+                            }
+                            Builtin::BytesConcat => {
+                                if argc != 2 { return Err("bytes::concat expects 2 arguments".to_string()); }
+                                a.mov_imm64(A0, 2);
+                                a.load_base(A1, FP, ss(sp - 2));
+                                a.mov_imm64(A2, 2);
+                                a.load_base(A3, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.cat as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::ListPush => {
+                                if argc != 2 { return Err("push expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.list_push as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::ListPop => {
+                                if argc != 1 { return Err("pop expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.list_pop as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::Has => {
+                                if argc != 2 { return Err("has expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.mov_imm64(A1, key_tag(st[sp - 1])?);
+                                a.load_base(A2, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.map_has as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::Get => {
+                                if argc != 2 { return Err("get expects 2 arguments".to_string()); }
+                                if matches!(st[sp - 2], Ty::Map | Ty::MapStr) {
+                                    a.load_base(A0, FP, ss(sp - 2));
+                                    a.mov_imm64(A1, key_tag(st[sp - 1])?);
+                                    a.load_base(A2, FP, ss(sp - 1));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.map_get as i64 - base as i64);
+                                } else {
+                                    a.load_base(A0, FP, ss(sp - 2));
+                                    a.load_base(A1, FP, ss(sp - 1));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.list_get as i64 - base as i64);
+                                }
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::Set => {
+                                if argc != 3 { return Err("set expects 3 arguments".to_string()); }
+                                if matches!(st[sp - 3], Ty::Map | Ty::MapStr) {
+                                    a.load_base(A0, FP, ss(sp - 3));
+                                    a.mov_imm64(A1, key_tag(st[sp - 2])?);
+                                    a.load_base(A2, FP, ss(sp - 2));
+                                    a.load_base(A3, FP, ss(sp - 1));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.map_set as i64 - base as i64);
+                                } else {
+                                    a.load_base(A0, FP, ss(sp - 3));
+                                    a.load_base(A1, FP, ss(sp - 2));
+                                    a.load_base(A2, FP, ss(sp - 1));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.list_set as i64 - base as i64);
+                                }
+                                a.clear_r(RET);
+                                a.store_base(FP, ss(sp - 3), RET);
+                            }
+                            Builtin::Keys => {
+                                if argc != 1 { return Err("keys expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.map_keys as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::Del => {
+                                if argc != 2 { return Err("del expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.mov_imm64(A1, key_tag(st[sp - 1])?);
+                                a.load_base(A2, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.map_del as i64 - base as i64);
+                                a.clear_r(RET);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::JsonParse => {
+                                if argc != 1 { return Err("json::parse expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.json_parse as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::JsonStringify => {
+                                if argc != 1 { return Err("json::stringify expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.json_stringify as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::NowMs => {
+                                if argc != 0 { return Err("time::now_ms takes no arguments".to_string()); }
+                                let p = a.call();
+                                a.patch_branch(p, self.l.now_ms as i64 - base as i64);
+                                a.store_base(FP, ss(sp), RET);
+                            }
+                            Builtin::NowSec => {
+                                if argc != 0 { return Err("time::now_sec takes no arguments".to_string()); }
+                                let p = a.call();
+                                a.patch_branch(p, self.l.now_sec as i64 - base as i64);
+                                a.store_base(FP, ss(sp), RET);
+                            }
+                            Builtin::SleepMs => {
+                                if argc != 1 { return Err("time::sleep_ms expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.sleep_ms as i64 - base as i64);
+                                a.clear_r(RET);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::FormatUtc => {
+                                if argc != 1 { return Err("time::format_utc expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.format_utc as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::Cwd => {
+                                if argc != 0 { return Err("env::cwd takes no arguments".to_string()); }
+                                let p = a.call();
+                                a.patch_branch(p, self.l.cwd as i64 - base as i64);
+                                a.store_base(FP, ss(sp), RET);
+                            }
+                            Builtin::EnvGet => {
+                                if argc != 1 { return Err("env::get expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.env_get as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::EnvSet => {
+                                if argc != 2 { return Err("env::set expects 2 arguments".to_string()); }
+                                a.mov_imm64(A0, st[sp - 1].tag());
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.to_str as i64 - base as i64);
+                                a.mov_rr(A1, RET);
+                                a.load_base(A0, FP, ss(sp - 2));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.env_set as i64 - base as i64);
+                                a.clear_r(RET);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::EnvAll => {
+                                if argc != 0 { return Err("env::all takes no arguments".to_string()); }
+                                let p = a.call();
+                                a.patch_branch(p, self.l.env_all as i64 - base as i64);
+                                a.store_base(FP, ss(sp), RET);
+                            }
+                            Builtin::FnV1a => {
+                                if argc != 1 { return Err("hash::fnv1a expects 1 argument".to_string()); }
+                                a.mov_imm64(A0, st[sp - 1].tag());
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.to_str as i64 - base as i64);
+                                a.mov_rr(A0, RET);
+                                let p = a.call();
+                                a.patch_branch(p, self.l.fnv1a as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::Sha256 => {
+                                if argc != 1 { return Err("hash::sha256 expects 1 argument".to_string()); }
+                                a.mov_imm64(A0, st[sp - 1].tag());
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.to_str as i64 - base as i64);
+                                a.mov_rr(A0, RET);
+                                let p = a.call();
+                                a.patch_branch(p, self.l.sha256 as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::HexEncode => {
+                                if argc != 1 { return Err("encoding::hex_encode expects 1 argument".to_string()); }
+                                a.mov_imm64(A0, st[sp - 1].tag());
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.to_str as i64 - base as i64);
+                                a.mov_rr(A0, RET);
+                                let p = a.call();
+                                a.patch_branch(p, self.l.hex_encode as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::HexDecode => {
+                                if argc != 1 { return Err("encoding::hex_decode expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.hex_decode as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::Base64Encode => {
+                                if argc != 1 { return Err("encoding::base64_encode expects 1 argument".to_string()); }
+                                a.mov_imm64(A0, st[sp - 1].tag());
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.to_str as i64 - base as i64);
+                                a.mov_rr(A0, RET);
+                                let p = a.call();
+                                a.patch_branch(p, self.l.base64_encode as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::Base64Decode => {
+                                if argc != 1 { return Err("encoding::base64_decode expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.base64_decode as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::OptionSome | Builtin::ResultOk => {
+                                if argc != 1 { return Err("some/ok expects 1 argument".to_string()); }
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.mov_imm64(A0, 1);
+                                let p = a.call();
+                                a.patch_branch(p, self.l.opt_make as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::OptionNone => {
+                                if argc != 0 { return Err("none expects no arguments".to_string()); }
+                                a.mov_imm64(A0, 0);
+                                a.mov_imm64(A1, 0);
+                                let p = a.call();
+                                a.patch_branch(p, self.l.opt_make as i64 - base as i64);
+                                a.store_base(FP, ss(sp), RET);
+                            }
+                            Builtin::ResultErr => {
+                                if argc != 1 { return Err("err expects 1 argument".to_string()); }
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.mov_imm64(A0, 0);
+                                let p = a.call();
+                                a.patch_branch(p, self.l.opt_make as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::OptionIsSome | Builtin::ResultIsOk => {
+                                if argc != 1 { return Err("option/result predicate expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.opt_tag as i64 - base as i64);
+                                a.cmp_imm(RET, 1);
+                                a.setcc(Cond::Eq, RET);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::OptionIsNone | Builtin::ResultIsErr => {
+                                if argc != 1 { return Err("option/result predicate expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.opt_tag as i64 - base as i64);
+                                a.cmp_imm(RET, 0);
+                                a.setcc(Cond::Eq, RET);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::OptionUnwrap | Builtin::ResultUnwrap => {
+                                if argc != 1 { return Err("unwrap expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.opt_tag as i64 - base as i64);
+                                a.cmp_imm(RET, 1);
+                                let fail = a.jcc(Cond::Ne);
+                                a.patch_branch(fail, self.l.panic_invalid as i64 - base as i64);
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p2 = a.call();
+                                a.patch_branch(p2, self.l.opt_value as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::ResultUnwrapErr => {
+                                if argc != 1 { return Err("unwrap_err expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.opt_tag as i64 - base as i64);
+                                a.cmp_imm(RET, 0);
+                                let fail = a.jcc(Cond::Ne);
+                                a.patch_branch(fail, self.l.panic_invalid as i64 - base as i64);
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p2 = a.call();
+                                a.patch_branch(p2, self.l.opt_value as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::OptionUnwrapOr | Builtin::ResultUnwrapOr => {
+                                if argc != 2 { return Err("unwrap_or expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.opt_tag as i64 - base as i64);
+                                a.cmp_imm(RET, 1);
+                                let not_some = a.jcc(Cond::Ne);
+                                a.load_base(A0, FP, ss(sp - 2));
+                                let p2 = a.call();
+                                a.patch_branch(p2, self.l.opt_value as i64 - base as i64);
+                                let done = a.jmp();
+                                let l_default = a.pos();
+                                a.patch_branch(not_some, l_default as i64);
+                                a.load_base(RET, FP, ss(sp - 1));
+                                let l_done = a.pos();
+                                a.patch_branch(done, l_done as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
                             }
                             Builtin::MmioRead32 => {
                                 if argc != 1 { return Err("mmio::read32 expects 1 argument".to_string()); }
                                 a.load_base(A0, FP, ss(sp - 1));
                                 a.load_u32(RET, A0, 0);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::MmioRead16 => {
+                                if argc != 1 { return Err("mmio::read16 expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.load_u16(RET, A0, 0);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::MmioRead8 => {
+                                if argc != 1 { return Err("mmio::read8 expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.load_u8(RET, A0, 0);
                                 a.store_base(FP, ss(sp - 1), RET);
                             }
                             Builtin::MmioWrite32 => {
@@ -588,8 +1820,288 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 a.mov_imm32(RET, 0);
                                 a.store_base(FP, ss(sp - 2), RET);
                             }
+                            Builtin::MmioRead64 => {
+                                if argc != 1 { return Err("mmio::read64 expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.load_base(RET, A0, 0);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::MmioWrite64 => {
+                                if argc != 2 { return Err("mmio::write64 expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.store_base(A0, 0, A1);
+                                a.mov_imm32(RET, 0);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::MmioBarrier => {
+                                if argc != 0 { return Err("mmio::barrier takes no arguments".to_string()); }
+                                a.memory_barrier();
+                                a.mov_imm32(RET, 0);
+                                a.store_base(FP, ss(sp), RET);
+                            }
+                            Builtin::MmioWrite16 => {
+                                if argc != 2 { return Err("mmio::write16 expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.store_u16(A0, 0, A1);
+                                a.mov_imm32(RET, 0);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::MmioWrite8 => {
+                                if argc != 2 { return Err("mmio::write8 expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.store_u8(A0, 0, A1);
+                                a.mov_imm32(RET, 0);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::Abs => {
+                                if argc != 1 { return Err("abs expects 1 argument".to_string()); }
+                                a.load_base(RET, FP, ss(sp - 1));
+                                a.test_rr(RET, RET);
+                                let skip = a.jcc(Cond::Ge);
+                                let p_neg = a.neg_checked(RET);
+                                a.patch_branch(p_neg, self.l.panic_overflow as i64 - base as i64);
+                                let here = a.pos();
+                                a.patch_branch(skip, here as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::Min => {
+                                if argc != 2 { return Err("min expects 2 arguments".to_string()); }
+                                a.load_base(RET, FP, ss(sp - 2));
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.cmp_rr(RET, A0);
+                                let skip = a.jcc(Cond::Lt);
+                                a.mov_rr(RET, A0);
+                                let here = a.pos();
+                                a.patch_branch(skip, here as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::Max => {
+                                if argc != 2 { return Err("max expects 2 arguments".to_string()); }
+                                a.load_base(RET, FP, ss(sp - 2));
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.cmp_rr(RET, A0);
+                                let skip = a.jcc(Cond::Gt);
+                                a.mov_rr(RET, A0);
+                                let here = a.pos();
+                                a.patch_branch(skip, here as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::Clamp => {
+                                if argc != 3 { return Err("clamp expects 3 arguments".to_string()); }
+                                a.load_base(RET, FP, ss(sp - 3));
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.cmp_rr(RET, A0);
+                                let skip_lo = a.jcc(Cond::Ge);
+                                a.mov_rr(RET, A0);
+                                let after_lo = a.pos();
+                                a.patch_branch(skip_lo, after_lo as i64);
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.cmp_rr(RET, A1);
+                                let skip_hi = a.jcc(Cond::Le);
+                                a.mov_rr(RET, A1);
+                                let after_hi = a.pos();
+                                a.patch_branch(skip_hi, after_hi as i64);
+                                a.store_base(FP, ss(sp - 3), RET);
+                            }
+                            Builtin::Gcd => {
+                                if argc != 2 { return Err("gcd expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.test_rr(A0, A0);
+                                let skip_a = a.jcc(Cond::Ge);
+                                let p_a = a.neg_checked(A0);
+                                a.patch_branch(p_a, self.l.panic_overflow as i64 - base as i64);
+                                let after_a = a.pos();
+                                a.patch_branch(skip_a, after_a as i64);
+                                a.test_rr(A1, A1);
+                                let skip_b = a.jcc(Cond::Ge);
+                                let p_b = a.neg_checked(A1);
+                                a.patch_branch(p_b, self.l.panic_overflow as i64 - base as i64);
+                                let after_b = a.pos();
+                                a.patch_branch(skip_b, after_b as i64);
+                                let loop_pos = a.pos();
+                                a.test_rr(A1, A1);
+                                let done = a.jcc(Cond::Eq);
+                                a.div_s(A0, A1, T0, T1);
+                                a.mov_rr(A0, A1);
+                                a.mov_rr(A1, T1);
+                                let back = a.jmp();
+                                a.patch_branch(back, loop_pos as i64);
+                                let after = a.pos();
+                                a.patch_branch(done, after as i64);
+                                a.store_base(FP, ss(sp - 2), A0);
+                            }
+                            Builtin::Pow => {
+                                if argc != 2 { return Err("pow expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.test_rr(A1, A1);
+                                let neg = a.jcc(Cond::Lt);
+                                a.patch_branch(neg, self.l.panic_overflow as i64 - base as i64);
+                                a.mov_imm64(RET, 1);
+                                let loop_pos = a.pos();
+                                a.test_rr(A1, A1);
+                                let done = a.jcc(Cond::Eq);
+                                a.mov_imm32(T2, 2);
+                                a.div_s(A1, T2, T0, T1);
+                                a.mov_rr(A1, T0);
+                                a.test_rr(T1, T1);
+                                let skip_mul = a.jcc(Cond::Eq);
+                                let p_mul = a.imul_checked(RET, A0);
+                                a.patch_branch(p_mul, self.l.panic_overflow as i64 - base as i64);
+                                let after_mul = a.pos();
+                                a.patch_branch(skip_mul, after_mul as i64);
+                                a.test_rr(A1, A1);
+                                let done2 = a.jcc(Cond::Eq);
+                                let p_sq = a.imul_checked(A0, A0);
+                                a.patch_branch(p_sq, self.l.panic_overflow as i64 - base as i64);
+                                let back = a.jmp();
+                                a.patch_branch(back, loop_pos as i64);
+                                let after = a.pos();
+                                a.patch_branch(done, after as i64);
+                                a.patch_branch(done2, after as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::Sqrt => {
+                                if argc != 1 { return Err("sqrt expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.test_rr(A0, A0);
+                                let neg = a.jcc(Cond::Lt);
+                                a.patch_branch(neg, self.l.panic_overflow as i64 - base as i64);
+                                a.clear_r(T3);
+                                a.mov_imm64(T4, 3_037_000_499);
+                                let loop_pos = a.pos();
+                                a.cmp_rr(T3, T4);
+                                let done = a.jcc(Cond::Uge);
+                                a.mov_rr(T5, T3);
+                                a.add_rr(T5, T4);
+                                a.mov_imm32(T8, 1);
+                                a.add_rr(T5, T8);
+                                a.mov_imm32(T8, 2);
+                                a.div_s(T5, T8, T6, T7);
+                                a.mov_rr(T5, T6);
+                                a.mov_rr(T7, T5);
+                                let p_sq = a.imul_checked(T7, T5);
+                                a.patch_branch(p_sq, self.l.panic_overflow as i64 - base as i64);
+                                a.cmp_rr(T7, A0);
+                                let greater = a.jcc(Cond::Gt);
+                                a.mov_rr(T3, T5);
+                                let back_lo = a.jmp();
+                                a.patch_branch(back_lo, loop_pos as i64);
+                                let after_greater = a.pos();
+                                a.patch_branch(greater, after_greater as i64);
+                                a.mov_rr(T4, T5);
+                                a.mov_imm32(T8, 1);
+                                a.sub_rr(T4, T8);
+                                let back_hi = a.jmp();
+                                a.patch_branch(back_hi, loop_pos as i64);
+                                let after = a.pos();
+                                a.patch_branch(done, after as i64);
+                                a.store_base(FP, ss(sp - 1), T3);
+                            }
+                            Builtin::AssertThat => {
+                                if argc != 1 { return Err("assert::that expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.test_rr(A0, A0);
+                                let fail = a.jcc(Cond::Eq);
+                                a.patch_branch(fail, self.l.panic_assert as i64 - base as i64);
+                                a.mov_imm32(RET, 0);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::AssertEq => {
+                                if argc != 2 { return Err("assert::eq expects 2 arguments".to_string()); }
+                                let left_ty = st[sp - 2];
+                                let right_ty = st[sp - 1];
+                                if matches!((left_ty, right_ty), (Ty::Str, Ty::Str) | (Ty::Bytes, Ty::Bytes)) {
+                                    a.load_base(A0, FP, ss(sp - 2));
+                                    a.load_base(A1, FP, ss(sp - 1));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.str_cmp as i64 - base as i64);
+                                    a.cmp_imm(RET, 0);
+                                    let fail = a.jcc(Cond::Ne);
+                                    a.patch_branch(fail, self.l.panic_assert as i64 - base as i64);
+                                } else if !(left_ty == Ty::Unit && right_ty == Ty::Unit) {
+                                    a.load_base(RET, FP, ss(sp - 2));
+                                    a.load_base(A0, FP, ss(sp - 1));
+                                    a.cmp_rr(RET, A0);
+                                    let fail = a.jcc(Cond::Ne);
+                                    a.patch_branch(fail, self.l.panic_assert as i64 - base as i64);
+                                }
+                                a.mov_imm32(RET, 0);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::AssertFail => {
+                                if argc != 1 { return Err("assert::fail expects 1 argument".to_string()); }
+                                a.mov_imm32(RET, 0);
+                                a.store_base(FP, ss(sp - 1), RET);
+                                let p = a.jmp();
+                                a.patch_branch(p, self.l.panic_assert as i64 - base as i64);
+                            }
+                            Builtin::TypeOf => {
+                                if argc != 1 { return Err("type_of expects 1 argument".to_string()); }
+                                let id = match st[sp - 1] {
+                                    Ty::I64 => 5,
+                                    Ty::Bool => 6,
+                                    Ty::Str => 7,
+                                    Ty::Bytes => 8,
+                                    Ty::List | Ty::StrList | Ty::BytesList => 9,
+                                    Ty::Option => 10,
+                                    Ty::Result => 11,
+                                    Ty::Map | Ty::MapStr => 12,
+                                    Ty::Json => STR_JSON as u64,
+                                    Ty::Unit => 2,
+                                };
+                                a.mov_imm64(RET, id);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::ToIntWidth { lo, hi } => {
+                                if argc != 1 { return Err("fixed-width integer conversion expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.mov_imm64(T0, lo as u64);
+                                a.cmp_rr(A0, T0);
+                                let p_lo = a.jcc(Cond::Lt);
+                                a.mov_imm64(T0, hi as u64);
+                                a.cmp_rr(A0, T0);
+                                let p_hi = a.jcc(Cond::Gt);
+                                a.store_base(FP, ss(sp - 1), A0);
+                                a.patch_branch(p_lo, self.l.panic_overflow as i64 - base as i64);
+                                a.patch_branch(p_hi, self.l.panic_overflow as i64 - base as i64);
+                            }
                         }
                     }
+                }
+                OP_TRY => {
+                    let pair = st[sp - 1];
+                    if pair != Ty::Option && pair != Ty::Result {
+                        return Err("`?` requires an option or result at code generation".to_string());
+                    }
+                    if ft.ret_type != pair {
+                        return Err(format!(
+                            "native backend: `?` returns `{}` but function returns `{}`",
+                            pair.name(), ft.ret_type.name()));
+                    }
+                    a.load_base(A0, FP, ss(sp - 1));
+                    let p_tag = a.call();
+                    a.patch_branch(p_tag, self.l.opt_tag as i64 - base as i64);
+                    a.cmp_imm(RET, 1);
+                    let p_fail = a.jcc(Cond::Ne);
+                    a.load_base(A0, FP, ss(sp - 1));
+                    let p_value = a.call();
+                    a.patch_branch(p_value, self.l.opt_value as i64 - base as i64);
+                    a.store_base(FP, ss(sp - 1), RET);
+                    let p_done = a.jmp();
+                    let fail_pos = a.pos();
+                    a.patch_branch(p_fail, fail_pos as i64);
+                    a.load_base(RET, FP, ss(sp - 1));
+                    let p_leave = a.call();
+                    a.patch_branch(p_leave, self.l.leave as i64 - base as i64);
+                    a.leave_frame(frame_size);
+                    a.ret();
+                    let done_pos = a.pos();
+                    a.patch_branch(p_done, done_pos as i64);
                 }
                 OP_RET => {
                     if st[sp - 1] != ft.ret_type {
@@ -599,6 +2111,91 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                     let p = a.call(); a.patch_branch(p, self.l.leave as i64 - base as i64);
                     a.leave_frame(frame_size);
                     a.ret();
+                }
+                OP_MAKE_LIST => {
+                    let n = ins.c as usize;
+                    let static_id = self.rt.list_ids[self.list_cursor];
+                    self.list_cursor += 1;
+                    if n == 0 {
+                        a.mov_imm64(RET, static_id as u64);
+                    } else {
+                        let disp = ss(sp - 1);
+                        let off = -disp;
+                        a.mov_rr(A1, FP);
+                        a.mov_imm32(T0, off);
+                        a.sub_rr(A1, T0);
+                        a.mov_imm64(A0, static_id as u64);
+                        a.mov_imm32(A2, n as i32);
+                        let p = a.call();
+                        a.patch_branch(p, self.l.list_pack as i64 - base as i64);
+                    }
+                    a.store_base(FP, ss(sp - n), RET);
+                }
+                OP_MAKE_MAP => {
+                    let n = ins.c as usize;
+                    a.mov_imm64(A0, n as u64);
+                    let p = a.call();
+                    a.patch_branch(p, self.l.map_new as i64 - base as i64);
+                    a.store_base(FP, ss(sp), RET);
+                    for i in 0..n {
+                        let idx = sp - 2 * n + 2 * i;
+                        a.load_base(A0, FP, ss(sp));
+                        a.mov_imm64(A1, key_tag(st[idx])?);
+                        a.load_base(A2, FP, ss(idx));
+                        a.load_base(A3, FP, ss(idx + 1));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.map_set as i64 - base as i64);
+                    }
+                    a.load_base(RET, FP, ss(sp));
+                    a.store_base(FP, ss(sp - 2 * n), RET);
+                }
+                OP_RANGE => {
+                    a.load_base(A0, FP, ss(sp - 2));
+                    a.load_base(A1, FP, ss(sp - 1));
+                    let p = a.call();
+                    a.patch_branch(p, self.l.range_make as i64 - base as i64);
+                    a.store_base(FP, ss(sp - 2), RET);
+                }
+                OP_INDEX => {
+                    if matches!(st[sp - 2], Ty::Map | Ty::MapStr) {
+                        a.load_base(A0, FP, ss(sp - 2));
+                        a.mov_imm64(A1, key_tag(st[sp - 1])?);
+                        a.load_base(A2, FP, ss(sp - 1));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.map_get as i64 - base as i64);
+                        a.store_base(FP, ss(sp - 2), RET);
+                    } else if st[sp - 2] == Ty::Json {
+                        a.load_base(A0, FP, ss(sp - 2));
+                        a.mov_imm64(A1, key_tag(st[sp - 1])?);
+                        a.load_base(A2, FP, ss(sp - 1));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.json_index as i64 - base as i64);
+                        a.store_base(FP, ss(sp - 2), RET);
+                    } else {
+                        a.load_base(A0, FP, ss(sp - 2));
+                        a.load_base(A1, FP, ss(sp - 1));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.list_get as i64 - base as i64);
+                        a.store_base(FP, ss(sp - 2), RET);
+                    }
+                }
+                OP_INDEX_SET => {
+                    if matches!(st[sp - 3], Ty::Map | Ty::MapStr) {
+                        a.load_base(A0, FP, ss(sp - 3));
+                        a.mov_imm64(A1, key_tag(st[sp - 2])?);
+                        a.load_base(A2, FP, ss(sp - 2));
+                        a.load_base(A3, FP, ss(sp - 1));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.map_set as i64 - base as i64);
+                        a.store_base(FP, ss(sp - 3), RET);
+                    } else {
+                        a.load_base(A0, FP, ss(sp - 3));
+                        a.load_base(A1, FP, ss(sp - 2));
+                        a.load_base(A2, FP, ss(sp - 1));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.list_set as i64 - base as i64);
+                        a.store_base(FP, ss(sp - 3), RET);
+                    }
                 }
                 _ => return Err(format!("native backend does not implement opcode {}", Instr::mnemonic(ins.op))),
             }
@@ -719,6 +2316,7 @@ fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
         call_fixups: Vec::new(),
         jump_fixups: Vec::new(),
         pc_offsets: HashMap::new(),
+        list_cursor: 0,
     };
     for fi in 0..bc.funcs.len() {
         g.emit_fn(bc, fi, &analysis.funcs[fi])?;
