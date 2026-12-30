@@ -370,8 +370,19 @@ impl TargetAbi for Win64Abi {
         a.mov_rr(ARG0, A0);
         call_indirect(a, base, img, img.iat_offset(IAT_GET_FILE_ATTRIBUTES_A));
         a.add_sp(shadow as i32);
+        // GetFileAttributesA 返回 DWORD：失败是 0xFFFFFFFF（x64 零扩展为 4294967295，aarch64 为 -1）。
         a.cmp_imm(RET, -1);
-        a.setcc(Cond::Ne, RET);
+        let invalid1 = a.jcc(Cond::Eq);
+        a.cmp_imm(RET, 0x7fff_ffff);
+        let invalid2 = a.jcc(Cond::Gt);
+        a.mov_imm32(RET, 1);
+        let done = a.jmp();
+        let invalid_pos = a.pos();
+        a.patch_branch(invalid1, invalid_pos as i64);
+        a.patch_branch(invalid2, invalid_pos as i64);
+        a.clear_r(RET);
+        let done_pos = a.pos();
+        a.patch_branch(done, done_pos as i64);
         a.ret();
     }
 
@@ -414,7 +425,7 @@ impl TargetAbi for Win64Abi {
     fn emit_fs_read_file<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
         use crate::pe::{IAT_CLOSE_HANDLE, IAT_CREATE_FILE_A, IAT_READ_FILE};
         let shadow = self.shadow_space::<M>();
-        let frame = shadow as i32 + 72;
+        let frame = shadow as i32 + 96;
         a.sub_sp(frame);
         a.store_sp((shadow + 56) as i32, A0);
         a.store_sp((shadow + 64) as i32, A1);
@@ -469,7 +480,7 @@ impl TargetAbi for Win64Abi {
     fn emit_fs_write_file<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
         use crate::pe::{IAT_CLOSE_HANDLE, IAT_CREATE_FILE_A, IAT_WRITE_FILE};
         let shadow = self.shadow_space::<M>();
-        let frame = shadow as i32 + 72;
+        let frame = shadow as i32 + 96;
         a.sub_sp(frame);
         a.store_sp((shadow + 56) as i32, A0);
         a.store_sp((shadow + 64) as i32, A1);
@@ -519,7 +530,7 @@ impl TargetAbi for Win64Abi {
         a.store_sp((shadow + 80) as i32, T1);
         a.load_sp(ARG0, (shadow + 88) as i32);
         call_indirect(a, base, img, img.iat_offset(IAT_CLOSE_HANDLE));
-        a.load_sp(RET, (shadow + 80) as i32);
+        a.clear_r(RET);
         a.add_sp(frame);
         a.ret();
         let open_fail_pos = a.pos();
@@ -532,7 +543,7 @@ impl TargetAbi for Win64Abi {
     fn emit_fs_list_dir<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
         use crate::pe::{IAT_FIND_CLOSE, IAT_FIND_FIRST_FILE_A, IAT_FIND_NEXT_FILE_A};
         let shadow = self.shadow_space::<M>() as i32;
-        let frame = shadow + if M::SLOT_SIZE == 8 { 392 } else { 400 };
+        let frame = shadow + 400;
         a.sub_sp(frame);
         let out_cur = shadow + 32;
         let out_start = shadow + 40;
@@ -851,8 +862,17 @@ impl TargetAbi for SysVLinuxAbi {
     }
 
     fn emit_fs_exists<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
-        a.mov_rr(SYSV_ARG0, A0);
-        a.clear_r(SYSV_ARG1);
+        if M::SLOT_SIZE == 16 {
+            // aarch64 没有 access 系统调用，改用 faccessat(AT_FDCWD, path, F_OK, 0)。
+            a.mov_rr(T3, A0);
+            a.mov_imm32(SYSV_ARG0, -100);
+            a.mov_rr(SYSV_ARG1, T3);
+            a.clear_r(SYSV_ARG2);
+            a.clear_r(SYSCALL_ARG3);
+        } else {
+            a.mov_rr(SYSV_ARG0, A0);
+            a.clear_r(SYSV_ARG1);
+        }
         a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_ACCESS);
         a.syscall();
         a.syscall_return();
@@ -869,8 +889,16 @@ impl TargetAbi for SysVLinuxAbi {
     }
 
     fn emit_fs_mkdir<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
-        a.mov_rr(SYSV_ARG0, A0);
-        a.mov_imm32(SYSV_ARG1, 511);
+        if M::SLOT_SIZE == 16 {
+            // aarch64 没有 mkdir 系统调用，改用 mkdirat(AT_FDCWD, path, 0o777)。
+            a.mov_rr(T3, A0);
+            a.mov_imm32(SYSV_ARG0, -100);
+            a.mov_rr(SYSV_ARG1, T3);
+            a.mov_imm32(SYSV_ARG2, 511);
+        } else {
+            a.mov_rr(SYSV_ARG0, A0);
+            a.mov_imm32(SYSV_ARG1, 511);
+        }
         a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_MKDIR);
         a.syscall();
         a.syscall_return();
@@ -888,13 +916,26 @@ impl TargetAbi for SysVLinuxAbi {
 
     fn emit_fs_remove<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
         a.mov_rr(T3, A0);
-        a.mov_rr(SYSV_ARG0, T3);
+        if M::SLOT_SIZE == 16 {
+            // aarch64 用 unlinkat(AT_FDCWD, path, 0) / unlinkat(..., AT_REMOVEDIR)。
+            a.mov_imm32(SYSV_ARG0, -100);
+            a.mov_rr(SYSV_ARG1, T3);
+            a.clear_r(SYSV_ARG2);
+        } else {
+            a.mov_rr(SYSV_ARG0, T3);
+        }
         a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_UNLINK);
         a.syscall();
         a.syscall_return();
         a.test_rr(RET, RET);
         let removed = a.jcc(Cond::Eq);
-        a.mov_rr(SYSV_ARG0, T3);
+        if M::SLOT_SIZE == 16 {
+            a.mov_imm32(SYSV_ARG0, -100);
+            a.mov_rr(SYSV_ARG1, T3);
+            a.mov_imm32(SYSV_ARG2, 0x200);
+        } else {
+            a.mov_rr(SYSV_ARG0, T3);
+        }
         a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_RMDIR);
         a.syscall();
         a.syscall_return();
@@ -1033,8 +1074,9 @@ impl TargetAbi for SysVLinuxAbi {
         a.store_sp(4104, A1);
         a.store_sp(4112, A2);
         a.store_sp(4120, A1);
+        a.mov_rr(T3, A0);
         a.mov_imm32(SYSV_ARG0, -100);
-        a.mov_rr(SYSV_ARG1, A0);
+        a.mov_rr(SYSV_ARG1, T3);
         a.clear_r(SYSV_ARG2);
         a.clear_r(SYSCALL_ARG3);
         a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_OPENAT);
