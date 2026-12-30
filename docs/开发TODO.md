@@ -1,6 +1,7 @@
 # rulang 开发 TODO（可直接领取的任务清单）
 
 > 与 `docs/路线图.md` 配套。按 P0 → P1 → P2 … 顺序执行；每条任务尽量独立、可验收。
+> 需要更细的功能拆分（做法 / 涉及文件 / 规模）见 `docs/开发任务分解.md`。
 > 完成后勾选并注明验证命令/结果。改 `src/` 后固定跑：
 > `cargo build --offline && cargo test --offline && ./target/debug/ruc test examples std`。
 
