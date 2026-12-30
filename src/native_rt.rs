@@ -3,7 +3,7 @@
 //! 全部代码通过 `MachineCode` 抽象接口生成，x86-64 与 AArch64 共享同一份逻辑。
 //! 能力（全部有界，避免 AI 生成代码引发内存破坏）：
 //! - OS 原语由 `target::TargetAbi` 提供（Windows: kernel32.dll，Linux: 直接 syscall）
-//! - 有界字符串表（MAX_STR 槽）与有界 arena（ARENA_SIZE 字节）
+//! - 有界字符串表（按目标配置槽位数）与有界 arena（mmap/VirtualAlloc 按需分配）
 //! - i64 → 十进制、bool/unit → 文本、字符串拼接、UTF-8 字符计数、字典序比较
 //! - 调用栈深度上限 MAX_DEPTH、整数溢出与除零时输出中文诊断并退出
 
@@ -12,8 +12,15 @@ use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, SP, T0, T1, T2, T3, T4, 
 use crate::opcode::{OP_PUSH_CONST, OP_MAKE_LIST};
 use crate::target::{lea_data, Image, TargetAbi};
 
-pub const MAX_STR: i64 = 262144;
-pub const ARENA_SIZE: i64 = 2145000000;
+pub const MAX_STR: i64 = 1048576;
+/// 裸机目标使用较小的字符串表，避免镜像体积过大。
+pub const MAX_STR_BARE: i64 = 4096;
+/// POSIX 虚拟内存保留上限：mmap 只保留地址空间，物理页在写入时按需提交。
+pub const ARENA_RESERVE: u64 = 16 * 1024 * 1024 * 1024;
+/// Windows 的 VirtualAlloc 是立即提交语义，保留可稳定提交的 2 GiB 上限。
+pub const ARENA_WIN_SIZE: u64 = 2145000000;
+/// 裸机等无 mmap/VirtualAlloc 目标使用的静态 arena 回退大小。
+pub const ARENA_STATIC_SIZE: u64 = 64 * 1024;
 pub const JSON_INT_CACHE: usize = 65536;
 pub const MAX_DEPTH: i32 = 2048;
 
@@ -35,6 +42,10 @@ pub const OFF_TASK_COUNT: i8 = 104;
 pub const OFF_CHANNEL_COUNT: i8 = 112;
 pub const OFF_IMAGE_BASE: i8 = 120;
 pub const OFF_TASK_ENTRY_OFFSET: i16 = 128;
+/// 当前实际可用的 arena 容量（字节），由各平台 `emit_arena_init` 写入。
+pub const OFF_ARENA_CAP: i16 = 136;
+/// 字符串表实际槽位数，由 `RuntimeLayout::new` 按目标写入。
+pub const OFF_STR_LIMIT: i16 = 144;
 
 /// 预置字符串 ID。
 pub const STR_TRUE: i64 = 0;
@@ -251,6 +262,8 @@ pub struct RuntimeLayout {
     pub globals_off: usize,
     pub str_ptrs_off: usize,
     pub str_lens_off: usize,
+    /// 每个字符串 id 的可写容量（字节）：bytes/list 扩容时原地复用，避免 O(n^2) 复制。
+    pub str_caps_off: usize,
     pub arena_off: usize,
     /// 静态 arena 回退（裸机等无 mmap/VirtualAlloc 的目标）。
     pub arena_static_off: usize,
@@ -461,7 +474,7 @@ pub struct RuntimeLabels {
 }
 
 impl RuntimeLayout {
-    pub fn new<I: Image>(img: &mut I, consts: &[Const], funcs: &[Func], global_count: usize) -> Result<Self, String> {
+    pub fn new<I: Image>(img: &mut I, consts: &[Const], funcs: &[Func], global_count: usize, str_limit: i64) -> Result<Self, String> {
         let mut strs: Vec<Vec<u8>> = vec![
             b"true".to_vec(), b"false".to_vec(), b"unit".to_vec(),
             b"0".to_vec(), b"\n".to_vec(),
@@ -490,7 +503,7 @@ impl RuntimeLayout {
                 Some(pos) => pos as i64,
                 None => {
                     let id = strs.len() as i64;
-                    if id >= MAX_STR {
+                    if id >= str_limit {
                         return Err("function name table exceeds native runtime string limit".to_string());
                     }
                     strs.push(f.name.as_bytes().to_vec());
@@ -506,7 +519,7 @@ impl RuntimeLayout {
             for ins in &f.code {
                 if ins.op == OP_MAKE_LIST {
                     let id = (base_count + list_ids.len()) as i64;
-                    if id >= MAX_STR {
+                    if id >= str_limit {
                         return Err("static array slot exceeds native runtime string table limit".to_string());
                     }
                     list_ids.push(id);
@@ -515,23 +528,28 @@ impl RuntimeLayout {
             }
         }
         let total_count = base_count + list_ids.len();
-        if total_count as i64 > MAX_STR {
-            return Err(format!("{} static strings exceed native runtime limit {}", total_count, MAX_STR));
+        if total_count as i64 > str_limit {
+            return Err(format!("{} static strings exceed native runtime limit {}", total_count, str_limit));
         }
 
+        let str_table = str_limit as usize;
         let globals_off = img.add_u64_slot();
-        for _ in 0..17 { img.add_u64_slot(); }
+        for _ in 0..18 { img.add_u64_slot(); }
         // 静态字符串已占用 ID 0..N，运行时新建字符串必须从 N 起编号，避免覆盖静态表项。
         let count_off = globals_off + OFF_COUNT as usize;
         img.data_mut()[count_off..count_off + 8].copy_from_slice(&(total_count as u64).to_le_bytes());
+        let limit_off = globals_off + OFF_STR_LIMIT as usize;
+        img.data_mut()[limit_off..limit_off + 8].copy_from_slice(&(str_limit as u64).to_le_bytes());
         let str_ptrs_off = img.align_data(8);
-        for _ in 0..MAX_STR { img.add_u64_slot(); }
+        for _ in 0..str_table { img.add_u64_slot(); }
         let str_lens_off = img.align_data(8);
-        for _ in 0..MAX_STR { img.add_u64_slot(); }
+        for _ in 0..str_table { img.add_u64_slot(); }
+        let str_caps_off = img.align_data(8);
+        for _ in 0..str_table { img.add_u64_slot(); }
         let arena_off = img.add_u64_slot();
         let arena_static_off = img.add_data(&vec![0u8; 64 * 1024]);
         let json_int_cache_off = img.add_data(&vec![0u8; JSON_INT_CACHE * 8]);
-        let json_str_cache_off = img.add_data(&vec![0u8; (MAX_STR as usize) * 8]);
+        let json_str_cache_off = img.add_data(&vec![0u8; str_table * 8]);
         let num_buf_end_off = img.add_data(&[0u8; 32]) + 32;
         let written_off = img.add_u64_slot();
         let mut k_bytes = Vec::new();
@@ -595,7 +613,7 @@ impl RuntimeLayout {
         let space_off = add_msg(img, " ").0;
 
         Ok(Self {
-            globals_off, str_ptrs_off, str_lens_off, arena_off, arena_static_off,
+            globals_off, str_ptrs_off, str_lens_off, str_caps_off, arena_off, arena_static_off,
             json_int_cache_off, json_str_cache_off,
             num_buf_end_off, written_off, nl_off, space_off,
             static_str_count: total_count, const_str_ids, list_ids,
@@ -961,12 +979,14 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.sub_sp(40);
     lea_data(&mut a, base, img, T1, rt.globals_off);
     a.load_base(T2, T1, OFF_COUNT as i32);
-    a.cmp_imm(T2, MAX_STR as i32);
+    a.load_base(T0, T1, OFF_STR_LIMIT as i32);
+    a.cmp_rr(T2, T0);
     let p = a.jcc(Cond::Ugt); a.patch_branch(p, l.panic_str_cap as i64 - base as i64);
     a.load_base(RET, T1, OFF_USED as i32);
     a.mov_rr(T4, A1);
     a.add_rr(RET, T4);
-    a.cmp_imm(RET, ARENA_SIZE as i32);
+    a.load_base(T0, T1, OFF_ARENA_CAP as i32);
+    a.cmp_rr(RET, T0);
     let p = a.jcc(Cond::Ugt); a.patch_branch(p, l.panic_arena_cap as i64 - base as i64);
     lea_data(&mut a, base, img, T6, rt.arena_off);
     a.load_base(T6, T6, 0);
@@ -1032,14 +1052,16 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     lea_data(&mut a, base, img, T1, rt.globals_off);
     a.load_base(T2, T1, OFF_COUNT as i32); // 新 id
-    a.cmp_imm(T2, MAX_STR as i32);
+    a.load_base(T0, T1, OFF_STR_LIMIT as i32);
+    a.cmp_rr(T2, T0);
     let p = a.jcc(Cond::Ugt); a.patch_branch(p, l.panic_str_cap as i64 - base as i64);
     a.load_base(RET, T1, OFF_USED as i32);
     a.add_rr(RET, T7);
     let p = a.jcc(Cond::Vs); a.patch_branch(p, l.panic_arena_cap as i64 - base as i64);
     a.add_rr(RET, T8);
     let p = a.jcc(Cond::Vs); a.patch_branch(p, l.panic_arena_cap as i64 - base as i64);
-    a.cmp_imm(RET, ARENA_SIZE as i32);
+    a.load_base(T0, T1, OFF_ARENA_CAP as i32);
+    a.cmp_rr(RET, T0);
     let p = a.jcc(Cond::Ugt); a.patch_branch(p, l.panic_arena_cap as i64 - base as i64);
     a.mov_rr(T3, RET); // 新 used
     lea_data(&mut a, base, img, T6, rt.arena_off);
@@ -2482,60 +2504,61 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.load_indexed(T5, T0, T7, 3);
     lea_data(&mut a, base, img, T0, rt.str_lens_off);
     a.load_indexed(T2, T0, T7, 3);
-    // 位于 arena 末尾时原地追加，避免整块复制带来的 O(n^2) 开销。
-    lea_data(&mut a, base, img, T1, rt.globals_off);
-    a.load_base(T0, T1, OFF_USED as i32);
-    lea_data(&mut a, base, img, T4, rt.arena_off);
-    a.load_base(T4, T4, 0);
-    a.add_rr(T4, T0);
-    a.mov_rr(T3, T5);
-    a.add_rr(T3, T2);
-    a.cmp_rr(T3, T4);
-    let bp_not_end = a.jcc(Cond::Ne);
-    a.store_byte(T3, 0, T8);
-    a.mov_imm32(T4, 1);
-    a.add_rr(T0, T4);
-    a.cmp_imm(T0, ARENA_SIZE as i32);
-    let bp_over_in = a.jcc(Cond::Ugt);
-    a.patch_branch(bp_over_in, l.panic_arena_cap as i64 - base as i64);
-    a.store_base(T1, OFF_USED as i32, T0);
-    a.mov_rr(T4, T2);
-    a.mov_imm32(T3, 1);
-    a.add_rr(T4, T3);
-    lea_data(&mut a, base, img, T1, rt.str_lens_off);
-    a.store_indexed(T1, T7, 3, T4);
-    a.mov_imm32(RET, 0);
-    a.ret();
-    let bp_not_end_pos = a.pos();
-    a.patch_branch(bp_not_end, bp_not_end_pos as i64);
-    a.mov_rr(A0, T5);
-    a.mov_rr(A1, T2);
-    rcall!(RtLabel::StrNew);
-    a.mov_rr(T6, RET);
-    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
-    a.load_indexed(T5, T0, T6, 3);
-    lea_data(&mut a, base, img, T0, rt.str_lens_off);
-    a.load_indexed(T2, T0, T7, 3);
+    lea_data(&mut a, base, img, T0, rt.str_caps_off);
+    a.load_indexed(T3, T0, T7, 3);
+    // 容量足够时原地追加，避免整块复制带来的 O(n^2) 开销。
+    a.cmp_rr(T2, T3);
+    let bp_grow = a.jcc(Cond::Uge);
     a.mov_rr(T0, T5);
     a.add_rr(T0, T2);
     a.store_byte(T0, 0, T8);
-    lea_data(&mut a, base, img, T1, rt.globals_off);
-    a.load_base(T0, T1, OFF_USED as i32);
+    a.mov_imm32(T0, 1);
+    a.add_rr(T2, T0);
+    lea_data(&mut a, base, img, T0, rt.str_lens_off);
+    a.store_indexed(T0, T7, 3, T2);
+    a.mov_imm32(RET, 0);
+    a.ret();
+    let bp_grow_pos = a.pos();
+    a.patch_branch(bp_grow, bp_grow_pos as i64);
+    // 容量不足：按 2 倍扩容并复制旧内容。
+    a.add_rr(T3, T3);
+    a.mov_rr(T0, T2);
     a.mov_imm32(T4, 1);
     a.add_rr(T0, T4);
-    a.cmp_imm(T0, ARENA_SIZE as i32);
-    let over = a.jcc(Cond::Ugt);
-    a.patch_branch(over, l.panic_arena_cap as i64 - base as i64);
-    a.store_base(T1, OFF_USED as i32, T0);
-    a.mov_rr(T4, T2);
+    a.cmp_rr(T3, T0);
+    let bp_cap_ge = a.jcc(Cond::Uge);
+    a.mov_rr(T3, T0);
+    let bp_cap_ge_pos = a.pos();
+    a.patch_branch(bp_cap_ge, bp_cap_ge_pos as i64);
+    a.cmp_imm(T3, 16);
+    let bp_cap_ok = a.jcc(Cond::Ge);
+    a.mov_imm32(T3, 16);
+    let bp_cap_pos = a.pos();
+    a.patch_branch(bp_cap_ok, bp_cap_pos as i64);
+    lea_data(&mut a, base, img, T1, rt.globals_off);
+    a.load_base(T0, T1, OFF_USED as i32);
+    a.mov_rr(T4, T0);
+    a.add_rr(T4, T3);
+    a.load_base(T6, T1, OFF_ARENA_CAP as i32);
+    a.cmp_rr(T4, T6);
+    let bp_over = a.jcc(Cond::Ugt);
+    a.patch_branch(bp_over, l.panic_arena_cap as i64 - base as i64);
+    a.store_base(T1, OFF_USED as i32, T4);
+    lea_data(&mut a, base, img, T6, rt.arena_off);
+    a.load_base(T6, T6, 0);
+    a.add_rr(T6, T0);
+    a.copy_bytes(T6, T5, T2);
+    a.mov_rr(T0, T6);
+    a.add_rr(T0, T2);
+    a.store_byte(T0, 0, T8);
     a.mov_imm32(T0, 1);
-    a.add_rr(T4, T0);
-    lea_data(&mut a, base, img, T1, rt.str_lens_off);
-    a.store_indexed(T1, T6, 3, T4);
-    lea_data(&mut a, base, img, T1, rt.str_ptrs_off);
-    a.store_indexed(T1, T7, 3, T5);
-    lea_data(&mut a, base, img, T1, rt.str_lens_off);
-    a.store_indexed(T1, T7, 3, T4);
+    a.add_rr(T2, T0);
+    lea_data(&mut a, base, img, T0, rt.str_caps_off);
+    a.store_indexed(T0, T7, 3, T3);
+    lea_data(&mut a, base, img, T0, rt.str_lens_off);
+    a.store_indexed(T0, T7, 3, T2);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.store_indexed(T0, T7, 3, T6);
     a.mov_imm32(RET, 0);
     a.ret();
 
@@ -2893,58 +2916,59 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.load_indexed(T5, T0, T7, 3);
     lea_data(&mut a, base, img, T0, rt.str_lens_off);
     a.load_indexed(T2, T0, T7, 3);
-    // 位于 arena 末尾时原地追加，避免整块复制带来的 O(n^2) 开销。
-    lea_data(&mut a, base, img, T1, rt.globals_off);
-    a.load_base(T0, T1, OFF_USED as i32);
-    lea_data(&mut a, base, img, T4, rt.arena_off);
-    a.load_base(T4, T4, 0);
-    a.add_rr(T4, T0);
-    a.mov_rr(T3, T5);
-    a.add_rr(T3, T2);
-    a.cmp_rr(T3, T4);
-    let lp_not_end = a.jcc(Cond::Ne);
-    a.store_base(T3, 0, T8);
+    lea_data(&mut a, base, img, T0, rt.str_caps_off);
+    a.load_indexed(T3, T0, T7, 3);
+    // 容量足够时原地追加，避免整块复制带来的 O(n^2) 开销。
+    a.mov_rr(T0, T2);
     a.mov_imm32(T4, 8);
     a.add_rr(T0, T4);
-    a.cmp_imm(T0, ARENA_SIZE as i32);
-    let lp_over_in = a.jcc(Cond::Ugt);
-    a.patch_branch(lp_over_in, l.panic_arena_cap as i64 - base as i64);
-    a.store_base(T1, OFF_USED as i32, T0);
-    a.mov_rr(T4, T2);
-    a.mov_imm32(T3, 8);
-    a.add_rr(T4, T3);
-    lea_data(&mut a, base, img, T1, rt.str_lens_off);
-    a.store_indexed(T1, T7, 3, T4);
+    a.cmp_rr(T0, T3);
+    let lp_grow = a.jcc(Cond::Ugt);
+    a.mov_rr(T4, T5);
+    a.add_rr(T4, T2);
+    a.store_base(T4, 0, T8);
+    lea_data(&mut a, base, img, T4, rt.str_lens_off);
+    a.store_indexed(T4, T7, 3, T0);
     a.mov_imm32(RET, 0);
     a.ret();
-    let lp_not_end_pos = a.pos();
-    a.patch_branch(lp_not_end, lp_not_end_pos as i64);
-    a.mov_rr(A0, T5);
-    a.mov_rr(A1, T2);
-    rcall!(RtLabel::StrNew);
-    a.mov_rr(T6, RET);
-    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
-    a.load_indexed(T5, T0, T6, 3);
-    a.mov_rr(T0, T5);
-    a.add_rr(T0, T2);
-    a.store_base(T0, 0, T8);
+    let lp_grow_pos = a.pos();
+    a.patch_branch(lp_grow, lp_grow_pos as i64);
+    // 容量不足：按 2 倍扩容并复制旧内容。
+    a.add_rr(T3, T3);
+    a.cmp_rr(T3, T0);
+    let lp_cap_ge = a.jcc(Cond::Uge);
+    a.mov_rr(T3, T0);
+    let lp_cap_ge_pos = a.pos();
+    a.patch_branch(lp_cap_ge, lp_cap_ge_pos as i64);
+    a.cmp_imm(T3, 64);
+    let lp_cap_ok = a.jcc(Cond::Ge);
+    a.mov_imm32(T3, 64);
+    let lp_cap_pos = a.pos();
+    a.patch_branch(lp_cap_ok, lp_cap_pos as i64);
     lea_data(&mut a, base, img, T1, rt.globals_off);
     a.load_base(T0, T1, OFF_USED as i32);
-    a.mov_imm32(T4, 8);
-    a.add_rr(T0, T4);
-    a.cmp_imm(T0, ARENA_SIZE as i32);
-    let over = a.jcc(Cond::Ugt);
-    a.patch_branch(over, l.panic_arena_cap as i64 - base as i64);
-    a.store_base(T1, OFF_USED as i32, T0);
-    a.mov_rr(T4, T2);
+    a.mov_rr(T4, T0);
+    a.add_rr(T4, T3);
+    a.load_base(T6, T1, OFF_ARENA_CAP as i32);
+    a.cmp_rr(T4, T6);
+    let lp_over = a.jcc(Cond::Ugt);
+    a.patch_branch(lp_over, l.panic_arena_cap as i64 - base as i64);
+    a.store_base(T1, OFF_USED as i32, T4);
+    lea_data(&mut a, base, img, T6, rt.arena_off);
+    a.load_base(T6, T6, 0);
+    a.add_rr(T6, T0);
+    a.copy_bytes(T6, T5, T2);
+    a.mov_rr(T0, T6);
+    a.add_rr(T0, T2);
+    a.store_base(T0, 0, T8);
     a.mov_imm32(T0, 8);
-    a.add_rr(T4, T0);
-    lea_data(&mut a, base, img, T1, rt.str_lens_off);
-    a.store_indexed(T1, T6, 3, T4);
-    lea_data(&mut a, base, img, T1, rt.str_ptrs_off);
-    a.store_indexed(T1, T7, 3, T5);
-    lea_data(&mut a, base, img, T1, rt.str_lens_off);
-    a.store_indexed(T1, T7, 3, T4);
+    a.add_rr(T2, T0);
+    lea_data(&mut a, base, img, T0, rt.str_caps_off);
+    a.store_indexed(T0, T7, 3, T3);
+    lea_data(&mut a, base, img, T0, rt.str_lens_off);
+    a.store_indexed(T0, T7, 3, T2);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.store_indexed(T0, T7, 3, T6);
     a.mov_imm32(RET, 0);
     a.ret();
 
@@ -3011,13 +3035,15 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.add_rr(T0, T1);
     lea_data(&mut a, base, img, T1, rt.globals_off);
     a.load_base(T2, T1, OFF_COUNT as i32);
-    a.cmp_imm(T2, MAX_STR as i32);
+    a.load_base(T5, T1, OFF_STR_LIMIT as i32);
+    a.cmp_rr(T2, T5);
     let p = a.jcc(Cond::Uge);
     a.patch_branch(p, l.panic_str_cap as i64 - base as i64);
     a.load_base(T3, T1, OFF_USED as i32);
     a.mov_rr(T4, T3);
     a.add_rr(T4, T0);
-    a.cmp_imm(T4, ARENA_SIZE as i32);
+    a.load_base(T5, T1, OFF_ARENA_CAP as i32);
+    a.cmp_rr(T4, T5);
     let p = a.jcc(Cond::Ugt);
     a.patch_branch(p, l.panic_arena_cap as i64 - base as i64);
     lea_data(&mut a, base, img, T5, rt.arena_off);
@@ -3266,13 +3292,15 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.imul_rr(T1, T2);
     lea_data(&mut a, base, img, T2, rt.globals_off);
     a.load_base(T3, T2, OFF_COUNT as i32);
-    a.cmp_imm(T3, MAX_STR as i32);
+    a.load_base(T5, T2, OFF_STR_LIMIT as i32);
+    a.cmp_rr(T3, T5);
     let p = a.jcc(Cond::Uge);
     a.patch_branch(p, l.panic_str_cap as i64 - base as i64);
     a.load_base(T4, T2, OFF_USED as i32);
     a.mov_rr(T5, T4);
     a.add_rr(T5, T1);
-    a.cmp_imm(T5, ARENA_SIZE as i32);
+    a.load_base(T6, T2, OFF_ARENA_CAP as i32);
+    a.cmp_rr(T5, T6);
     let p = a.jcc(Cond::Ugt);
     a.patch_branch(p, l.panic_arena_cap as i64 - base as i64);
     lea_data(&mut a, base, img, T6, rt.arena_off);
@@ -3317,13 +3345,15 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.imul_rr(T0, T1);
     lea_data(&mut a, base, img, T1, rt.globals_off);
     a.load_base(T3, T1, OFF_COUNT as i32);
-    a.cmp_imm(T3, MAX_STR as i32);
+    a.load_base(T5, T1, OFF_STR_LIMIT as i32);
+    a.cmp_rr(T3, T5);
     let p = a.jcc(Cond::Uge);
     a.patch_branch(p, l.panic_str_cap as i64 - base as i64);
     a.load_base(T4, T1, OFF_USED as i32);
     a.mov_rr(T5, T4);
     a.add_rr(T5, T0);
-    a.cmp_imm(T5, ARENA_SIZE as i32);
+    a.load_base(T6, T1, OFF_ARENA_CAP as i32);
+    a.cmp_rr(T5, T6);
     let p = a.jcc(Cond::Ugt);
     a.patch_branch(p, l.panic_arena_cap as i64 - base as i64);
     lea_data(&mut a, base, img, T6, rt.arena_off);
@@ -6990,13 +7020,15 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.store_sp(0, A0);
     lea_data(&mut a, base, img, T0, rt.globals_off);
     a.load_base(T1, T0, OFF_COUNT as i32);
-    a.cmp_imm(T1, MAX_STR as i32);
+    a.load_base(T3, T0, OFF_STR_LIMIT as i32);
+    a.cmp_rr(T1, T3);
     let full_slots = a.jcc(Cond::Uge);
     a.patch_branch(full_slots, l.panic_str_cap as i64 - base as i64);
     a.load_base(T2, T0, OFF_USED as i32);
     a.mov_rr(T3, T2);
     a.add_rr(T3, A0);
-    a.cmp_imm(T3, ARENA_SIZE as i32);
+    a.load_base(T4, T0, OFF_ARENA_CAP as i32);
+    a.cmp_rr(T3, T4);
     let arena_full = a.jcc(Cond::Ugt);
     a.patch_branch(arena_full, l.panic_arena_cap as i64 - base as i64);
     lea_data(&mut a, base, img, T4, rt.arena_off);
@@ -7355,18 +7387,81 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_fs_read(A0=str_id) -> RET 文件内容 id ----
     l.fs_read = base + a.pos();
+    a.sub_sp(96);
     rcall!(RtLabel::FsPath);
-    a.mov_rr(T3, RET);
+    a.store_sp(0, RET);
+    // 先用 32KB 静态缓冲读取：小文件不占用 arena。
+    a.mov_rr(A0, RET);
     lea_data(&mut a, base, img, A1, rt.file_buf_off);
-    a.mov_rr(A0, T3);
     a.mov_imm32(A2, 32768);
     rcall!(RtLabel::OsFsReadFile);
     a.test_rr(RET, RET);
     let read_bad = a.jcc(Cond::Lt);
     a.patch_branch(read_bad, l.panic_invalid as i64 - base as i64);
+    a.cmp_imm(RET, 32768);
+    let read_large = a.jcc(Cond::Ge);
     a.mov_rr(A1, RET);
     lea_data(&mut a, base, img, A0, rt.file_buf_off);
     rcall!(RtLabel::StrNew);
+    a.add_sp(96);
+    a.ret();
+    let read_large_pos = a.pos();
+    a.patch_branch(read_large, read_large_pos as i64);
+    // 大文件：在 arena 中按需分配缓冲，容量逐次倍增。
+    a.mov_imm64(T0, 1024 * 1024);
+    a.store_sp(8, T0);
+    let read_grow = a.pos();
+    lea_data(&mut a, base, img, T1, rt.globals_off);
+    a.load_base(T2, T1, OFF_COUNT as i32);
+    a.load_base(T0, T1, OFF_STR_LIMIT as i32);
+    a.cmp_rr(T2, T0);
+    let grow_slots = a.jcc(Cond::Uge);
+    a.patch_branch(grow_slots, l.panic_str_cap as i64 - base as i64);
+    a.load_base(T3, T1, OFF_USED as i32);
+    a.load_sp(T4, 8);
+    a.mov_rr(T5, T3);
+    a.add_rr(T5, T4);
+    a.load_base(T6, T1, OFF_ARENA_CAP as i32);
+    a.cmp_rr(T5, T6);
+    let grow_mem = a.jcc(Cond::Ugt);
+    a.patch_branch(grow_mem, l.panic_arena_cap as i64 - base as i64);
+    lea_data(&mut a, base, img, T6, rt.arena_off);
+    a.load_base(T6, T6, 0);
+    a.add_rr(T6, T3);
+    a.store_base(T1, OFF_USED as i32, T5);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.store_indexed(T0, T2, 3, T6);
+    lea_data(&mut a, base, img, T0, rt.str_lens_off);
+    a.clear_r(T7);
+    a.store_indexed(T0, T2, 3, T7);
+    a.inc_mem_disp8(T1, OFF_COUNT);
+    a.store_sp(16, T2);
+    a.store_sp(24, T6);
+    a.load_sp(A0, 0);
+    a.mov_rr(A1, T6);
+    a.load_sp(A2, 8);
+    rcall!(RtLabel::OsFsReadFile);
+    a.test_rr(RET, RET);
+    let grow_bad = a.jcc(Cond::Lt);
+    a.patch_branch(grow_bad, l.panic_invalid as i64 - base as i64);
+    a.load_sp(T4, 8);
+    a.cmp_rr(RET, T4);
+    let grow_done = a.jcc(Cond::Lt);
+    a.add_rr(T4, T4);
+    a.mov_imm64(T0, 268435456);
+    a.cmp_rr(T4, T0);
+    let grow_too_big = a.jcc(Cond::Ugt);
+    a.patch_branch(grow_too_big, l.panic_invalid as i64 - base as i64);
+    a.store_sp(8, T4);
+    let grow_back = a.jmp();
+    a.patch_branch(grow_back, read_grow as i64 - base as i64);
+    let grow_done_pos = a.pos();
+    a.patch_branch(grow_done, grow_done_pos as i64);
+    a.load_sp(T2, 16);
+    lea_data(&mut a, base, img, T0, rt.str_lens_off);
+    a.store_indexed(T0, T2, 3, RET);
+    a.mov_rr(RET, T2);
+    a.add_sp(96);
     a.ret();
 
     // ---- rt_fs_write(A0=path_id, A1=data_id, A2=append) -> RET=bytes written ----

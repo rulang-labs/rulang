@@ -3493,10 +3493,10 @@ impl Target {
 }
 
 fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
-    bc: &Bytecode, mut img: I, abi: A,
+    bc: &Bytecode, mut img: I, abi: A, str_limit: i64,
 ) -> Result<Vec<u8>, String> {
     let analysis = analyze(bc)?;
-    let rt = RuntimeLayout::new(&mut img, &bc.consts, &bc.funcs, analysis.globals.len())?;
+    let rt = RuntimeLayout::new(&mut img, &bc.consts, &bc.funcs, analysis.globals.len(), str_limit)?;
     let l = emit_runtime::<I, A, M>(&mut img, &rt, &abi);
     let entries = vec![0usize; bc.funcs.len()];
     let func_param_types: Vec<Vec<Ty>> = analysis.funcs.iter().map(|f| f.param_types.clone()).collect();
@@ -3542,17 +3542,17 @@ pub fn compile_target(bc: &Bytecode, target: Target) -> Result<Vec<u8>, String> 
     use crate::arm64::Arm64Asm;
     use crate::x64::Asm;
     match target {
-        Target::Windows => compile_with::<_, _, Asm>(bc, PeBuilder::new(), Win64Abi),
-        Target::Linux => compile_with::<_, _, Asm>(bc, Elf64Builder::new(), SysVLinuxAbi),
+        Target::Windows => compile_with::<_, _, Asm>(bc, PeBuilder::new(), Win64Abi, crate::native_rt::MAX_STR),
+        Target::Linux => compile_with::<_, _, Asm>(bc, Elf64Builder::new(), SysVLinuxAbi, crate::native_rt::MAX_STR),
         Target::LinuxAarch64 =>
-            compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64(), SysVLinuxAbi),
+            compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64(), SysVLinuxAbi, crate::native_rt::MAX_STR),
         Target::WindowsAarch64 =>
-            compile_with::<_, _, Arm64Asm>(bc, PeBuilder::for_aarch64(), Win64Abi),
+            compile_with::<_, _, Arm64Asm>(bc, PeBuilder::for_aarch64(), Win64Abi, crate::native_rt::MAX_STR),
         Target::MacosX86_64 =>
-            compile_with::<_, _, Asm>(bc, MachOBuilder::new_x86_64(), DarwinAbi),
+            compile_with::<_, _, Asm>(bc, MachOBuilder::new_x86_64(), DarwinAbi, crate::native_rt::MAX_STR),
         Target::MacosAarch64 =>
-            compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi),
+            compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi, crate::native_rt::MAX_STR),
         Target::Aarch64None =>
-            compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi),
+            compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi, crate::native_rt::MAX_STR_BARE),
     }
 }
