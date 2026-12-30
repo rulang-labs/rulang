@@ -230,7 +230,8 @@ impl<'a> Gen<'a> {
                 let ok_callee = self.is_safe_builtin(callee)
                     || (self.is_local_container_mutator(callee) && args.first().map(|&a| {
                         matches!(self.prog.get(a), Node::Var(n) if locals.contains(n))
-                    }).unwrap_or(false));
+                    }).unwrap_or(false))
+                    || self.is_outer_push_scalar(callee, args);
                 ok_callee && args.iter().all(|&a| self.expr_isolated(a, locals))
             }
             _ => false,
@@ -245,6 +246,17 @@ impl<'a> Gen<'a> {
             canonical,
             "std::core::push" | "std::core::pop" | "std::core::set" | "std::core::del"
         )
+    }
+
+    /// push(外层容器, 字面量/变量)：值不产生新的堆对象，可安全地留在区域内。
+    fn is_outer_push_scalar(&self, callee: &str, args: &[NodeId]) -> bool {
+        let resolved = resolve_callee(callee, &self.uses);
+        let canonical = crate::stdlib::canonical_name(&resolved);
+        if canonical != "std::core::push" || args.len() != 2 {
+            return false;
+        }
+        matches!(self.prog.get(args[0]), Node::Var(_))
+            && matches!(self.prog.get(args[1]), Node::Int(_) | Node::Bool(_) | Node::Var(_))
     }
 
     /// 纯内建白名单：无副作用、不会把值存进外层容器。

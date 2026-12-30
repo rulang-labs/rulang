@@ -2508,3 +2508,24 @@ fn main() {
     assert!(ok, "{}", err);
     assert!(out2.contains("1"), "{}", out2);
 }
+
+#[test]
+fn 外层容器push标量仍区域化() {
+    let src = temp_file("region_outer_push_scalar.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    var out = [];
+    for i in 0..5 {
+        push(out, i);
+    }
+    println(str(len(out)));
+}
+"#);
+    let (ok, ir, err) = run_cli(&["ir", src.to_str().unwrap(), "--json"]);
+    assert!(ok, "{}", err);
+    assert!(ir.contains("REGION_ENTER"), "push(scalar) into outer container should stay region wrapped");
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("5"), "{}", out);
+}

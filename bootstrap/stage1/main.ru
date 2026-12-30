@@ -1350,6 +1350,14 @@ fn body_isolated(st: map, start: int) -> bool {
                     if is_mut && q + 2 < len(toks) && get(get(toks, q + 2), "k") == 1 {
                         ok = in_list(locals, get(get(toks, q + 2), "t"));
                     }
+                    if !ok && t == "push" && q + 5 < len(toks)
+                        && get(get(toks, q + 1), "k") == 25
+                        && get(get(toks, q + 2), "k") == 1
+                        && get(get(toks, q + 3), "k") == 31
+                        && get(get(toks, q + 5), "k") == 26 {
+                        let vk = get(get(toks, q + 4), "k");
+                        if vk == 1 || vk == 2 { ok = true; }
+                    }
                     if !ok { return false; }
                 }
             }
