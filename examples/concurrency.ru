@@ -11,8 +11,8 @@ fn square(x: int) -> int {
 fn main() {
     needs { std::io, std::task, std::time }
     let start = time::now_ms();
-    let t1 = task::spawn("计算平方", [11]);
-    let t2 = task::spawn("计算平方", [22]);
+    let t1 = task::spawn("square", [11]);
+    let t2 = task::spawn("square", [22]);
     let r1 = task::join(t1);
     let r2 = task::join(t2);
     println("task results = " + str(r1) + ", " + str(r2));

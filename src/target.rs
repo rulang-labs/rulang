@@ -10,8 +10,8 @@
 //! 内嵌 helper 之间统一使用内部调用约定 `A0..A3` 传参、`RET` 返回，与宿主 ABI 解耦；
 //! 只有用户函数调用与 `rt_start` 入口按目标 ABI 传参，因此新增平台无需重写运行时。
 
-use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, SP, T0, T1, T2, T3, T4, T5, T7, ARG0, ARG1, ARG2, ARG3, ARG4,
-    SYSV_ARG0, SYSV_ARG1, SYSV_ARG2, SYSV_ARG3, SYSV_ARG4, SYSV_ARG5, SYSCALL_NUM,
+use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, FP, SP, T0, T1, T2, T3, T4, T5, T6, T7, T8, ARG0, ARG1, ARG2, ARG3, ARG4, ARG5,
+    SYSV_ARG0, SYSV_ARG1, SYSV_ARG2, SYSV_ARG3, SYSV_ARG4, SYSV_ARG5, SYSCALL_ARG3, SYSCALL_NUM,
     DARWIN_SYSCALL_NUM};
 use crate::native_rt::RuntimeLayout;
 
@@ -66,6 +66,8 @@ pub fn emit_relocate_static_strings<I: Image, M: MachineCode>(
     lea_data(a, base, img, T0, rt.globals_off);
     a.mov_imm64(RET, (img.data_base() + rt.globals_off) as u64);
     a.sub_rr(T0, RET); // T0 = image_base
+    lea_data(a, base, img, T1, rt.globals_off);
+    a.store_base(T1, crate::native_rt::OFF_IMAGE_BASE as i32, T0);
     if rt.static_str_count == 0 { return; }
     lea_data(a, base, img, T1, rt.str_ptrs_off);
     a.clear_r(T2);
@@ -86,6 +88,13 @@ fn emit_capture_envp<I: Image, M: MachineCode>(
     a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
 ) {
     a.load_sp(T0, 0);
+    lea_data(a, base, img, T2, rt.globals_off);
+    a.store_base(T2, crate::native_rt::OFF_ARGC as i32, T0);
+    a.mov_rr(T1, SP);
+    a.mov_imm32(T2, 8);
+    a.add_rr(T1, T2);
+    lea_data(a, base, img, T2, rt.globals_off);
+    a.store_base(T2, crate::native_rt::OFF_ARGV as i32, T1);
     a.mov_rr(T1, SP);
     a.mov_imm32(T2, 2);
     a.add_rr(T0, T2);
@@ -209,10 +218,41 @@ pub trait TargetAbi {
     fn emit_exit<I: Image, M: MachineCode>(
         &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
     );
+    /// `std::fs::exists`：`A0=NUL 结尾路径`，返回 1 表示存在
+    fn emit_fs_exists<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
+    /// `std::fs::mkdir`：`A0=NUL 结尾路径`，返回 0 成功
+    fn emit_fs_mkdir<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
+    /// `std::fs::remove`：`A0=NUL 结尾路径`，返回 0 成功
+    fn emit_fs_remove<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
+    /// 读取整个文件：`A0=路径, A1=缓冲区, A2=容量`，返回字节数或负数
+    fn emit_fs_read_file<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
+    /// 写入整个文件：`A0=路径, A1=数据, A2=长度, A3=append`，返回 0 成功
+    fn emit_fs_write_file<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
+    /// 枚举目录：`A0=路径, A1=输出缓冲区, A2=容量`，返回 NUL 分隔名称的字节数或负数
+    fn emit_fs_list_dir<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
     /// `rt_sleep_ms`：`A0=毫秒`，休眠后返回
     fn emit_sleep_ms<I: Image, M: MachineCode>(
         &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
     );
+    /// 启动任务线程：`A0=任务槽位`，成功返回 0，失败返回负数
+    fn emit_thread_launch<I: Image, M: MachineCode>(
+        &self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout, _entry_off: usize,
+    ) {
+        a.mov_imm32(RET, -1);
+        a.ret();
+    }
     /// 读取当前工作目录到缓冲区：`A0=ptr, A1=capacity`，返回字节长度或错误码
     fn emit_cwd<I: Image, M: MachineCode>(
         &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
@@ -239,7 +279,7 @@ impl TargetAbi for Win64Abi {
     }
 
     fn emit_start_prologue<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
-        use crate::pe::IAT_GET_STD_HANDLE;
+        use crate::pe::{IAT_GET_COMMAND_LINE_A, IAT_GET_STD_HANDLE};
         a.and_sp_16();
         emit_relocate_static_strings(a, base, img, rt);
         a.sub_sp(32); // Win64 shadow space：供后续全部调用复用
@@ -250,6 +290,11 @@ impl TargetAbi for Win64Abi {
         a.mov_imm32(A0, -12); // STD_ERROR_HANDLE
         call_indirect(a, base, img, img.iat_offset(IAT_GET_STD_HANDLE));
         a.store_base(T0, crate::native_rt::OFF_STDERR as i32, RET);
+        call_indirect(a, base, img, img.iat_offset(IAT_GET_COMMAND_LINE_A));
+        lea_data(a, base, img, T0, rt.globals_off);
+        a.mov_imm32(T1, -1);
+        a.store_base(T0, crate::native_rt::OFF_ARGC as i32, T1);
+        a.store_base(T0, crate::native_rt::OFF_ARGV as i32, RET);
     }
 
     fn emit_start_epilogue<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
@@ -318,6 +363,309 @@ impl TargetAbi for Win64Abi {
         call_indirect(a, base, img, img.iat_offset(IAT_EXIT_PROCESS));
     }
 
+    fn emit_fs_exists<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
+        use crate::pe::IAT_GET_FILE_ATTRIBUTES_A;
+        let shadow = self.shadow_space::<M>();
+        a.sub_sp(shadow as i32);
+        a.mov_rr(ARG0, A0);
+        call_indirect(a, base, img, img.iat_offset(IAT_GET_FILE_ATTRIBUTES_A));
+        a.add_sp(shadow as i32);
+        a.cmp_imm(RET, -1);
+        a.setcc(Cond::Ne, RET);
+        a.ret();
+    }
+
+    fn emit_fs_mkdir<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
+        use crate::pe::IAT_CREATE_DIRECTORY_A;
+        let shadow = self.shadow_space::<M>();
+        a.sub_sp(shadow as i32);
+        a.mov_rr(ARG0, A0);
+        a.clear_r(ARG1);
+        call_indirect(a, base, img, img.iat_offset(IAT_CREATE_DIRECTORY_A));
+        a.add_sp(shadow as i32);
+        a.test_rr(RET, RET);
+        a.setcc(Cond::Eq, RET);
+        a.ret();
+    }
+
+    fn emit_fs_remove<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
+        use crate::pe::{IAT_DELETE_FILE_A, IAT_REMOVE_DIRECTORY_A};
+        let shadow = self.shadow_space::<M>();
+        let frame = shadow as i32 + 8;
+        a.sub_sp(frame);
+        a.store_sp(shadow as i32, A0);
+        a.mov_rr(ARG0, A0);
+        call_indirect(a, base, img, img.iat_offset(IAT_DELETE_FILE_A));
+        a.test_rr(RET, RET);
+        let delete_failed = a.jcc(Cond::Eq);
+        a.add_sp(frame);
+        a.clear_r(RET);
+        a.ret();
+        let retry_pos = a.pos();
+        a.patch_branch(delete_failed, retry_pos as i64);
+        a.load_sp(ARG0, shadow as i32);
+        call_indirect(a, base, img, img.iat_offset(IAT_REMOVE_DIRECTORY_A));
+        a.add_sp(frame);
+        a.test_rr(RET, RET);
+        a.setcc(Cond::Eq, RET);
+        a.ret();
+    }
+
+    fn emit_fs_read_file<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        use crate::pe::{IAT_CLOSE_HANDLE, IAT_CREATE_FILE_A, IAT_READ_FILE};
+        let shadow = self.shadow_space::<M>();
+        let frame = shadow as i32 + 72;
+        a.sub_sp(frame);
+        a.store_sp((shadow + 56) as i32, A0);
+        a.store_sp((shadow + 64) as i32, A1);
+        a.store_sp((shadow + 72) as i32, A2);
+        a.load_sp(ARG0, (shadow + 56) as i32);
+        a.mov_imm64(ARG1, 0x8000_0000);
+        a.mov_imm32(ARG2, 3);
+        a.clear_r(ARG3);
+        if M::SLOT_SIZE == 8 {
+            a.mov_imm32(T0, 3);
+            a.store_sp(shadow as i32, T0);
+            a.mov_imm32(T0, 0x80);
+            a.store_sp((shadow + 8) as i32, T0);
+            a.clear_r(T0);
+            a.store_sp((shadow + 16) as i32, T0);
+        } else {
+            a.mov_imm32(ARG4, 3);
+            a.mov_imm32(ARG5, 0x80);
+            a.clear_r(T7);
+        }
+        call_indirect(a, base, img, img.iat_offset(IAT_CREATE_FILE_A));
+        a.cmp_imm(RET, -1);
+        let open_fail = a.jcc(Cond::Eq);
+        a.store_sp((shadow + 80) as i32, RET);
+        a.load_sp(ARG0, (shadow + 80) as i32);
+        a.load_sp(ARG1, (shadow + 64) as i32);
+        a.load_sp(ARG2, (shadow + 72) as i32);
+        lea_data(a, base, img, T0, rt.written_off);
+        a.mov_rr(ARG3, T0);
+        if M::SLOT_SIZE == 8 {
+            a.clear_r(T0);
+            a.store_sp(shadow as i32, T0);
+        } else {
+            a.clear_r(ARG4);
+        }
+        call_indirect(a, base, img, img.iat_offset(IAT_READ_FILE));
+        lea_data(a, base, img, T0, rt.written_off);
+        a.load_base(T1, T0, 0);
+        a.store_sp((shadow + 88) as i32, T1);
+        a.load_sp(ARG0, (shadow + 80) as i32);
+        call_indirect(a, base, img, img.iat_offset(IAT_CLOSE_HANDLE));
+        a.load_sp(RET, (shadow + 88) as i32);
+        a.add_sp(frame);
+        a.ret();
+        let open_fail_pos = a.pos();
+        a.patch_branch(open_fail, open_fail_pos as i64);
+        a.mov_imm32(RET, -1);
+        a.add_sp(frame);
+        a.ret();
+    }
+
+    fn emit_fs_write_file<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        use crate::pe::{IAT_CLOSE_HANDLE, IAT_CREATE_FILE_A, IAT_WRITE_FILE};
+        let shadow = self.shadow_space::<M>();
+        let frame = shadow as i32 + 72;
+        a.sub_sp(frame);
+        a.store_sp((shadow + 56) as i32, A0);
+        a.store_sp((shadow + 64) as i32, A1);
+        a.store_sp((shadow + 72) as i32, A2);
+        a.store_sp((shadow + 80) as i32, A3);
+        a.load_sp(ARG0, (shadow + 56) as i32);
+        a.mov_imm64(ARG1, 0x4000_0000);
+        a.mov_imm32(ARG2, 3);
+        a.clear_r(ARG3);
+        a.mov_imm32(T1, 2);
+        a.load_sp(T0, (shadow + 80) as i32);
+        a.test_rr(T0, T0);
+        let not_append = a.jcc(Cond::Eq);
+        a.mov_imm64(ARG1, 4);
+        a.mov_imm32(T1, 4);
+        let flags_ready = a.pos();
+        a.patch_branch(not_append, flags_ready as i64);
+        if M::SLOT_SIZE == 8 {
+            a.store_sp(shadow as i32, T1);
+            a.mov_imm32(T0, 0x80);
+            a.store_sp((shadow + 8) as i32, T0);
+            a.clear_r(T0);
+            a.store_sp((shadow + 16) as i32, T0);
+        } else {
+            a.mov_rr(ARG4, T1);
+            a.mov_imm32(ARG5, 0x80);
+            a.clear_r(T7);
+        }
+        call_indirect(a, base, img, img.iat_offset(IAT_CREATE_FILE_A));
+        a.cmp_imm(RET, -1);
+        let open_fail = a.jcc(Cond::Eq);
+        a.store_sp((shadow + 88) as i32, RET);
+        a.load_sp(ARG0, (shadow + 88) as i32);
+        a.load_sp(ARG1, (shadow + 64) as i32);
+        a.load_sp(ARG2, (shadow + 72) as i32);
+        lea_data(a, base, img, T0, rt.written_off);
+        a.mov_rr(ARG3, T0);
+        if M::SLOT_SIZE == 8 {
+            a.clear_r(T0);
+            a.store_sp(shadow as i32, T0);
+        } else {
+            a.clear_r(ARG4);
+        }
+        call_indirect(a, base, img, img.iat_offset(IAT_WRITE_FILE));
+        lea_data(a, base, img, T0, rt.written_off);
+        a.load_base(T1, T0, 0);
+        a.store_sp((shadow + 80) as i32, T1);
+        a.load_sp(ARG0, (shadow + 88) as i32);
+        call_indirect(a, base, img, img.iat_offset(IAT_CLOSE_HANDLE));
+        a.load_sp(RET, (shadow + 80) as i32);
+        a.add_sp(frame);
+        a.ret();
+        let open_fail_pos = a.pos();
+        a.patch_branch(open_fail, open_fail_pos as i64);
+        a.mov_imm32(RET, -1);
+        a.add_sp(frame);
+        a.ret();
+    }
+
+    fn emit_fs_list_dir<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        use crate::pe::{IAT_FIND_CLOSE, IAT_FIND_FIRST_FILE_A, IAT_FIND_NEXT_FILE_A};
+        let shadow = self.shadow_space::<M>() as i32;
+        let frame = shadow + if M::SLOT_SIZE == 8 { 392 } else { 400 };
+        a.sub_sp(frame);
+        let out_cur = shadow + 32;
+        let out_start = shadow + 40;
+        let out_cap = shadow + 48;
+        let handle = shadow + 56;
+        let overflow = shadow + 64;
+        let find_data = shadow + 72;
+        a.store_sp(out_cur, A1);
+        a.store_sp(out_start, A1);
+        a.store_sp(out_cap, A2);
+        a.clear_r(T0);
+        a.store_sp(overflow, T0);
+
+        // 把目录路径复制到可写缓冲区，并追加 `\\*` 通配符。
+        a.mov_rr(T3, A0);
+        lea_data(a, base, img, T4, rt.dir_buf_off);
+        a.mov_rr(T6, T4);
+        let copy_path = a.pos();
+        a.load_u8(T5, T3, 0);
+        a.test_rr(T5, T5);
+        let path_end = a.jcc(Cond::Eq);
+        a.store_byte(T4, 0, T5);
+        a.inc_r(T3);
+        a.inc_r(T4);
+        let copy_path_back = a.jmp();
+        a.patch_branch(copy_path_back, copy_path as i64);
+        let path_end_pos = a.pos();
+        a.patch_branch(path_end, path_end_pos as i64);
+        a.mov_rr(T7, T4);
+        a.sub_rr(T7, T6);
+        a.cmp_imm(T7, 4093);
+        let path_too_long = a.jcc(Cond::Gt);
+        a.mov_imm32(T5, b'\\' as i32);
+        a.store_byte(T4, 0, T5);
+        a.inc_r(T4);
+        a.mov_imm32(T5, b'*' as i32);
+        a.store_byte(T4, 0, T5);
+        a.inc_r(T4);
+        a.clear_r(T5);
+        a.store_byte(T4, 0, T5);
+
+        lea_data(a, base, img, ARG0, rt.dir_buf_off);
+        a.mov_rr(ARG1, SP);
+        a.mov_imm32(T0, find_data);
+        a.add_rr(ARG1, T0);
+        call_indirect(a, base, img, img.iat_offset(IAT_FIND_FIRST_FILE_A));
+        a.mov_imm64(T0, u64::MAX);
+        a.cmp_rr(RET, T0);
+        let open_fail = a.jcc(Cond::Eq);
+        a.store_sp(handle, RET);
+
+        let entry_loop = a.pos();
+        a.mov_rr(T5, SP);
+        a.mov_imm32(T0, find_data + 44);
+        a.add_rr(T5, T0);
+        a.load_u8(T7, T5, 0);
+        a.cmp_imm(T7, b'.' as i32);
+        let not_dot = a.jcc(Cond::Ne);
+        a.load_u8(T7, T5, 1);
+        a.test_rr(T7, T7);
+        let skip_dot = a.jcc(Cond::Eq);
+        a.cmp_imm(T7, b'.' as i32);
+        let not_dotdot = a.jcc(Cond::Ne);
+        a.load_u8(T7, T5, 2);
+        a.test_rr(T7, T7);
+        let skip_dotdot = a.jcc(Cond::Eq);
+        let copy_start = a.pos();
+        a.patch_branch(not_dot, copy_start as i64);
+        a.patch_branch(not_dotdot, copy_start as i64);
+        a.load_sp(T8, out_cur);
+        a.load_sp(T2, out_cap);
+        let copy_loop = a.pos();
+        a.load_u8(T7, T5, 0);
+        a.test_rr(T7, T7);
+        let name_end = a.jcc(Cond::Eq);
+        a.test_rr(T2, T2);
+        let capacity_full = a.jcc(Cond::Le);
+        a.store_byte(T8, 0, T7);
+        a.inc_r(T8);
+        a.dec_r(T2);
+        a.inc_r(T5);
+        let copy_back = a.jmp();
+        a.patch_branch(copy_back, copy_loop as i64);
+        let name_end_pos = a.pos();
+        a.patch_branch(name_end, name_end_pos as i64);
+        a.clear_r(T7);
+        a.store_byte(T8, 0, T7);
+        a.inc_r(T8);
+        a.dec_r(T2);
+        a.store_sp(out_cur, T8);
+        a.store_sp(out_cap, T2);
+        let next_entry = a.pos();
+        a.patch_branch(skip_dot, next_entry as i64);
+        a.patch_branch(skip_dotdot, next_entry as i64);
+        a.load_sp(ARG0, handle);
+        a.mov_rr(ARG1, SP);
+        a.mov_imm32(T0, find_data);
+        a.add_rr(ARG1, T0);
+        call_indirect(a, base, img, img.iat_offset(IAT_FIND_NEXT_FILE_A));
+        a.test_rr(RET, RET);
+        let entry_more = a.jcc(Cond::Ne);
+        a.patch_branch(entry_more, entry_loop as i64);
+
+        a.load_sp(ARG0, handle);
+        call_indirect(a, base, img, img.iat_offset(IAT_FIND_CLOSE));
+        a.load_sp(T4, overflow);
+        a.test_rr(T4, T4);
+        let overflow_return = a.jcc(Cond::Ne);
+        a.load_sp(T4, out_cur);
+        a.load_sp(T0, out_start);
+        a.sub_rr(T4, T0);
+        a.mov_rr(RET, T4);
+        a.add_sp(frame);
+        a.ret();
+        let overflow_pos = a.pos();
+        a.patch_branch(capacity_full, overflow_pos as i64);
+        a.mov_imm32(T0, 1);
+        a.store_sp(overflow, T0);
+        a.load_sp(ARG0, handle);
+        call_indirect(a, base, img, img.iat_offset(IAT_FIND_CLOSE));
+        let overflow_ret_pos = a.pos();
+        a.patch_branch(overflow_return, overflow_ret_pos as i64);
+        a.mov_imm32(RET, -1);
+        a.add_sp(frame);
+        a.ret();
+        let open_fail_pos = a.pos();
+        a.patch_branch(open_fail, open_fail_pos as i64);
+        a.patch_branch(path_too_long, open_fail_pos as i64);
+        a.mov_imm32(RET, -1);
+        a.add_sp(frame);
+        a.ret();
+    }
+
     fn emit_now_ms<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
         use crate::pe::IAT_GET_SYSTEM_TIME_AS_FILE_TIME;
         let shadow = self.shadow_space::<M>();
@@ -373,6 +721,41 @@ impl TargetAbi for Win64Abi {
         let done = a.pos();
         a.patch_branch(skip, done as i64);
         a.clear_r(RET);
+        a.ret();
+    }
+
+    fn emit_thread_launch<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout, entry_off: usize,
+    ) {
+        use crate::pe::IAT_CREATE_THREAD;
+        let shadow = self.shadow_space::<M>() as i32;
+        let frame = if M::SLOT_SIZE == 8 { shadow + 24 } else { 32 };
+        a.sub_sp(frame);
+        let saved = if shadow != 0 { shadow + 16 } else { 16 };
+        a.store_sp(saved, A0);
+        lea_data(a, base, img, T0, rt.globals_off);
+        a.load_base(T1, T0, crate::native_rt::OFF_IMAGE_BASE as i32);
+        a.mov_imm64(T2, entry_off as u64);
+        a.add_rr(T1, T2);
+        a.clear_r(ARG0);
+        a.clear_r(ARG1);
+        a.mov_rr(ARG2, T1);
+        a.load_sp(ARG3, saved);
+        if M::SLOT_SIZE == 8 {
+            a.clear_r(T2);
+            a.store_sp(shadow, T2);
+            a.store_sp(shadow + 8, T2);
+        }
+        call_indirect(a, base, img, img.iat_offset(IAT_CREATE_THREAD));
+        a.test_rr(RET, RET);
+        let fail = a.jcc(Cond::Eq);
+        a.clear_r(RET);
+        a.add_sp(frame);
+        a.ret();
+        let fail_pos = a.pos();
+        a.patch_branch(fail, fail_pos as i64);
+        a.mov_imm32(RET, -1);
+        a.add_sp(frame);
         a.ret();
     }
 
@@ -467,6 +850,305 @@ impl TargetAbi for SysVLinuxAbi {
         a.syscall();
     }
 
+    fn emit_fs_exists<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(SYSV_ARG0, A0);
+        a.clear_r(SYSV_ARG1);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_ACCESS);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let miss = a.jcc(Cond::Ne);
+        a.mov_imm32(RET, 1);
+        let done = a.jmp();
+        let miss_pos = a.pos();
+        a.patch_branch(miss, miss_pos as i64);
+        a.clear_r(RET);
+        let done_pos = a.pos();
+        a.patch_branch(done, done_pos as i64);
+        a.ret();
+    }
+
+    fn emit_fs_mkdir<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(SYSV_ARG0, A0);
+        a.mov_imm32(SYSV_ARG1, 511);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_MKDIR);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let ok = a.jcc(Cond::Eq);
+        a.mov_imm32(RET, 1);
+        let done = a.jmp();
+        let ok_pos = a.pos();
+        a.patch_branch(ok, ok_pos as i64);
+        a.clear_r(RET);
+        let done_pos = a.pos();
+        a.patch_branch(done, done_pos as i64);
+        a.ret();
+    }
+
+    fn emit_fs_remove<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(T3, A0);
+        a.mov_rr(SYSV_ARG0, T3);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_UNLINK);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let removed = a.jcc(Cond::Eq);
+        a.mov_rr(SYSV_ARG0, T3);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_RMDIR);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let rmdir_removed = a.jcc(Cond::Eq);
+        a.mov_imm32(RET, 1);
+        let fail_done = a.jmp();
+        let rmdir_pos = a.pos();
+        a.patch_branch(rmdir_removed, rmdir_pos as i64);
+        a.clear_r(RET);
+        let ok_done = a.jmp();
+        let removed_pos = a.pos();
+        a.patch_branch(removed, removed_pos as i64);
+        a.clear_r(RET);
+        let done_pos = a.pos();
+        a.patch_branch(fail_done, done_pos as i64);
+        a.patch_branch(ok_done, done_pos as i64);
+        a.ret();
+    }
+
+    fn emit_fs_read_file<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(T3, A0);
+        a.mov_rr(T4, A1);
+        a.mov_rr(T2, A2);
+        a.mov_imm32(SYSV_ARG0, -100);
+        a.mov_rr(SYSV_ARG1, T3);
+        a.clear_r(SYSV_ARG2);
+        a.clear_r(SYSCALL_ARG3);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_OPENAT);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let open_fail = a.jcc(Cond::Lt);
+        a.mov_rr(T7, RET);
+        a.clear_r(T8);
+        let read_loop = a.pos();
+        a.test_rr(T2, T2);
+        let read_done = a.jcc(Cond::Le);
+        a.mov_rr(SYSV_ARG0, T7);
+        a.mov_rr(SYSV_ARG1, T4);
+        a.mov_rr(SYSV_ARG2, T2);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_READ);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let read_error = a.jcc(Cond::Lt);
+        let read_eof = a.jcc(Cond::Eq);
+        a.add_rr(T4, RET);
+        a.sub_rr(T2, RET);
+        a.add_rr(T8, RET);
+        let read_back = a.jmp();
+        a.patch_branch(read_back, read_loop as i64);
+        let read_close = a.pos();
+        a.patch_branch(read_done, read_close as i64);
+        a.patch_branch(read_eof, read_close as i64);
+        a.mov_rr(SYSV_ARG0, T7);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_CLOSE);
+        a.syscall();
+        a.syscall_return();
+        a.mov_rr(RET, T8);
+        a.ret();
+        let read_error_pos = a.pos();
+        a.patch_branch(read_error, read_error_pos as i64);
+        a.mov_rr(SYSV_ARG0, T7);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_CLOSE);
+        a.syscall();
+        a.syscall_return();
+        a.mov_imm32(RET, -1);
+        a.ret();
+        let open_fail_pos = a.pos();
+        a.patch_branch(open_fail, open_fail_pos as i64);
+        a.mov_imm32(RET, -1);
+        a.ret();
+    }
+
+    fn emit_fs_write_file<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(T3, A0);
+        a.mov_rr(T4, A1);
+        a.mov_rr(T2, A2);
+        a.mov_rr(T8, A3);
+        a.mov_imm32(T7, 577);
+        a.test_rr(T8, T8);
+        let not_append = a.jcc(Cond::Eq);
+        a.mov_imm32(T7, 1089);
+        let flags_ready = a.pos();
+        a.patch_branch(not_append, flags_ready as i64);
+        a.mov_imm32(SYSV_ARG0, -100);
+        a.mov_rr(SYSV_ARG1, T3);
+        a.mov_rr(SYSV_ARG2, T7);
+        a.mov_imm32(SYSCALL_ARG3, 420);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_OPENAT);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let open_fail = a.jcc(Cond::Lt);
+        a.mov_rr(T7, RET);
+        let write_loop = a.pos();
+        a.test_rr(T2, T2);
+        let write_done = a.jcc(Cond::Le);
+        a.mov_rr(SYSV_ARG0, T7);
+        a.mov_rr(SYSV_ARG1, T4);
+        a.mov_rr(SYSV_ARG2, T2);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_WRITE);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let write_error = a.jcc(Cond::Le);
+        a.add_rr(T4, RET);
+        a.sub_rr(T2, RET);
+        let write_back = a.jmp();
+        a.patch_branch(write_back, write_loop as i64);
+        let write_close = a.pos();
+        a.patch_branch(write_done, write_close as i64);
+        a.mov_rr(SYSV_ARG0, T7);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_CLOSE);
+        a.syscall();
+        a.syscall_return();
+        a.clear_r(RET);
+        a.ret();
+        let write_error_pos = a.pos();
+        a.patch_branch(write_error, write_error_pos as i64);
+        a.mov_rr(SYSV_ARG0, T7);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_CLOSE);
+        a.syscall();
+        a.syscall_return();
+        a.mov_imm32(RET, 1);
+        a.ret();
+        let open_fail_pos = a.pos();
+        a.patch_branch(open_fail, open_fail_pos as i64);
+        a.mov_imm32(RET, 1);
+        a.ret();
+    }
+
+    fn emit_fs_list_dir<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        a.sub_sp(4160);
+        a.store_sp(4104, A1);
+        a.store_sp(4112, A2);
+        a.store_sp(4120, A1);
+        a.mov_imm32(SYSV_ARG0, -100);
+        a.mov_rr(SYSV_ARG1, A0);
+        a.clear_r(SYSV_ARG2);
+        a.clear_r(SYSCALL_ARG3);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_OPENAT);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let open_fail = a.jcc(Cond::Lt);
+        a.store_sp(4096, RET);
+        let dir_loop = a.pos();
+        a.load_sp(SYSV_ARG0, 4096);
+        lea_data(a, base, img, SYSV_ARG1, rt.dir_buf_off);
+        a.mov_imm32(SYSV_ARG2, 4096);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_GETDENTS64);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let read_err = a.jcc(Cond::Lt);
+        let read_done = a.jcc(Cond::Eq);
+        a.store_sp(4136, RET);
+        a.clear_r(T0);
+        a.store_sp(4128, T0);
+        let entry_loop = a.pos();
+        a.load_sp(T4, 4128);
+        a.load_sp(T2, 4136);
+        a.cmp_rr(T4, T2);
+        let entries_done = a.jcc(Cond::Uge);
+        lea_data(a, base, img, T5, rt.dir_buf_off);
+        a.add_rr(T5, T4);
+        a.load_u8(T6, T5, 16);
+        a.load_u8(T7, T5, 17);
+        a.mov_imm32(T0, 256);
+        a.imul_rr(T7, T0);
+        a.add_rr(T6, T7);
+        a.store_sp(4144, T6);
+        a.test_rr(T6, T6);
+        let empty_entry = a.jcc(Cond::Eq);
+        a.mov_imm32(T0, 19);
+        a.add_rr(T5, T0);
+        a.load_u8(T7, T5, 0);
+        a.cmp_imm(T7, b'.' as i32);
+        let not_dot = a.jcc(Cond::Ne);
+        a.load_u8(T7, T5, 1);
+        a.test_rr(T7, T7);
+        let skip_dot = a.jcc(Cond::Eq);
+        a.cmp_imm(T7, b'.' as i32);
+        let not_dotdot = a.jcc(Cond::Ne);
+        a.load_u8(T7, T5, 2);
+        a.test_rr(T7, T7);
+        let skip_dotdot = a.jcc(Cond::Eq);
+        let copy_start = a.pos();
+        a.patch_branch(not_dot, copy_start as i64);
+        a.patch_branch(not_dotdot, copy_start as i64);
+        a.load_sp(T8, 4104);
+        a.load_sp(T2, 4112);
+        let copy_loop = a.pos();
+        a.load_u8(T7, T5, 0);
+        a.test_rr(T7, T7);
+        let name_end = a.jcc(Cond::Eq);
+        a.store_byte(T8, 0, T7);
+        a.inc_r(T8);
+        a.dec_r(T2);
+        a.inc_r(T5);
+        let copy_back = a.jmp();
+        a.patch_branch(copy_back, copy_loop as i64);
+        let name_end_pos = a.pos();
+        a.patch_branch(name_end, name_end_pos as i64);
+        a.clear_r(T7);
+        a.store_byte(T8, 0, T7);
+        a.inc_r(T8);
+        a.dec_r(T2);
+        a.store_sp(4104, T8);
+        a.store_sp(4112, T2);
+        let advance_pos = a.pos();
+        a.patch_branch(skip_dot, advance_pos as i64);
+        a.patch_branch(skip_dotdot, advance_pos as i64);
+        a.patch_branch(empty_entry, advance_pos as i64);
+        a.load_sp(T4, 4128);
+        a.load_sp(T6, 4144);
+        a.add_rr(T4, T6);
+        a.store_sp(4128, T4);
+        let entry_back = a.jmp();
+        a.patch_branch(entry_back, entry_loop as i64);
+        let entries_end = a.pos();
+        a.patch_branch(entries_done, entries_end as i64);
+        let dir_back = a.jmp();
+        a.patch_branch(dir_back, dir_loop as i64);
+        let close_pos = a.pos();
+        a.patch_branch(read_done, close_pos as i64);
+        a.load_sp(T4, 4104);
+        a.load_sp(T0, 4120);
+        a.sub_rr(T4, T0);
+        a.load_sp(SYSV_ARG0, 4096);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_CLOSE);
+        a.syscall();
+        a.syscall_return();
+        a.mov_rr(RET, T4);
+        a.add_sp(4160);
+        a.ret();
+        let read_err_pos = a.pos();
+        a.patch_branch(read_err, read_err_pos as i64);
+        a.load_sp(SYSV_ARG0, 4096);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_CLOSE);
+        a.syscall();
+        a.syscall_return();
+        a.mov_imm32(RET, -1);
+        a.add_sp(4160);
+        a.ret();
+        let open_fail_pos = a.pos();
+        a.patch_branch(open_fail, open_fail_pos as i64);
+        a.mov_imm32(RET, -1);
+        a.add_sp(4160);
+        a.ret();
+    }
+
     fn emit_now_ms<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
         a.sub_sp(32);
         a.mov_rr(SYSV_ARG0, SP);
@@ -556,6 +1238,46 @@ impl TargetAbi for SysVLinuxAbi {
         a.syscall();
     }
 
+    fn emit_thread_launch<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout, entry_off: usize,
+    ) {
+        a.mov_rr(T3, A0);
+        a.mov_rr(T0, T3);
+        a.mov_imm32(T1, 1);
+        a.add_rr(T0, T1);
+        a.mov_imm32(T1, 65536);
+        a.imul_rr(T0, T1);
+        lea_data(a, base, img, T1, rt.thread_stacks_off);
+        a.add_rr(T1, T0);
+        a.mov_imm32(SYSV_ARG0, 0x50F00);
+        a.mov_rr(SYSV_ARG1, T1);
+        a.clear_r(SYSV_ARG2);
+        a.clear_r(SYSCALL_ARG3);
+        a.clear_r(SYSV_ARG4);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_CLONE);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let child = a.jcc(Cond::Eq);
+        a.test_rr(RET, RET);
+        let failed = a.jcc(Cond::Lt);
+        a.clear_r(RET);
+        a.ret();
+        let fail_pos = a.pos();
+        a.patch_branch(failed, fail_pos as i64);
+        a.mov_imm32(RET, -1);
+        a.ret();
+        let child_pos = a.pos();
+        a.patch_branch(child, child_pos as i64);
+        a.clear_r(FP);
+        a.mov_rr(A0, T3);
+        let p = a.call();
+        a.patch_branch(p, entry_off as i64);
+        a.clear_r(SYSV_ARG0);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_EXIT);
+        a.syscall();
+    }
+
     fn emit_env_get<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
         emit_envp_lookup(a, base, img, rt);
     }
@@ -623,6 +1345,36 @@ impl TargetAbi for BareMetalAarch64Abi {
         let here = a.pos();
         let p = a.jmp();
         a.patch_branch(p, here as i64);
+    }
+
+    fn emit_fs_exists<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.clear_r(RET);
+        a.ret();
+    }
+
+    fn emit_fs_mkdir<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_imm32(RET, 1);
+        a.ret();
+    }
+
+    fn emit_fs_remove<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_imm32(RET, 1);
+        a.ret();
+    }
+
+    fn emit_fs_read_file<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_imm32(RET, -1);
+        a.ret();
+    }
+
+    fn emit_fs_write_file<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_imm32(RET, 1);
+        a.ret();
+    }
+
+    fn emit_fs_list_dir<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_imm32(RET, -1);
+        a.ret();
     }
 
     fn emit_now_ms<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
@@ -713,6 +1465,310 @@ impl TargetAbi for DarwinAbi {
         a.mov_rr(SYSV_ARG0, A0);
         a.mov_imm32(DARWIN_SYSCALL_NUM, M::DARWIN_SYS_EXIT);
         a.syscall();
+    }
+
+    fn emit_fs_exists<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(SYSV_ARG0, A0);
+        a.clear_r(SYSV_ARG1);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 33);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let miss = a.jcc(Cond::Ne);
+        a.mov_imm32(RET, 1);
+        let done = a.jmp();
+        let miss_pos = a.pos();
+        a.patch_branch(miss, miss_pos as i64);
+        a.clear_r(RET);
+        let done_pos = a.pos();
+        a.patch_branch(done, done_pos as i64);
+        a.ret();
+    }
+
+    fn emit_fs_mkdir<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(SYSV_ARG0, A0);
+        a.mov_imm32(SYSV_ARG1, 511);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 136);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let ok = a.jcc(Cond::Eq);
+        a.mov_imm32(RET, 1);
+        let done = a.jmp();
+        let ok_pos = a.pos();
+        a.patch_branch(ok, ok_pos as i64);
+        a.clear_r(RET);
+        let done_pos = a.pos();
+        a.patch_branch(done, done_pos as i64);
+        a.ret();
+    }
+
+    fn emit_fs_remove<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(T3, A0);
+        a.mov_rr(SYSV_ARG0, T3);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 10);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let removed = a.jcc(Cond::Eq);
+        a.mov_rr(SYSV_ARG0, T3);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 137);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let rmdir_removed = a.jcc(Cond::Eq);
+        a.mov_imm32(RET, 1);
+        let fail_done = a.jmp();
+        let rmdir_pos = a.pos();
+        a.patch_branch(rmdir_removed, rmdir_pos as i64);
+        a.clear_r(RET);
+        let ok_done = a.jmp();
+        let removed_pos = a.pos();
+        a.patch_branch(removed, removed_pos as i64);
+        a.clear_r(RET);
+        let done_pos = a.pos();
+        a.patch_branch(fail_done, done_pos as i64);
+        a.patch_branch(ok_done, done_pos as i64);
+        a.ret();
+    }
+
+    fn emit_fs_read_file<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(T3, A0);
+        a.mov_rr(T4, A1);
+        a.mov_rr(T2, A2);
+        a.mov_rr(SYSV_ARG0, T3);
+        a.clear_r(SYSV_ARG1);
+        a.clear_r(SYSV_ARG2);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 5);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let open_fail = a.jcc(Cond::Lt);
+        a.mov_rr(T7, RET);
+        a.clear_r(T8);
+        let read_loop = a.pos();
+        a.test_rr(T2, T2);
+        let read_done = a.jcc(Cond::Le);
+        a.mov_rr(SYSV_ARG0, T7);
+        a.mov_rr(SYSV_ARG1, T4);
+        a.mov_rr(SYSV_ARG2, T2);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 3);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let read_error = a.jcc(Cond::Lt);
+        let read_eof = a.jcc(Cond::Eq);
+        a.add_rr(T4, RET);
+        a.sub_rr(T2, RET);
+        a.add_rr(T8, RET);
+        let read_back = a.jmp();
+        a.patch_branch(read_back, read_loop as i64);
+        let read_close = a.pos();
+        a.patch_branch(read_done, read_close as i64);
+        a.patch_branch(read_eof, read_close as i64);
+        a.mov_rr(SYSV_ARG0, T7);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 6);
+        a.syscall();
+        a.syscall_return();
+        a.mov_rr(RET, T8);
+        a.ret();
+        let read_error_pos = a.pos();
+        a.patch_branch(read_error, read_error_pos as i64);
+        a.mov_rr(SYSV_ARG0, T7);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 6);
+        a.syscall();
+        a.syscall_return();
+        a.mov_imm32(RET, -1);
+        a.ret();
+        let open_fail_pos = a.pos();
+        a.patch_branch(open_fail, open_fail_pos as i64);
+        a.mov_imm32(RET, -1);
+        a.ret();
+    }
+
+    fn emit_fs_write_file<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(T3, A0);
+        a.mov_rr(T4, A1);
+        a.mov_rr(T2, A2);
+        a.mov_rr(T8, A3);
+        a.mov_imm32(T7, 1537);
+        a.test_rr(T8, T8);
+        let not_append = a.jcc(Cond::Eq);
+        a.mov_imm32(T7, 521);
+        let flags_ready = a.pos();
+        a.patch_branch(not_append, flags_ready as i64);
+        a.mov_rr(SYSV_ARG0, T3);
+        a.mov_rr(SYSV_ARG1, T7);
+        a.mov_imm32(SYSV_ARG2, 420);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 5);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let open_fail = a.jcc(Cond::Lt);
+        a.mov_rr(T7, RET);
+        let write_loop = a.pos();
+        a.test_rr(T2, T2);
+        let write_done = a.jcc(Cond::Le);
+        a.mov_rr(SYSV_ARG0, T7);
+        a.mov_rr(SYSV_ARG1, T4);
+        a.mov_rr(SYSV_ARG2, T2);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 4);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let write_error = a.jcc(Cond::Le);
+        a.add_rr(T4, RET);
+        a.sub_rr(T2, RET);
+        let write_back = a.jmp();
+        a.patch_branch(write_back, write_loop as i64);
+        let write_close = a.pos();
+        a.patch_branch(write_done, write_close as i64);
+        a.mov_rr(SYSV_ARG0, T7);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 6);
+        a.syscall();
+        a.syscall_return();
+        a.clear_r(RET);
+        a.ret();
+        let write_error_pos = a.pos();
+        a.patch_branch(write_error, write_error_pos as i64);
+        a.mov_rr(SYSV_ARG0, T7);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 6);
+        a.syscall();
+        a.syscall_return();
+        a.mov_imm32(RET, 1);
+        a.ret();
+        let open_fail_pos = a.pos();
+        a.patch_branch(open_fail, open_fail_pos as i64);
+        a.mov_imm32(RET, 1);
+        a.ret();
+    }
+
+    fn emit_fs_list_dir<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        // Darwin 下使用 getdirentries64 读取目录，避免依赖 libc 的 DIR 指针状态。
+        a.sub_sp(4160);
+        a.store_sp(4104, A1);
+        a.store_sp(4112, A2);
+        a.store_sp(4120, A1);
+        a.mov_rr(T3, A0);
+        a.mov_rr(SYSV_ARG0, T3);
+        a.clear_r(SYSV_ARG1);
+        a.clear_r(SYSV_ARG2);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 5);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let open_fail = a.jcc(Cond::Lt);
+        a.store_sp(4096, RET);
+        let dir_loop = a.pos();
+        a.load_sp(SYSV_ARG0, 4096);
+        lea_data(a, base, img, SYSV_ARG1, rt.dir_buf_off);
+        a.mov_imm32(SYSV_ARG2, 4096);
+        a.clear_r(T0);
+        a.store_sp(4152, T0);
+        a.mov_rr(T0, SP);
+        a.mov_imm32(T1, 4152);
+        a.add_rr(T0, T1);
+        a.mov_rr(SYSV_ARG3, T0);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 344);
+        a.syscall();
+        a.syscall_return();
+        a.test_rr(RET, RET);
+        let read_err = a.jcc(Cond::Lt);
+        let read_done = a.jcc(Cond::Eq);
+        a.store_sp(4136, RET);
+        a.clear_r(T0);
+        a.store_sp(4128, T0);
+        let entry_loop = a.pos();
+        a.load_sp(T4, 4128);
+        a.load_sp(T2, 4136);
+        a.cmp_rr(T4, T2);
+        let entries_done = a.jcc(Cond::Uge);
+        lea_data(a, base, img, T5, rt.dir_buf_off);
+        a.add_rr(T5, T4);
+        a.load_u8(T6, T5, 16);
+        a.load_u8(T7, T5, 17);
+        a.mov_imm32(T0, 256);
+        a.imul_rr(T7, T0);
+        a.add_rr(T6, T7);
+        a.store_sp(4144, T6);
+        a.test_rr(T6, T6);
+        let empty_entry = a.jcc(Cond::Eq);
+        a.mov_imm32(T0, 21);
+        a.add_rr(T5, T0);
+        a.load_u8(T7, T5, 0);
+        a.cmp_imm(T7, b'.' as i32);
+        let not_dot = a.jcc(Cond::Ne);
+        a.load_u8(T7, T5, 1);
+        a.test_rr(T7, T7);
+        let skip_dot = a.jcc(Cond::Eq);
+        a.cmp_imm(T7, b'.' as i32);
+        let not_dotdot = a.jcc(Cond::Ne);
+        a.load_u8(T7, T5, 2);
+        a.test_rr(T7, T7);
+        let skip_dotdot = a.jcc(Cond::Eq);
+        let copy_start = a.pos();
+        a.patch_branch(not_dot, copy_start as i64);
+        a.patch_branch(not_dotdot, copy_start as i64);
+        a.load_sp(T8, 4104);
+        a.load_sp(T2, 4112);
+        let copy_loop = a.pos();
+        a.load_u8(T7, T5, 0);
+        a.test_rr(T7, T7);
+        let name_end = a.jcc(Cond::Eq);
+        a.store_byte(T8, 0, T7);
+        a.inc_r(T8);
+        a.dec_r(T2);
+        a.inc_r(T5);
+        let copy_back = a.jmp();
+        a.patch_branch(copy_back, copy_loop as i64);
+        let name_end_pos = a.pos();
+        a.patch_branch(name_end, name_end_pos as i64);
+        a.clear_r(T7);
+        a.store_byte(T8, 0, T7);
+        a.inc_r(T8);
+        a.dec_r(T2);
+        a.store_sp(4104, T8);
+        a.store_sp(4112, T2);
+        let advance_pos = a.pos();
+        a.patch_branch(skip_dot, advance_pos as i64);
+        a.patch_branch(skip_dotdot, advance_pos as i64);
+        a.patch_branch(empty_entry, advance_pos as i64);
+        a.load_sp(T4, 4128);
+        a.load_sp(T6, 4144);
+        a.add_rr(T4, T6);
+        a.store_sp(4128, T4);
+        let entry_back = a.jmp();
+        a.patch_branch(entry_back, entry_loop as i64);
+        let entries_end = a.pos();
+        a.patch_branch(entries_done, entries_end as i64);
+        let dir_back = a.jmp();
+        a.patch_branch(dir_back, dir_loop as i64);
+        let close_pos = a.pos();
+        a.patch_branch(read_done, close_pos as i64);
+        a.load_sp(T4, 4104);
+        a.load_sp(T0, 4120);
+        a.sub_rr(T4, T0);
+        a.load_sp(SYSV_ARG0, 4096);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 6);
+        a.syscall();
+        a.syscall_return();
+        a.mov_rr(RET, T4);
+        a.add_sp(4160);
+        a.ret();
+        let read_err_pos = a.pos();
+        a.patch_branch(read_err, read_err_pos as i64);
+        a.load_sp(SYSV_ARG0, 4096);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 6);
+        a.syscall();
+        a.syscall_return();
+        a.mov_imm32(RET, -1);
+        a.add_sp(4160);
+        a.ret();
+        let open_fail_pos = a.pos();
+        a.patch_branch(open_fail, open_fail_pos as i64);
+        a.mov_imm32(RET, -1);
+        a.add_sp(4160);
+        a.ret();
     }
 
     fn emit_now_ms<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {

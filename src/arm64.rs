@@ -29,6 +29,7 @@ const ARM_REGS: [u8; NREG] = [
     X0, 1, 2, 3, 4, 5,   // SYSV_ARG0..SYSV_ARG5（Linux / Darwin arm64）
     X8,                  // SYSCALL_NUM（Linux arm64）
     X16,                 // DARWIN_SYSCALL_NUM（Darwin arm64）
+    3,                   // SYSCALL_ARG3（Linux arm64）
 ];
 
 #[inline]
@@ -238,6 +239,14 @@ impl MachineCode for Arm64Asm {
     const LINUX_SYS_WRITE: i32 = 64;
     const LINUX_SYS_EXIT: i32 = 93;
     const LINUX_SYS_READ: i32 = 63;
+    const LINUX_SYS_CLONE: i32 = 220;
+    const LINUX_SYS_ACCESS: i32 = 48;
+    const LINUX_SYS_MKDIR: i32 = 34;
+    const LINUX_SYS_UNLINK: i32 = 35;
+    const LINUX_SYS_RMDIR: i32 = 35;
+    const LINUX_SYS_OPENAT: i32 = 56;
+    const LINUX_SYS_CLOSE: i32 = 57;
+    const LINUX_SYS_GETDENTS64: i32 = 61;
     const LINUX_SYS_GETTIMEOFDAY: i32 = 169;
     const LINUX_SYS_GETRANDOM: i32 = 278;
     const DARWIN_SYS_GETTIMEOFDAY: i32 = 116;
@@ -525,6 +534,16 @@ impl MachineCode for Arm64Asm {
         self.emit(0x94000000);
         self.restore_lr();
         p
+    }
+    fn call_reg(&mut self, reg: u8) {
+        self.save_lr();
+        self.emit(0xD63F0000 | ((phys(reg) as u32) << 5));
+        self.restore_lr();
+    }
+    fn atomic_xchg_mem(&mut self, dst: u8, base: u8, disp: i32) {
+        self.load_base(crate::mc::T8, base, disp);
+        self.store_base(base, disp, dst);
+        self.mov_rr(dst, crate::mc::T8);
     }
     fn jmp(&mut self) -> usize { let p = self.pos(); self.emit(0x14000000); p }
     fn jcc(&mut self, cc: Cond) -> usize { self.emit_cond_branch(cc, XZR, false) }

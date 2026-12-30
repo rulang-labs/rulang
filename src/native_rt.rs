@@ -28,6 +28,12 @@ pub const OFF_JSON_BUF: i8 = 56;
 pub const OFF_JSON_LEN: i8 = 64;
 pub const OFF_ENVP: i8 = 72;
 pub const OFF_ENV_MAP: i8 = 80;
+pub const OFF_ARGC: i8 = 88;
+pub const OFF_ARGV: i8 = 96;
+pub const OFF_TASK_COUNT: i8 = 104;
+pub const OFF_CHANNEL_COUNT: i8 = 112;
+pub const OFF_IMAGE_BASE: i8 = 120;
+pub const OFF_TASK_ENTRY_OFFSET: i16 = 128;
 
 /// 预置字符串 ID。
 pub const STR_TRUE: i64 = 0;
@@ -43,6 +49,10 @@ pub const STR_LBRACE: i64 = 17;
 pub const STR_RBRACE: i64 = 18;
 pub const STR_COMMA: i64 = 19;
 pub const STR_COLON: i64 = 20;
+pub const STR_COMMA_SPACE: i64 = 21;
+pub const STR_COLON_SPACE: i64 = 22;
+pub const STR_BYTES_PREFIX: i64 = 23;
+pub const STR_GT: i64 = 24;
 
 const SHA_K: [u32; 64] = [
     0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
@@ -255,6 +265,21 @@ pub struct RuntimeLayout {
     pub rand_testing_off: usize,
     pub input_buf_off: usize,
     pub input_len_off: usize,
+    pub fs_path_off: usize,
+    pub file_buf_off: usize,
+    pub dir_buf_off: usize,
+    pub user_globals_off: usize,
+    pub task_results_off: usize,
+    pub channel_read_off: usize,
+    pub channel_len_off: usize,
+    pub channel_buf_off: usize,
+    pub channel_lock_off: usize,
+    pub task_func_ids_off: usize,
+    pub task_args_off: usize,
+    pub task_done_off: usize,
+    pub thread_stacks_off: usize,
+    pub func_entries_off: usize,
+    pub func_name_ids: Vec<i64>,
     pub msg_overflow: (usize, i64),
     pub msg_div0: (usize, i64),
     pub msg_depth: (usize, i64),
@@ -262,6 +287,8 @@ pub struct RuntimeLayout {
     pub msg_arena_cap: (usize, i64),
     pub msg_assert: (usize, i64),
     pub msg_invalid: (usize, i64),
+    pub msg_task_missing: (usize, i64),
+    pub msg_task_joined: (usize, i64),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -272,12 +299,14 @@ pub struct RuntimeLabels {
     pub to_str: usize,
     pub i64_to_str: usize,
     pub str_new: usize,
+    pub copy_str: usize,
     pub cat: usize,
     pub str_cmp: usize,
     pub str_starts_with: usize,
     pub str_ends_with: usize,
     pub str_find: usize,
     pub str_trim: usize,
+    pub utf8_space_len: usize,
     pub str_ord: usize,
     pub str_chr: usize,
     pub str_to_int: usize,
@@ -290,11 +319,14 @@ pub struct RuntimeLabels {
     pub str_slice: usize,
     pub str_case: usize,
     pub bytes_len: usize,
+    pub bytes_display: usize,
+    pub bytes_to_str: usize,
     pub bytes_get: usize,
     pub bytes_slice: usize,
     pub bytes_set: usize,
     pub bytes_push: usize,
     pub list_len: usize,
+    pub list_concat: usize,
     pub list_get: usize,
     pub list_set: usize,
     pub list_pack: usize,
@@ -309,12 +341,17 @@ pub struct RuntimeLabels {
     pub map_has: usize,
     pub map_len: usize,
     pub map_keys: usize,
+    pub list_display: usize,
+    pub map_display: usize,
     pub map_del: usize,
     pub json_parse: usize,
     pub json_index: usize,
     pub json_len: usize,
     pub json_display: usize,
     pub json_make: usize,
+    pub json_convert: usize,
+    pub json_from_list: usize,
+    pub json_set: usize,
     pub json_skip_ws: usize,
     pub json_parse_value: usize,
     pub json_parse_string: usize,
@@ -343,6 +380,19 @@ pub struct RuntimeLabels {
     pub base64_decode: usize,
     pub os_random: usize,
     pub os_read: usize,
+    pub os_fs_exists: usize,
+    pub os_fs_mkdir: usize,
+    pub os_fs_remove: usize,
+    pub os_fs_read_file: usize,
+    pub os_fs_write_file: usize,
+    pub os_fs_list_dir: usize,
+    pub fs_path: usize,
+    pub fs_exists: usize,
+    pub fs_mkdir: usize,
+    pub fs_remove: usize,
+    pub fs_read: usize,
+    pub fs_write: usize,
+    pub fs_list_dir: usize,
     pub testing_seed: usize,
     pub rand_fill: usize,
     pub rand_next: usize,
@@ -351,6 +401,7 @@ pub struct RuntimeLabels {
     pub rand_shuffle: usize,
     pub rand_pick: usize,
     pub io_input: usize,
+    pub io_args: usize,
     pub str_len: usize,
     pub print: usize,
     pub enter: usize,
@@ -362,19 +413,36 @@ pub struct RuntimeLabels {
     pub panic_arena_cap: usize,
     pub panic_assert: usize,
     pub panic_invalid: usize,
+    pub panic_task_missing: usize,
+    pub panic_task_joined: usize,
+    pub task_store: usize,
+    pub task_alloc: usize,
+    pub task_launch: usize,
+    pub task_entry: usize,
+    pub task_spawn_func: usize,
+    pub task_wait_all: usize,
+    pub task_join: usize,
+    pub task_chan: usize,
+    pub task_send: usize,
+    pub task_recv: usize,
     /// rt_start 中 `call main` 的分支占位位置（img.text 内），由外层回填。
     pub main_call_patch: usize,
+    /// rt_start 中 `call $init` 的分支占位位置，由外层回填。
+    pub init_call_patch: usize,
+    /// 无全局初始化时使用的空函数入口。
+    pub init_noop: usize,
 }
 
 impl RuntimeLayout {
-    pub fn new<I: Image>(img: &mut I, consts: &[Const], funcs: &[Func]) -> Result<Self, String> {
+    pub fn new<I: Image>(img: &mut I, consts: &[Const], funcs: &[Func], global_count: usize) -> Result<Self, String> {
         let mut strs: Vec<Vec<u8>> = vec![
             b"true".to_vec(), b"false".to_vec(), b"unit".to_vec(),
             b"0".to_vec(), b"\n".to_vec(),
             b"int".to_vec(), b"bool".to_vec(), b"str".to_vec(), b"bytes".to_vec(), b"list".to_vec(),
             b"option".to_vec(), b"result".to_vec(), b"map".to_vec(), b"null".to_vec(), b"json".to_vec(),
             b"[".to_vec(), b"]".to_vec(), b"{".to_vec(), b"}".to_vec(),
-            b",".to_vec(), b":".to_vec(),
+            b",".to_vec(), b":".to_vec(), b", ".to_vec(), b": ".to_vec(),
+            b"<bytes:".to_vec(), b">".to_vec(),
         ];
         let mut const_str_ids = vec![None; consts.len()];
         for f in funcs {
@@ -387,6 +455,22 @@ impl RuntimeLayout {
                     }
                 }
             }
+        }
+        let mut func_name_ids = Vec::with_capacity(funcs.len());
+        for f in funcs {
+            let existing = strs.iter().position(|s| s.as_slice() == f.name.as_bytes());
+            let id = match existing {
+                Some(pos) => pos as i64,
+                None => {
+                    let id = strs.len() as i64;
+                    if id >= MAX_STR {
+                        return Err("function name table exceeds native runtime string limit".to_string());
+                    }
+                    strs.push(f.name.as_bytes().to_vec());
+                    id
+                }
+            };
+            func_name_ids.push(id);
         }
         let base_count = strs.len();
         let mut list_ids = Vec::new();
@@ -409,7 +493,7 @@ impl RuntimeLayout {
         }
 
         let globals_off = img.add_u64_slot();
-        for _ in 0..10 { img.add_u64_slot(); }
+        for _ in 0..17 { img.add_u64_slot(); }
         // 静态字符串已占用 ID 0..N，运行时新建字符串必须从 N 起编号，避免覆盖静态表项。
         let count_off = globals_off + OFF_COUNT as usize;
         img.data_mut()[count_off..count_off + 8].copy_from_slice(&(total_count as u64).to_le_bytes());
@@ -429,6 +513,24 @@ impl RuntimeLayout {
         let rand_testing_off = img.add_u64_slot();
         let input_buf_off = img.add_data(&[0u8; 4096]);
         let input_len_off = img.add_u64_slot();
+        let fs_path_off = img.add_data(&[0u8; 4096]);
+        let file_buf_off = img.add_data(&[0u8; 32768]);
+        let dir_buf_off = img.add_data(&[0u8; 4096]);
+        let user_globals_off = img.align_data(8);
+        if global_count > 0 {
+            let bytes = img.add_data(&vec![0u8; global_count * 8]);
+            debug_assert_eq!(bytes, user_globals_off);
+        }
+        let task_results_off = img.add_data(&vec![0u8; 64 * 8]);
+        let channel_read_off = img.add_data(&vec![0u8; 16 * 8]);
+        let channel_len_off = img.add_data(&vec![0u8; 16 * 8]);
+        let channel_buf_off = img.add_data(&vec![0u8; 16 * 64 * 8]);
+        let channel_lock_off = img.add_u64_slot();
+        let task_func_ids_off = img.add_data(&vec![0u8; 64 * 8]);
+        let task_args_off = img.add_data(&vec![0u8; 64 * 6 * 8]);
+        let task_done_off = img.add_data(&vec![0u8; 64 * 8]);
+        let thread_stacks_off = img.add_data(&vec![0u8; 8 * 65536]);
+        let func_entries_off = img.add_data(&vec![0u8; funcs.len().max(1) * 8]);
 
         // 静态字符串直接指向 .data，不占 arena；指针与长度在构造期填好。
         let mut nl_off = 0;
@@ -458,6 +560,8 @@ impl RuntimeLayout {
         let msg_arena_cap = add_msg(img, "runtime error: string buffer exceeds limit");
         let msg_assert = add_msg(img, "runtime error: assertion failed");
         let msg_invalid = add_msg(img, "runtime error: invalid argument");
+        let msg_task_missing = add_msg(img, "runtime error: task function not found");
+        let msg_task_joined = add_msg(img, "runtime error: task already joined");
         let space_off = add_msg(img, " ").0;
 
         Ok(Self {
@@ -469,7 +573,24 @@ impl RuntimeLayout {
             rand_testing_off,
             input_buf_off,
             input_len_off,
+            fs_path_off,
+            file_buf_off,
+            dir_buf_off,
+            user_globals_off,
+            task_results_off,
+            channel_read_off,
+            channel_len_off,
+            channel_buf_off,
+            channel_lock_off,
+            task_func_ids_off,
+            task_args_off,
+            task_done_off,
+            thread_stacks_off,
+            func_entries_off,
+            func_name_ids,
             msg_overflow, msg_div0, msg_depth, msg_str_cap, msg_arena_cap, msg_assert, msg_invalid,
+            msg_task_missing,
+            msg_task_joined,
         })
     }
 }
@@ -483,12 +604,12 @@ fn add_msg<I: Image>(img: &mut I, s: &str) -> (usize, i64) {
 /// 避免前向调用时 label 仍为 0 而被错填成入口。
 #[derive(Clone, Copy)]
 enum RtLabel {
-    Write, PanicFn, ToStr, I64ToStr, StrNew, Cat, StrFind, BytesSlice, ListPush,
-    StrEq, StrCmp, MapFind, MapNew, MapGet, MapSet, MapLen, MapKeys,
-    ListGet, ListSet, ListLen, RangeMake,
-    JsonMake, JsonSkipWs, JsonParseValue, JsonParseString, JsonParseNumber,
+    Write, PanicFn, ToStr, I64ToStr, StrNew, Cat, StrFind, BytesLen, BytesDisplay, Utf8SpaceLen, BytesSlice, ListPush,
+    StrEq, StrCmp, StrChars, MapFind, MapNew, MapGet, MapSet, MapLen, MapKeys,
+    ListGet, ListSet, ListLen, ListDisplay, RangeMake, MapDisplay,
+    JsonMake, JsonFromList, JsonSkipWs, JsonParseValue, JsonParseString, JsonParseNumber,
     JsonParseArray, JsonParseObject, JsonDisplay, JsonPutByte, JsonPutCp,
-    JsonStringify, JsonQuote, JsonCat, JsonPutCtrl, NowMs, OsRandom, OsRead, RandFill, RandNext, RandInt,
+    JsonStringify, JsonQuote, JsonCat, JsonPutCtrl, NowMs, OsRandom, OsRead, OsFsExists, OsFsMkdir, OsFsRemove, OsFsReadFile, OsFsWriteFile, OsFsListDir, FsPath, RandFill, RandNext, RandInt, TaskWaitAll,
 }
 
 impl RtLabel {
@@ -501,10 +622,14 @@ impl RtLabel {
             RtLabel::StrNew => l.str_new,
             RtLabel::Cat => l.cat,
             RtLabel::StrFind => l.str_find,
+            RtLabel::BytesLen => l.bytes_len,
+            RtLabel::BytesDisplay => l.bytes_display,
+            RtLabel::Utf8SpaceLen => l.utf8_space_len,
             RtLabel::BytesSlice => l.bytes_slice,
             RtLabel::ListPush => l.list_push,
             RtLabel::StrEq => l.str_eq,
             RtLabel::StrCmp => l.str_cmp,
+            RtLabel::StrChars => l.str_chars,
             RtLabel::MapFind => l.map_find,
             RtLabel::MapNew => l.map_new,
             RtLabel::MapGet => l.map_get,
@@ -514,8 +639,11 @@ impl RtLabel {
             RtLabel::ListGet => l.list_get,
             RtLabel::ListSet => l.list_set,
             RtLabel::ListLen => l.list_len,
+            RtLabel::ListDisplay => l.list_display,
+            RtLabel::MapDisplay => l.map_display,
             RtLabel::RangeMake => l.range_make,
             RtLabel::JsonMake => l.json_make,
+            RtLabel::JsonFromList => l.json_from_list,
             RtLabel::JsonSkipWs => l.json_skip_ws,
             RtLabel::JsonParseValue => l.json_parse_value,
             RtLabel::JsonParseString => l.json_parse_string,
@@ -525,9 +653,17 @@ impl RtLabel {
             RtLabel::JsonDisplay => l.json_display,
             RtLabel::OsRandom => l.os_random,
             RtLabel::OsRead => l.os_read,
+            RtLabel::OsFsExists => l.os_fs_exists,
+            RtLabel::OsFsMkdir => l.os_fs_mkdir,
+            RtLabel::OsFsRemove => l.os_fs_remove,
+            RtLabel::OsFsReadFile => l.os_fs_read_file,
+            RtLabel::OsFsWriteFile => l.os_fs_write_file,
+            RtLabel::OsFsListDir => l.os_fs_list_dir,
+            RtLabel::FsPath => l.fs_path,
             RtLabel::RandFill => l.rand_fill,
             RtLabel::RandNext => l.rand_next,
             RtLabel::RandInt => l.rand_int,
+            RtLabel::TaskWaitAll => l.task_wait_all,
             RtLabel::JsonPutByte => l.json_put_byte,
             RtLabel::JsonPutCp => l.json_put_cp,
             RtLabel::NowMs => l.now_ms,
@@ -569,8 +705,13 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     l.start = base + a.pos();
     abi.emit_start_prologue(&mut a, base, img, rt);
     abi.emit_before_main_call(&mut a, base, img, rt);
+    l.init_call_patch = base + a.call();
     l.main_call_patch = base + a.call(); // call main，外层回填
+    let wait_all_patch = a.call();
+    fixups.push((wait_all_patch, RtLabel::TaskWaitAll));
     abi.emit_start_epilogue(&mut a, base, img, rt);
+    l.init_noop = base + a.pos();
+    a.ret();
 
     // ---- rt_write(A0=handle/fd, A1=ptr, A2=len) ----
     l.write = base + a.pos();
@@ -599,6 +740,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     panic_stub!(panic_arena_cap, RtLabel::PanicFn, rt.msg_arena_cap);
     panic_stub!(panic_assert, RtLabel::PanicFn, rt.msg_assert);
     panic_stub!(panic_invalid, RtLabel::PanicFn, rt.msg_invalid);
+    panic_stub!(panic_task_missing, RtLabel::PanicFn, rt.msg_task_missing);
+    panic_stub!(panic_task_joined, RtLabel::PanicFn, rt.msg_task_joined);
 
     // ---- rt_enter / rt_leave：调用栈深度保护 ----
     l.enter = base + a.pos();
@@ -642,6 +785,59 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let j = a.jcc(Cond::Ne);
     a.mov_imm64(RET, STR_UNIT as u64);
     a.add_sp(8); a.ret();
+    let here = a.pos(); a.patch_branch(j, here as i64 - base as i64);
+
+    a.cmp_imm(A0, 4);
+    let j = a.jcc(Cond::Ne);
+    a.mov_rr(A0, A1);
+    rcall!(RtLabel::BytesDisplay);
+    a.add_sp(8);
+    a.ret();
+    let here = a.pos(); a.patch_branch(j, here as i64 - base as i64);
+
+    a.cmp_imm(A0, 5);
+    let j = a.jcc(Cond::Ne);
+    a.mov_rr(A0, A1);
+    a.mov_imm32(A1, 5);
+    rcall!(RtLabel::ListDisplay);
+    a.add_sp(8);
+    a.ret();
+    let here = a.pos(); a.patch_branch(j, here as i64 - base as i64);
+
+    a.cmp_imm(A0, 6);
+    let j = a.jcc(Cond::Ne);
+    a.mov_rr(A0, A1);
+    a.mov_imm32(A1, 6);
+    rcall!(RtLabel::ListDisplay);
+    a.add_sp(8);
+    a.ret();
+    let here = a.pos(); a.patch_branch(j, here as i64 - base as i64);
+
+    a.cmp_imm(A0, 7);
+    let j = a.jcc(Cond::Ne);
+    a.mov_rr(A0, A1);
+    a.mov_imm32(A1, 7);
+    rcall!(RtLabel::ListDisplay);
+    a.add_sp(8);
+    a.ret();
+    let here = a.pos(); a.patch_branch(j, here as i64 - base as i64);
+
+    a.cmp_imm(A0, 12);
+    let j = a.jcc(Cond::Ne);
+    a.mov_rr(A0, A1);
+    a.mov_imm32(A1, 12);
+    rcall!(RtLabel::MapDisplay);
+    a.add_sp(8);
+    a.ret();
+    let here = a.pos(); a.patch_branch(j, here as i64 - base as i64);
+
+    a.cmp_imm(A0, 13);
+    let j = a.jcc(Cond::Ne);
+    a.mov_rr(A0, A1);
+    a.mov_imm32(A1, 13);
+    rcall!(RtLabel::MapDisplay);
+    a.add_sp(8);
+    a.ret();
     let here = a.pos(); a.patch_branch(j, here as i64 - base as i64);
 
     a.cmp_imm(A0, 14);
@@ -733,6 +929,20 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.add_sp(40);
     a.pop(T2);
     a.pop(T4);
+    a.ret();
+
+    // ---- rt_copy_str(A0=id) -> RET 复制后的新字符串 id ----
+    l.copy_str = base + a.pos();
+    a.sub_sp(24);
+    a.store_sp(0, A0);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T5, T0, A0, 3);
+    lea_data(&mut a, base, img, T0, rt.str_lens_off);
+    a.load_indexed(T2, T0, A0, 3);
+    a.mov_rr(A0, T5);
+    a.mov_rr(A1, T2);
+    rcall!(RtLabel::StrNew);
+    a.add_sp(24);
     a.ret();
 
     // ---- rt_cat(A0=tag_l, A1=val_l, A2=tag_r, A3=val_r) -> RET=str_id ----
@@ -997,52 +1207,195 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.patch_branch(not_found_done, done as i64 - base as i64);
     a.pop(T6); a.pop(T5); a.pop(T4); a.pop(T3); a.pop(T2); a.ret();
 
-    // ---- rt_str_trim(A0=id) -> RET=new string id ----
-    l.str_trim = base + a.pos();
+    // ---- rt_utf8_space_len(A0=ptr, A1=remaining) -> RET 空白字符字节数或 0 ----
+    l.utf8_space_len = base + a.pos();
     a.push(T2);
     a.push(T3);
-    a.push(T5);
-    a.push(T6);
-    a.mov_rr(RET, A0);
+    a.push(T4);
+    a.mov_rr(T1, A0);
+    a.load_u8(T3, T1, 0);
+    a.mov_imm32(T2, 1);
+    a.mov_imm32(T4, 0x80);
+    a.cmp_rr(T3, T4);
+    let usl_ascii = a.jcc(Cond::Ult);
+    a.mov_imm32(T4, 0xE0);
+    a.cmp_rr(T3, T4);
+    let usl_two = a.jcc(Cond::Ult);
+    a.mov_imm32(T4, 0xF0);
+    a.cmp_rr(T3, T4);
+    let usl_three = a.jcc(Cond::Ult);
+    a.mov_imm32(T0, 0x07);
+    a.and_rr(T3, T0);
+    a.mov_imm32(T0, 262144);
+    a.imul_rr(T3, T0);
+    a.load_u8(T0, T1, 1);
+    a.mov_imm32(T4, 0x3F);
+    a.and_rr(T0, T4);
+    a.mov_imm32(T4, 4096);
+    a.imul_rr(T0, T4);
+    a.add_rr(T3, T0);
+    a.load_u8(T0, T1, 2);
+    a.mov_imm32(T4, 0x3F);
+    a.and_rr(T0, T4);
+    a.mov_imm32(T4, 64);
+    a.imul_rr(T0, T4);
+    a.add_rr(T3, T0);
+    a.load_u8(T0, T1, 3);
+    a.mov_imm32(T4, 0x3F);
+    a.and_rr(T0, T4);
+    a.add_rr(T3, T0);
+    a.mov_imm32(T2, 4);
+    let usl_decode_done = a.jmp();
+    let usl_ascii_pos = a.pos();
+    a.patch_branch(usl_ascii, usl_ascii_pos as i64);
+    a.mov_imm32(T2, 1);
+    let usl_ascii_done = a.jmp();
+    let usl_two_pos = a.pos();
+    a.patch_branch(usl_two, usl_two_pos as i64);
+    a.mov_imm32(T0, 0x1F);
+    a.and_rr(T3, T0);
+    a.mov_imm32(T0, 64);
+    a.imul_rr(T3, T0);
+    a.load_u8(T0, T1, 1);
+    a.mov_imm32(T4, 0x3F);
+    a.and_rr(T0, T4);
+    a.add_rr(T3, T0);
+    a.mov_imm32(T2, 2);
+    let usl_two_done = a.jmp();
+    let usl_three_pos = a.pos();
+    a.patch_branch(usl_three, usl_three_pos as i64);
+    a.mov_imm32(T0, 0x0F);
+    a.and_rr(T3, T0);
+    a.mov_imm32(T0, 4096);
+    a.imul_rr(T3, T0);
+    a.load_u8(T0, T1, 1);
+    a.mov_imm32(T4, 0x3F);
+    a.and_rr(T0, T4);
+    a.mov_imm32(T4, 64);
+    a.imul_rr(T0, T4);
+    a.add_rr(T3, T0);
+    a.load_u8(T0, T1, 2);
+    a.mov_imm32(T4, 0x3F);
+    a.and_rr(T0, T4);
+    a.add_rr(T3, T0);
+    a.mov_imm32(T2, 3);
+    let usl_decode_pos = a.pos();
+    a.patch_branch(usl_decode_done, usl_decode_pos as i64);
+    a.patch_branch(usl_ascii_done, usl_decode_pos as i64);
+    a.patch_branch(usl_two_done, usl_decode_pos as i64);
+
+    let space_cps: [i32; 25] = [
+        0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x85, 0xA0, 0x1680,
+        0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006,
+        0x2007, 0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
+    ];
+    let mut usl_hits = Vec::new();
+    for cp in space_cps {
+        a.cmp_imm(T3, cp);
+        usl_hits.push(a.jcc(Cond::Eq));
+    }
+    let usl_miss = a.jmp();
+    let usl_hit_pos = a.pos();
+    for p in usl_hits {
+        a.patch_branch(p, usl_hit_pos as i64);
+    }
+    a.mov_rr(RET, T2);
+    let usl_hit_done = a.jmp();
+    let usl_miss_pos = a.pos();
+    a.patch_branch(usl_miss, usl_miss_pos as i64);
+    a.clear_r(RET);
+    let usl_done_pos = a.pos();
+    a.patch_branch(usl_hit_done, usl_done_pos as i64);
+    a.pop(T4);
+    a.pop(T3);
+    a.pop(T2);
+    a.ret();
+
+    // ---- rt_str_trim(A0=id) -> RET=new string id ----
+    l.str_trim = base + a.pos();
+    a.sub_sp(64);
+    a.store_sp(0, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
-    a.load_indexed(T5, T0, RET, 3);
+    a.load_indexed(T5, T0, A0, 3);
+    a.store_sp(8, T5);
     lea_data(&mut a, base, img, T0, rt.str_lens_off);
-    a.load_indexed(T2, T0, RET, 3);
-    a.clear_r(A2);
-    let trim_start = a.pos();
-    a.cmp_rr(A2, T2);
-    let start_done = a.jcc(Cond::Uge);
-    a.loadzx_byte_indexed(T1, T5, A2);
-    a.cmp_imm(T1, 32);
-    let start_break = a.jcc(Cond::Gt);
-    a.inc_r(A2);
-    let p = a.jmp();
-    a.patch_branch(p, trim_start as i64 - base as i64);
-    let start_after = a.pos();
-    a.patch_branch(start_done, start_after as i64 - base as i64);
-    a.patch_branch(start_break, start_after as i64 - base as i64);
-    a.mov_rr(T3, T2);
-    let trim_end = a.pos();
-    a.cmp_rr(A2, T3);
-    let end_done = a.jcc(Cond::Uge);
-    a.mov_rr(T4, T3);
+    a.load_indexed(T2, T0, A0, 3);
+    a.store_sp(16, T2);
+    a.clear_r(T0);
+    a.store_sp(24, T0);
+    let trim_start_loop = a.pos();
+    a.load_sp(T3, 24);
+    a.load_sp(T4, 16);
+    a.cmp_rr(T3, T4);
+    let trim_start_done = a.jcc(Cond::Uge);
+    a.load_sp(T5, 8);
+    a.add_rr(T5, T3);
+    a.mov_rr(A0, T5);
+    a.mov_rr(A1, T4);
+    a.sub_rr(A1, T3);
+    rcall!(RtLabel::Utf8SpaceLen);
+    a.test_rr(RET, RET);
+    let trim_start_stop = a.jcc(Cond::Eq);
+    a.load_sp(T3, 24);
+    a.add_rr(T3, RET);
+    a.store_sp(24, T3);
+    let trim_start_back = a.jmp();
+    a.patch_branch(trim_start_back, trim_start_loop as i64);
+    let trim_start_end = a.pos();
+    a.patch_branch(trim_start_done, trim_start_end as i64);
+    a.patch_branch(trim_start_stop, trim_start_end as i64);
+    a.load_sp(T0, 16);
+    a.store_sp(32, T0);
+    let trim_end_loop = a.pos();
+    a.load_sp(T3, 24);
+    a.load_sp(T4, 32);
+    a.cmp_rr(T3, T4);
+    let trim_end_done = a.jcc(Cond::Uge);
+    a.mov_rr(T4, T4);
     a.mov_imm32(T0, 1);
     a.sub_rr(T4, T0);
-    a.loadzx_byte_indexed(T1, T5, T4);
-    a.cmp_imm(T1, 32);
-    let end_break = a.jcc(Cond::Gt);
-    a.mov_rr(T3, T4);
-    let p = a.jmp();
-    a.patch_branch(p, trim_end as i64 - base as i64);
-    let end_after = a.pos();
-    a.patch_branch(end_done, end_after as i64 - base as i64);
-    a.patch_branch(end_break, end_after as i64 - base as i64);
+    let trim_prev = a.pos();
+    a.load_sp(T3, 24);
+    a.cmp_rr(T4, T3);
+    let trim_prev_done = a.jcc(Cond::Ule);
+    a.load_sp(T5, 8);
+    a.add_rr(T5, T4);
+    a.load_u8(T0, T5, 0);
+    a.mov_imm32(T1, 0xC0);
+    a.and_rr(T0, T1);
+    a.cmp_imm(T0, 0x80);
+    let trim_prev_break = a.jcc(Cond::Ne);
+    a.mov_imm32(T0, 1);
+    a.sub_rr(T4, T0);
+    let trim_prev_back = a.jmp();
+    a.patch_branch(trim_prev_back, trim_prev as i64);
+    let trim_prev_done_pos = a.pos();
+    a.patch_branch(trim_prev_done, trim_prev_done_pos as i64);
+    a.patch_branch(trim_prev_break, trim_prev_done_pos as i64);
+    a.load_sp(T5, 8);
+    a.add_rr(T5, T4);
     a.mov_rr(A0, T5);
-    a.add_rr(A0, A2);
-    a.mov_rr(A1, T3);
-    a.sub_rr(A1, A2);
+    a.load_sp(A1, 32);
+    a.sub_rr(A1, T4);
+    rcall!(RtLabel::Utf8SpaceLen);
+    a.test_rr(RET, RET);
+    let trim_end_stop = a.jcc(Cond::Eq);
+    a.store_sp(32, T4);
+    let trim_end_back = a.jmp();
+    a.patch_branch(trim_end_back, trim_end_loop as i64);
+    let trim_end_end = a.pos();
+    a.patch_branch(trim_end_done, trim_end_end as i64);
+    a.patch_branch(trim_end_stop, trim_end_end as i64);
+    a.load_sp(T5, 8);
+    a.load_sp(T3, 24);
+    a.add_rr(T5, T3);
+    a.load_sp(T4, 32);
+    a.sub_rr(T4, T3);
+    a.mov_rr(A0, T5);
+    a.mov_rr(A1, T4);
     rcall!(RtLabel::StrNew);
-    a.pop(T6); a.pop(T5); a.pop(T3); a.pop(T2); a.ret();
+    a.add_sp(64);
+    a.ret();
 
     // ---- rt_str_ord(A0=id) -> RET first Unicode code point ----
     l.str_ord = base + a.pos();
@@ -1378,7 +1731,6 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.store_sp(24, T2);
     a.test_rr(T2, T2);
     let empty_sep = a.jcc(Cond::Eq);
-    a.patch_branch(empty_sep, l.panic_invalid as i64 - base as i64);
     a.mov_rr(A0, SP);
     a.mov_imm64(A1, 0);
     rcall!(RtLabel::StrNew);
@@ -1425,6 +1777,12 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.load_sp(A0, 40);
     rcall!(RtLabel::ListPush);
     a.load_sp(RET, 40);
+    a.add_sp(64);
+    a.ret();
+    let split_empty_sep_pos = a.pos();
+    a.patch_branch(empty_sep, split_empty_sep_pos as i64);
+    a.load_sp(A0, 0);
+    rcall!(RtLabel::StrChars);
     a.add_sp(64);
     a.ret();
 
@@ -1535,6 +1893,11 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.clear_r(A1);
     let after_start = a.pos();
     a.patch_branch(start_ok, after_start as i64 - base as i64);
+    a.test_rr(A2, A2);
+    let end_positive = a.jcc(Cond::Ge);
+    a.clear_r(A2);
+    let after_end_negative = a.pos();
+    a.patch_branch(end_positive, after_end_negative as i64 - base as i64);
     a.cmp_rr(A2, T2);
     let end_ok = a.jcc(Cond::Ule);
     a.mov_rr(A2, T2);
@@ -1546,6 +1909,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let after_order = a.pos();
     a.patch_branch(order_ok, after_order as i64 - base as i64);
     a.clear_r(T3);
+    a.clear_r(A3);
     a.mov_rr(T4, T2);
     a.clear_r(T6);
     a.clear_r(T7);
@@ -1553,6 +1917,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.cmp_rr(T6, A1);
     let not_start = a.jcc(Cond::Ne);
     a.mov_rr(T3, T7);
+    a.mov_imm32(A3, 1);
     let after_start_set = a.pos();
     a.patch_branch(not_start, after_start_set as i64 - base as i64);
     a.cmp_rr(T6, A2);
@@ -1593,6 +1958,11 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let jdone1 = a.jmp();
     let l_loop_done = a.pos();
     a.patch_branch(loop_done, l_loop_done as i64 - base as i64);
+    a.test_rr(A3, A3);
+    let loop_start_seen = a.jcc(Cond::Ne);
+    a.mov_rr(T3, T7);
+    let loop_start_checked = a.pos();
+    a.patch_branch(loop_start_seen, loop_start_checked as i64);
     a.mov_rr(T4, T7);
     let jdone2 = a.jmp();
     let done = a.pos();
@@ -1671,6 +2041,303 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.mov_rr(T1, A0);
     lea_data(&mut a, base, img, T0, rt.str_lens_off);
     a.load_indexed(RET, T0, T1, 3);
+    a.ret();
+
+    // ---- rt_bytes_display(A0=id) -> RET "<bytes:n>" 字符串 id ----
+    l.bytes_display = base + a.pos();
+    a.sub_sp(32);
+    rcall!(RtLabel::BytesLen);
+    a.mov_rr(A0, RET);
+    rcall!(RtLabel::I64ToStr);
+    a.store_sp(8, RET);
+    a.mov_imm32(A0, 2);
+    a.mov_imm64(A1, STR_BYTES_PREFIX as u64);
+    a.mov_imm32(A2, 2);
+    a.load_sp(A3, 8);
+    rcall!(RtLabel::Cat);
+    a.store_sp(8, RET);
+    a.mov_imm32(A0, 2);
+    a.load_sp(A1, 8);
+    a.mov_imm32(A2, 2);
+    a.mov_imm64(A3, STR_GT as u64);
+    rcall!(RtLabel::Cat);
+    a.add_sp(32);
+    a.ret();
+
+    // ---- rt_bytes_to_str(A0=id) -> RET 合法 UTF-8 字符串 id（非法字节替换） ----
+    l.bytes_to_str = base + a.pos();
+    a.sub_sp(80);
+    a.store_sp(0, A0);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T5, T0, A0, 3);
+    a.store_sp(8, T5);
+    lea_data(&mut a, base, img, T0, rt.str_lens_off);
+    a.load_indexed(T2, T0, A0, 3);
+    a.store_sp(16, T2);
+    a.mov_rr(T0, T2);
+    a.mov_imm32(T1, 3);
+    a.imul_rr(T0, T1);
+    a.cmp_imm(T0, 32768);
+    let bts_cap = a.jcc(Cond::Gt);
+    a.patch_branch(bts_cap, l.panic_arena_cap as i64 - base as i64);
+    a.clear_r(T0);
+    a.store_sp(24, T0);
+    a.store_sp(32, T0);
+    let mut bts_valid_jumps: Vec<usize> = Vec::new();
+    let mut bts_invalid_jumps: Vec<usize> = Vec::new();
+
+    let bts_loop = a.pos();
+    a.load_sp(T3, 24);
+    a.load_sp(T4, 16);
+    a.cmp_rr(T3, T4);
+    let bts_done = a.jcc(Cond::Uge);
+    a.load_sp(T5, 8);
+    a.add_rr(T5, T3);
+    a.load_u8(T0, T5, 0);
+    a.store_sp(40, T0);
+    a.cmp_imm(T0, 0x80);
+    let bts_ascii = a.jcc(Cond::Ult);
+    a.cmp_imm(T0, 0xC2);
+    let bts_at_least_c2 = a.jcc(Cond::Uge);
+    a.mov_imm32(A2, 1);
+    bts_invalid_jumps.push(a.jmp());
+    let bts_c2_pos = a.pos();
+    a.patch_branch(bts_at_least_c2, bts_c2_pos as i64);
+    a.cmp_imm(T0, 0xE0);
+    let bts_two = a.jcc(Cond::Ult);
+    a.cmp_imm(T0, 0xF0);
+    let bts_three = a.jcc(Cond::Ult);
+    a.cmp_imm(T0, 0xF5);
+    let bts_four = a.jcc(Cond::Ult);
+    a.mov_imm32(A2, 1);
+    bts_invalid_jumps.push(a.jmp());
+
+    let bts_ascii_pos = a.pos();
+    a.patch_branch(bts_ascii, bts_ascii_pos as i64);
+    a.mov_imm32(A2, 1);
+    bts_valid_jumps.push(a.jmp());
+
+    let bts_two_pos = a.pos();
+    a.patch_branch(bts_two, bts_two_pos as i64);
+    a.load_sp(T3, 24);
+    a.mov_rr(T4, T3);
+    a.inc_r(T4);
+    a.load_sp(T5, 16);
+    a.cmp_rr(T4, T5);
+    let bts_two_missing = a.jcc(Cond::Uge);
+    a.load_sp(T5, 8);
+    a.add_rr(T5, T4);
+    a.load_u8(T6, T5, 0);
+    a.mov_rr(T0, T6);
+    a.mov_imm32(T1, 0xC0);
+    a.and_rr(T0, T1);
+    a.cmp_imm(T0, 0x80);
+    let bts_two_bad = a.jcc(Cond::Ne);
+    a.mov_imm32(A2, 2);
+    bts_valid_jumps.push(a.jmp());
+    let bts_two_bad_pos = a.pos();
+    a.patch_branch(bts_two_missing, bts_two_bad_pos as i64);
+    a.patch_branch(bts_two_bad, bts_two_bad_pos as i64);
+    a.mov_imm32(A2, 1);
+    bts_invalid_jumps.push(a.jmp());
+
+    let bts_three_pos = a.pos();
+    a.patch_branch(bts_three, bts_three_pos as i64);
+    a.load_sp(T3, 24);
+    a.mov_rr(T4, T3);
+    a.inc_r(T4);
+    a.load_sp(T5, 16);
+    a.cmp_rr(T4, T5);
+    let bts_three_missing = a.jcc(Cond::Uge);
+    a.load_sp(T5, 8);
+    a.add_rr(T5, T4);
+    a.load_u8(T6, T5, 0);
+    a.mov_rr(T0, T6);
+    a.mov_imm32(T1, 0xC0);
+    a.and_rr(T0, T1);
+    a.cmp_imm(T0, 0x80);
+    let bts_three_b1_bad = a.jcc(Cond::Ne);
+    a.load_sp(T7, 40);
+    a.cmp_imm(T7, 0xE0);
+    let bts_three_not_e0 = a.jcc(Cond::Ne);
+    a.cmp_imm(T6, 0xA0);
+    let bts_three_e0_bad = a.jcc(Cond::Lt);
+    let bts_three_e0_done = a.pos();
+    a.patch_branch(bts_three_not_e0, bts_three_e0_done as i64);
+    a.load_sp(T7, 40);
+    a.cmp_imm(T7, 0xED);
+    let bts_three_not_ed = a.jcc(Cond::Ne);
+    a.cmp_imm(T6, 0x9F);
+    let bts_three_ed_bad = a.jcc(Cond::Gt);
+    let bts_three_b1_ok = a.pos();
+    a.patch_branch(bts_three_not_ed, bts_three_b1_ok as i64);
+    a.mov_rr(T4, T3);
+    a.mov_imm32(T0, 2);
+    a.add_rr(T4, T0);
+    a.load_sp(T5, 16);
+    a.cmp_rr(T4, T5);
+    let bts_three_b2_missing = a.jcc(Cond::Uge);
+    a.load_sp(T5, 8);
+    a.add_rr(T5, T4);
+    a.load_u8(T6, T5, 0);
+    a.mov_rr(T0, T6);
+    a.mov_imm32(T1, 0xC0);
+    a.and_rr(T0, T1);
+    a.cmp_imm(T0, 0x80);
+    let bts_three_b2_bad = a.jcc(Cond::Ne);
+    a.mov_imm32(A2, 3);
+    bts_valid_jumps.push(a.jmp());
+    let bts_three_fail1_pos = a.pos();
+    a.patch_branch(bts_three_missing, bts_three_fail1_pos as i64);
+    a.patch_branch(bts_three_b1_bad, bts_three_fail1_pos as i64);
+    a.patch_branch(bts_three_e0_bad, bts_three_fail1_pos as i64);
+    a.patch_branch(bts_three_ed_bad, bts_three_fail1_pos as i64);
+    a.mov_imm32(A2, 1);
+    bts_invalid_jumps.push(a.jmp());
+    let bts_three_fail2_pos = a.pos();
+    a.patch_branch(bts_three_b2_missing, bts_three_fail2_pos as i64);
+    a.patch_branch(bts_three_b2_bad, bts_three_fail2_pos as i64);
+    a.mov_imm32(A2, 2);
+    bts_invalid_jumps.push(a.jmp());
+
+    let bts_four_pos = a.pos();
+    a.patch_branch(bts_four, bts_four_pos as i64);
+    a.load_sp(T3, 24);
+    a.mov_rr(T4, T3);
+    a.inc_r(T4);
+    a.load_sp(T5, 16);
+    a.cmp_rr(T4, T5);
+    let bts_four_missing = a.jcc(Cond::Uge);
+    a.load_sp(T5, 8);
+    a.add_rr(T5, T4);
+    a.load_u8(T6, T5, 0);
+    a.mov_rr(T0, T6);
+    a.mov_imm32(T1, 0xC0);
+    a.and_rr(T0, T1);
+    a.cmp_imm(T0, 0x80);
+    let bts_four_b1_bad = a.jcc(Cond::Ne);
+    a.load_sp(T7, 40);
+    a.cmp_imm(T7, 0xF0);
+    let bts_four_not_f0 = a.jcc(Cond::Ne);
+    a.cmp_imm(T6, 0x90);
+    let bts_four_f0_bad = a.jcc(Cond::Lt);
+    let bts_four_f0_done = a.pos();
+    a.patch_branch(bts_four_not_f0, bts_four_f0_done as i64);
+    a.load_sp(T7, 40);
+    a.cmp_imm(T7, 0xF4);
+    let bts_four_not_f4 = a.jcc(Cond::Ne);
+    a.cmp_imm(T6, 0x8F);
+    let bts_four_f4_bad = a.jcc(Cond::Gt);
+    let bts_four_b1_ok = a.pos();
+    a.patch_branch(bts_four_not_f4, bts_four_b1_ok as i64);
+    a.mov_rr(T4, T3);
+    a.mov_imm32(T0, 2);
+    a.add_rr(T4, T0);
+    a.load_sp(T5, 16);
+    a.cmp_rr(T4, T5);
+    let bts_four_b2_missing = a.jcc(Cond::Uge);
+    a.load_sp(T5, 8);
+    a.add_rr(T5, T4);
+    a.load_u8(T6, T5, 0);
+    a.mov_rr(T0, T6);
+    a.mov_imm32(T1, 0xC0);
+    a.and_rr(T0, T1);
+    a.cmp_imm(T0, 0x80);
+    let bts_four_b2_bad = a.jcc(Cond::Ne);
+    a.mov_rr(T4, T3);
+    a.mov_imm32(T0, 3);
+    a.add_rr(T4, T0);
+    a.load_sp(T5, 16);
+    a.cmp_rr(T4, T5);
+    let bts_four_b3_missing = a.jcc(Cond::Uge);
+    a.load_sp(T5, 8);
+    a.add_rr(T5, T4);
+    a.load_u8(T6, T5, 0);
+    a.mov_rr(T0, T6);
+    a.mov_imm32(T1, 0xC0);
+    a.and_rr(T0, T1);
+    a.cmp_imm(T0, 0x80);
+    let bts_four_b3_bad = a.jcc(Cond::Ne);
+    a.mov_imm32(A2, 4);
+    bts_valid_jumps.push(a.jmp());
+    let bts_four_fail1_pos = a.pos();
+    a.patch_branch(bts_four_missing, bts_four_fail1_pos as i64);
+    a.patch_branch(bts_four_b1_bad, bts_four_fail1_pos as i64);
+    a.patch_branch(bts_four_f0_bad, bts_four_fail1_pos as i64);
+    a.patch_branch(bts_four_f4_bad, bts_four_fail1_pos as i64);
+    a.mov_imm32(A2, 1);
+    bts_invalid_jumps.push(a.jmp());
+    let bts_four_fail2_pos = a.pos();
+    a.patch_branch(bts_four_b2_missing, bts_four_fail2_pos as i64);
+    a.patch_branch(bts_four_b2_bad, bts_four_fail2_pos as i64);
+    a.mov_imm32(A2, 2);
+    bts_invalid_jumps.push(a.jmp());
+    let bts_four_fail3_pos = a.pos();
+    a.patch_branch(bts_four_b3_missing, bts_four_fail3_pos as i64);
+    a.patch_branch(bts_four_b3_bad, bts_four_fail3_pos as i64);
+    a.mov_imm32(A2, 3);
+    bts_invalid_jumps.push(a.jmp());
+
+    let bts_valid_pos = a.pos();
+    for p in bts_valid_jumps {
+        a.patch_branch(p, bts_valid_pos as i64);
+    }
+    a.mov_rr(T7, A2);
+    a.load_sp(T3, 24);
+    a.load_sp(T4, 8);
+    a.add_rr(T4, T3);
+    a.load_sp(T5, 32);
+    lea_data(&mut a, base, img, T6, rt.file_buf_off);
+    a.add_rr(T6, T5);
+    let bts_copy_loop = a.pos();
+    a.test_rr(T7, T7);
+    let bts_copy_done = a.jcc(Cond::Eq);
+    a.load_u8(T0, T4, 0);
+    a.store_byte(T6, 0, T0);
+    a.inc_r(T4);
+    a.inc_r(T6);
+    a.dec_r(T7);
+    let bts_copy_back = a.jmp();
+    a.patch_branch(bts_copy_back, bts_copy_loop as i64);
+    let bts_copy_done_pos = a.pos();
+    a.patch_branch(bts_copy_done, bts_copy_done_pos as i64);
+    a.load_sp(T3, 24);
+    a.add_rr(T3, A2);
+    a.store_sp(24, T3);
+    a.load_sp(T5, 32);
+    a.add_rr(T5, A2);
+    a.store_sp(32, T5);
+    let bts_valid_back = a.jmp();
+    a.patch_branch(bts_valid_back, bts_loop as i64);
+
+    let bts_invalid_pos = a.pos();
+    for p in bts_invalid_jumps {
+        a.patch_branch(p, bts_invalid_pos as i64);
+    }
+    a.load_sp(T4, 32);
+    lea_data(&mut a, base, img, T5, rt.file_buf_off);
+    a.add_rr(T5, T4);
+    a.mov_imm32(T0, 0xEF);
+    a.store_byte(T5, 0, T0);
+    a.mov_imm32(T0, 0xBF);
+    a.store_byte(T5, 1, T0);
+    a.mov_imm32(T0, 0xBD);
+    a.store_byte(T5, 2, T0);
+    a.mov_imm32(T0, 3);
+    a.add_rr(T4, T0);
+    a.store_sp(32, T4);
+    a.load_sp(T3, 24);
+    a.add_rr(T3, A2);
+    a.store_sp(24, T3);
+    let bts_invalid_back = a.jmp();
+    a.patch_branch(bts_invalid_back, bts_loop as i64);
+
+    let bts_done_pos = a.pos();
+    a.patch_branch(bts_done, bts_done_pos as i64);
+    lea_data(&mut a, base, img, A0, rt.file_buf_off);
+    a.load_sp(A1, 32);
+    rcall!(RtLabel::StrNew);
+    a.add_sp(80);
     a.ret();
 
     // ---- rt_bytes_get(A0=id, A1=index) -> RET byte ----
@@ -1793,6 +2460,267 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.load_indexed(T2, T0, T1, 3);
     a.mov_imm32(T0, 8);
     a.div_s(T2, T0, RET, T3);
+    a.ret();
+
+    // ---- rt_list_concat(A0=list1, A1=list2) -> RET=new list ----
+    l.list_concat = base + a.pos();
+    a.sub_sp(64);
+    a.store_sp(0, A0);
+    a.store_sp(8, A1);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T5, T0, A0, 3);
+    a.store_sp(16, T5);
+    lea_data(&mut a, base, img, T0, rt.str_lens_off);
+    a.load_indexed(T2, T0, A0, 3);
+    a.mov_rr(A0, T5);
+    a.mov_rr(A1, T2);
+    rcall!(RtLabel::StrNew);
+    a.store_sp(32, RET);
+    a.load_sp(A0, 8);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T5, T0, A0, 3);
+    a.store_sp(48, T5);
+    lea_data(&mut a, base, img, T0, rt.str_lens_off);
+    a.load_indexed(T2, T0, A0, 3);
+    a.store_sp(40, T2);
+    a.clear_r(T0);
+    a.store_sp(56, T0);
+    let lcat_loop = a.pos();
+    a.load_sp(T3, 56);
+    a.load_sp(T4, 40);
+    a.cmp_rr(T3, T4);
+    let lcat_done = a.jcc(Cond::Uge);
+    a.load_sp(T5, 48);
+    a.add_rr(T5, T3);
+    a.load_base(A1, T5, 0);
+    a.load_sp(A0, 32);
+    rcall!(RtLabel::ListPush);
+    a.load_sp(T3, 56);
+    a.mov_imm32(T0, 8);
+    a.add_rr(T3, T0);
+    a.store_sp(56, T3);
+    let lcat_back = a.jmp();
+    a.patch_branch(lcat_back, lcat_loop as i64);
+    let lcat_done_pos = a.pos();
+    a.patch_branch(lcat_done, lcat_done_pos as i64);
+    a.load_sp(RET, 32);
+    a.add_sp(64);
+    a.ret();
+
+    // ---- rt_list_display(A0=list_id, A1=kind) -> RET 字符串 id ----
+    l.list_display = base + a.pos();
+    a.sub_sp(48);
+    a.store_sp(0, A0);
+    a.store_sp(8, A1);
+    rcall!(RtLabel::ListLen);
+    a.store_sp(16, RET);
+    a.clear_r(T0);
+    a.store_sp(24, T0);
+    a.mov_imm64(T0, STR_LBRACKET as u64);
+    a.store_sp(32, T0);
+    let list_display_loop = a.pos();
+    a.load_sp(T3, 24);
+    a.load_sp(T4, 16);
+    a.cmp_rr(T3, T4);
+    let list_display_done = a.jcc(Cond::Uge);
+    a.test_rr(T3, T3);
+    let list_display_first = a.jcc(Cond::Eq);
+    a.mov_imm32(A0, 2);
+    a.load_sp(A1, 32);
+    a.mov_imm32(A2, 2);
+    a.mov_imm64(A3, STR_COMMA_SPACE as u64);
+    rcall!(RtLabel::Cat);
+    a.store_sp(32, RET);
+    let list_display_sep_done = a.pos();
+    a.patch_branch(list_display_first, list_display_sep_done as i64);
+    a.load_sp(A0, 0);
+    a.load_sp(A1, 24);
+    rcall!(RtLabel::ListGet);
+    a.store_sp(40, RET);
+    a.load_sp(T3, 8);
+    a.cmp_imm(T3, 5);
+    let list_display_not_int = a.jcc(Cond::Ne);
+    a.load_sp(A0, 40);
+    rcall!(RtLabel::I64ToStr);
+    a.store_sp(40, RET);
+    let list_display_item_int_ready = a.jmp();
+    let list_display_not_int_pos = a.pos();
+    a.patch_branch(list_display_not_int, list_display_not_int_pos as i64);
+    a.load_sp(T3, 8);
+    a.cmp_imm(T3, 7);
+    let list_display_not_bytes = a.jcc(Cond::Ne);
+    a.load_sp(A0, 40);
+    rcall!(RtLabel::BytesDisplay);
+    a.store_sp(40, RET);
+    let list_display_item_ready = a.jmp();
+    let list_display_item_ready_pos = a.pos();
+    a.patch_branch(list_display_item_int_ready, list_display_item_ready_pos as i64);
+    a.patch_branch(list_display_item_ready, list_display_item_ready_pos as i64);
+    a.patch_branch(list_display_not_bytes, list_display_item_ready_pos as i64);
+    a.mov_imm32(A0, 2);
+    a.load_sp(A1, 32);
+    a.mov_imm32(A2, 2);
+    a.load_sp(A3, 40);
+    rcall!(RtLabel::Cat);
+    a.store_sp(32, RET);
+    a.load_sp(T3, 24);
+    a.inc_r(T3);
+    a.store_sp(24, T3);
+    let list_display_back = a.jmp();
+    a.patch_branch(list_display_back, list_display_loop as i64);
+    let list_display_done_pos = a.pos();
+    a.patch_branch(list_display_done, list_display_done_pos as i64);
+    a.mov_imm32(A0, 2);
+    a.load_sp(A1, 32);
+    a.mov_imm32(A2, 2);
+    a.mov_imm64(A3, STR_RBRACKET as u64);
+    rcall!(RtLabel::Cat);
+    a.add_sp(48);
+    a.ret();
+
+    // ---- rt_map_display(A0=map_id, A1=value_kind) -> RET 字符串 id ----
+    l.map_display = base + a.pos();
+    a.sub_sp(112);
+    a.store_sp(0, A0);
+    a.store_sp(8, A1);
+    rcall!(RtLabel::MapKeys);
+    a.store_sp(16, RET);
+    a.mov_rr(A0, RET);
+    rcall!(RtLabel::ListLen);
+    a.store_sp(24, RET);
+    a.clear_r(T0);
+    a.store_sp(32, T0);
+    a.mov_imm64(T0, STR_LBRACE as u64);
+    a.store_sp(40, T0);
+    let map_display_loop = a.pos();
+    a.load_sp(T3, 32);
+    a.load_sp(T4, 24);
+    a.cmp_rr(T3, T4);
+    let map_display_done = a.jcc(Cond::Uge);
+    a.test_rr(T3, T3);
+    let map_display_first = a.jcc(Cond::Eq);
+    a.mov_imm32(A0, 2);
+    a.load_sp(A1, 40);
+    a.mov_imm32(A2, 2);
+    a.mov_imm64(A3, STR_COMMA_SPACE as u64);
+    rcall!(RtLabel::Cat);
+    a.store_sp(40, RET);
+    let map_display_sep_done = a.pos();
+    a.patch_branch(map_display_first, map_display_sep_done as i64);
+    a.load_sp(A0, 16);
+    a.load_sp(A1, 32);
+    rcall!(RtLabel::ListGet);
+    a.store_sp(48, RET);
+    a.load_sp(A0, 0);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T5, T0, A0, 3);
+    a.store_sp(96, T5);
+    a.load_base(T3, T5, 0);
+    a.store_sp(56, T3);
+    a.clear_r(T3);
+    a.store_sp(64, T3);
+    let map_search_loop = a.pos();
+    a.load_sp(T3, 64);
+    a.load_sp(T4, 56);
+    a.cmp_rr(T3, T4);
+    let map_search_not_found = a.jcc(Cond::Uge);
+    a.load_sp(T5, 96);
+    a.mov_imm32(T0, 16);
+    a.add_rr(T5, T0);
+    a.load_sp(T3, 64);
+    a.mov_imm32(T0, 24);
+    a.imul_rr(T3, T0);
+    a.add_rr(T5, T3);
+    a.store_sp(88, T5);
+    a.load_base(T3, T5, 0);
+    a.load_base(T4, T5, 8);
+    a.cmp_imm(T3, 1);
+    let map_key_is_str = a.jcc(Cond::Eq);
+    a.cmp_imm(T3, 0);
+    let map_key_is_int = a.jcc(Cond::Eq);
+    a.mov_imm32(A0, 1);
+    a.mov_rr(A1, T4);
+    rcall!(RtLabel::ToStr);
+    a.store_sp(80, RET);
+    let map_key_done_bool = a.jmp();
+    let map_key_int_pos = a.pos();
+    a.patch_branch(map_key_is_int, map_key_int_pos as i64);
+    a.mov_rr(A0, T4);
+    rcall!(RtLabel::I64ToStr);
+    a.store_sp(80, RET);
+    let map_key_done_int = a.jmp();
+    let map_key_str_pos = a.pos();
+    a.patch_branch(map_key_is_str, map_key_str_pos as i64);
+    a.store_sp(80, T4);
+    let map_key_done = a.pos();
+    a.patch_branch(map_key_done_bool, map_key_done as i64);
+    a.patch_branch(map_key_done_int, map_key_done as i64);
+    a.load_sp(A0, 80);
+    a.load_sp(A1, 48);
+    rcall!(RtLabel::StrEq);
+    a.test_rr(RET, RET);
+    let map_search_found = a.jcc(Cond::Ne);
+    a.load_sp(T3, 64);
+    a.inc_r(T3);
+    a.store_sp(64, T3);
+    let map_search_back = a.jmp();
+    a.patch_branch(map_search_back, map_search_loop as i64);
+    let map_search_not_found_pos = a.pos();
+    a.patch_branch(map_search_not_found, map_search_not_found_pos as i64);
+    a.clear_r(T3);
+    a.store_sp(72, T3);
+    let map_search_done = a.jmp();
+    let map_search_found_pos = a.pos();
+    a.patch_branch(map_search_found, map_search_found_pos as i64);
+    a.load_sp(T5, 88);
+    a.load_base(T3, T5, 16);
+    a.store_sp(72, T3);
+    let map_search_done_pos = a.pos();
+    a.patch_branch(map_search_done, map_search_done_pos as i64);
+    a.mov_imm32(A0, 2);
+    a.load_sp(A1, 40);
+    a.mov_imm32(A2, 2);
+    a.load_sp(A3, 48);
+    rcall!(RtLabel::Cat);
+    a.store_sp(40, RET);
+    a.mov_imm32(A0, 2);
+    a.load_sp(A1, 40);
+    a.mov_imm32(A2, 2);
+    a.mov_imm64(A3, STR_COLON_SPACE as u64);
+    rcall!(RtLabel::Cat);
+    a.store_sp(40, RET);
+    a.load_sp(T3, 8);
+    a.cmp_imm(T3, 12);
+    let map_display_not_int = a.jcc(Cond::Ne);
+    a.load_sp(A0, 72);
+    rcall!(RtLabel::I64ToStr);
+    a.store_sp(104, RET);
+    let map_display_value_ready = a.jmp();
+    let map_display_not_int_pos = a.pos();
+    a.patch_branch(map_display_not_int, map_display_not_int_pos as i64);
+    a.load_sp(T3, 72);
+    a.store_sp(104, T3);
+    let map_display_value_ready_pos = a.pos();
+    a.patch_branch(map_display_value_ready, map_display_value_ready_pos as i64);
+    a.mov_imm32(A0, 2);
+    a.load_sp(A1, 40);
+    a.mov_imm32(A2, 2);
+    a.load_sp(A3, 104);
+    rcall!(RtLabel::Cat);
+    a.store_sp(40, RET);
+    a.load_sp(T3, 32);
+    a.inc_r(T3);
+    a.store_sp(32, T3);
+    let map_display_back = a.jmp();
+    a.patch_branch(map_display_back, map_display_loop as i64);
+    let map_display_done_pos = a.pos();
+    a.patch_branch(map_display_done, map_display_done_pos as i64);
+    a.mov_imm32(A0, 2);
+    a.load_sp(A1, 40);
+    a.mov_imm32(A2, 2);
+    a.mov_imm64(A3, STR_RBRACE as u64);
+    rcall!(RtLabel::Cat);
+    a.add_sp(112);
     a.ret();
 
     // ---- rt_list_get(A0=id, A1=index) -> RET element ----
@@ -2479,6 +3407,207 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.mov_imm64(A1, 16);
     rcall!(RtLabel::StrNew);
     a.add_sp(16);
+    a.ret();
+
+    // ---- rt_json_convert(A0=tag, A1=value) -> RET=json_id ----
+    l.json_convert = base + a.pos();
+    a.sub_sp(16);
+    a.store_sp(0, A1);
+    a.cmp_imm(A0, 0);
+    let jc_int = a.jcc(Cond::Eq);
+    a.cmp_imm(A0, 1);
+    let jc_bool = a.jcc(Cond::Eq);
+    a.cmp_imm(A0, 2);
+    let jc_str = a.jcc(Cond::Eq);
+    a.cmp_imm(A0, 4);
+    let jc_bytes = a.jcc(Cond::Eq);
+    a.cmp_imm(A0, 5);
+    let jc_list = a.jcc(Cond::Eq);
+    a.cmp_imm(A0, 6);
+    let jc_strlist = a.jcc(Cond::Eq);
+    a.cmp_imm(A0, 7);
+    let jc_byteslist = a.jcc(Cond::Eq);
+    a.cmp_imm(A0, 14);
+    let jc_json = a.jcc(Cond::Eq);
+    let jc_bad = a.jmp();
+    a.patch_branch(jc_bad, l.panic_invalid as i64 - base as i64);
+
+    let jc_int_pos = a.pos();
+    a.patch_branch(jc_int, jc_int_pos as i64);
+    a.mov_imm32(A0, 2);
+    a.load_sp(A1, 0);
+    rcall!(RtLabel::JsonMake);
+    a.add_sp(16);
+    a.ret();
+
+    let jc_bool_pos = a.pos();
+    a.patch_branch(jc_bool, jc_bool_pos as i64);
+    a.mov_imm32(A0, 1);
+    a.load_sp(A1, 0);
+    rcall!(RtLabel::JsonMake);
+    a.add_sp(16);
+    a.ret();
+
+    let jc_str_pos = a.pos();
+    a.patch_branch(jc_str, jc_str_pos as i64);
+    a.mov_imm32(A0, 3);
+    a.load_sp(A1, 0);
+    rcall!(RtLabel::JsonMake);
+    a.add_sp(16);
+    a.ret();
+
+    let jc_bytes_pos = a.pos();
+    a.patch_branch(jc_bytes, jc_bytes_pos as i64);
+    a.load_sp(A0, 0);
+    rcall!(RtLabel::BytesDisplay);
+    a.mov_rr(A1, RET);
+    a.mov_imm32(A0, 3);
+    rcall!(RtLabel::JsonMake);
+    a.add_sp(16);
+    a.ret();
+
+    let jc_list_pos = a.pos();
+    a.patch_branch(jc_list, jc_list_pos as i64);
+    a.load_sp(A0, 0);
+    a.mov_imm32(A1, 5);
+    rcall!(RtLabel::JsonFromList);
+    a.add_sp(16);
+    a.ret();
+
+    let jc_strlist_pos = a.pos();
+    a.patch_branch(jc_strlist, jc_strlist_pos as i64);
+    a.load_sp(A0, 0);
+    a.mov_imm32(A1, 6);
+    rcall!(RtLabel::JsonFromList);
+    a.add_sp(16);
+    a.ret();
+
+    let jc_byteslist_pos = a.pos();
+    a.patch_branch(jc_byteslist, jc_byteslist_pos as i64);
+    a.load_sp(A0, 0);
+    a.mov_imm32(A1, 7);
+    rcall!(RtLabel::JsonFromList);
+    a.add_sp(16);
+    a.ret();
+
+    let jc_json_pos = a.pos();
+    a.patch_branch(jc_json, jc_json_pos as i64);
+    a.load_sp(RET, 0);
+    a.add_sp(16);
+    a.ret();
+
+    // ---- rt_json_from_list(A0=list_id, A1=kind) -> RET json array id ----
+    l.json_from_list = base + a.pos();
+    a.sub_sp(64);
+    a.store_sp(0, A0);
+    a.store_sp(8, A1);
+    rcall!(RtLabel::ListLen);
+    a.store_sp(16, RET);
+    a.mov_rr(A0, SP);
+    a.clear_r(A1);
+    rcall!(RtLabel::StrNew);
+    a.store_sp(24, RET);
+    a.clear_r(T0);
+    a.store_sp(32, T0);
+    let jl_loop = a.pos();
+    a.load_sp(T3, 32);
+    a.load_sp(T4, 16);
+    a.cmp_rr(T3, T4);
+    let jl_done = a.jcc(Cond::Uge);
+    a.load_sp(A0, 0);
+    a.load_sp(A1, 32);
+    rcall!(RtLabel::ListGet);
+    a.store_sp(40, RET);
+    a.load_sp(T3, 8);
+    a.cmp_imm(T3, 5);
+    let jl_not_int = a.jcc(Cond::Ne);
+    a.mov_imm32(A0, 2);
+    a.load_sp(A1, 40);
+    rcall!(RtLabel::JsonMake);
+    a.store_sp(48, RET);
+    let jl_int_done = a.jmp();
+    let jl_not_int_pos = a.pos();
+    a.patch_branch(jl_not_int, jl_not_int_pos as i64);
+    a.load_sp(T3, 8);
+    a.cmp_imm(T3, 6);
+    let jl_not_str = a.jcc(Cond::Ne);
+    a.mov_imm32(A0, 3);
+    a.load_sp(A1, 40);
+    rcall!(RtLabel::JsonMake);
+    a.store_sp(48, RET);
+    let jl_str_done = a.jmp();
+    let jl_not_str_pos = a.pos();
+    a.patch_branch(jl_not_str, jl_not_str_pos as i64);
+    a.load_sp(A0, 40);
+    rcall!(RtLabel::BytesDisplay);
+    a.mov_rr(A1, RET);
+    a.mov_imm32(A0, 3);
+    rcall!(RtLabel::JsonMake);
+    a.store_sp(48, RET);
+    let jl_ready_pos = a.pos();
+    a.patch_branch(jl_int_done, jl_ready_pos as i64);
+    a.patch_branch(jl_str_done, jl_ready_pos as i64);
+    a.load_sp(A0, 24);
+    a.load_sp(A1, 48);
+    rcall!(RtLabel::ListPush);
+    a.load_sp(T3, 32);
+    a.inc_r(T3);
+    a.store_sp(32, T3);
+    let jl_back = a.jmp();
+    a.patch_branch(jl_back, jl_loop as i64);
+    let jl_done_pos = a.pos();
+    a.patch_branch(jl_done, jl_done_pos as i64);
+    a.load_sp(A1, 24);
+    a.mov_imm32(A0, 4);
+    rcall!(RtLabel::JsonMake);
+    a.add_sp(64);
+    a.ret();
+
+    // ---- rt_json_set(A0=json_id, A1=key_tag, A2=key, A3=json_value_id) ----
+    l.json_set = base + a.pos();
+    a.sub_sp(48);
+    a.store_sp(0, A0);
+    a.store_sp(8, A1);
+    a.store_sp(16, A2);
+    a.store_sp(24, A3);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T5, T0, A0, 3);
+    a.load_base(T2, T5, 0);
+    a.cmp_imm(T2, 5);
+    let jset_not_obj = a.jcc(Cond::Ne);
+    a.patch_branch(jset_not_obj, l.panic_invalid as i64 - base as i64);
+    a.load_base(T3, T5, 8);
+    a.store_sp(32, T3);
+    a.load_sp(T3, 8);
+    a.cmp_imm(T3, 1);
+    let jset_str_key = a.jcc(Cond::Eq);
+    a.cmp_imm(T3, 0);
+    let jset_int_key = a.jcc(Cond::Eq);
+    a.mov_imm32(A0, 1);
+    a.load_sp(A1, 16);
+    rcall!(RtLabel::ToStr);
+    a.store_sp(40, RET);
+    let jset_key_bool_done = a.jmp();
+    let jset_int_pos = a.pos();
+    a.patch_branch(jset_int_key, jset_int_pos as i64);
+    a.load_sp(A0, 16);
+    rcall!(RtLabel::I64ToStr);
+    a.store_sp(40, RET);
+    let jset_key_int_done = a.jmp();
+    let jset_str_pos = a.pos();
+    a.patch_branch(jset_str_key, jset_str_pos as i64);
+    a.load_sp(T3, 16);
+    a.store_sp(40, T3);
+    let jset_key_done = a.pos();
+    a.patch_branch(jset_key_bool_done, jset_key_done as i64);
+    a.patch_branch(jset_key_int_done, jset_key_done as i64);
+    a.load_sp(A0, 32);
+    a.mov_imm32(A1, 1);
+    a.load_sp(A2, 40);
+    a.load_sp(A3, 24);
+    rcall!(RtLabel::MapSet);
+    a.clear_r(RET);
+    a.add_sp(48);
     a.ret();
 
     // ---- rt_json_skip_ws ----
@@ -4880,6 +6009,19 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     l.os_read = base + a.pos();
     abi.emit_read_stdin(&mut a, base, img, rt);
 
+    l.os_fs_exists = base + a.pos();
+    abi.emit_fs_exists(&mut a, base, img, rt);
+    l.os_fs_mkdir = base + a.pos();
+    abi.emit_fs_mkdir(&mut a, base, img, rt);
+    l.os_fs_remove = base + a.pos();
+    abi.emit_fs_remove(&mut a, base, img, rt);
+    l.os_fs_read_file = base + a.pos();
+    abi.emit_fs_read_file(&mut a, base, img, rt);
+    l.os_fs_write_file = base + a.pos();
+    abi.emit_fs_write_file(&mut a, base, img, rt);
+    l.os_fs_list_dir = base + a.pos();
+    abi.emit_fs_list_dir(&mut a, base, img, rt);
+
     // ---- rt_testing_seed(A0=seed)：仅测试模式使用的可复现随机数 ----
     l.testing_seed = base + a.pos();
     a.mov_rr(T3, A0);
@@ -5208,6 +6350,380 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     rcall!(RtLabel::StrNew);
     a.ret();
 
+    // ---- rt_io_args() -> RET 字符串列表 id ----
+    l.io_args = base + a.pos();
+    a.sub_sp(2096);
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.load_base(T1, T0, OFF_ARGC as i32);
+    a.load_base(T2, T0, OFF_ARGV as i32);
+    a.store_sp(8, T1);
+    a.store_sp(16, T2);
+    a.mov_rr(A0, SP);
+    a.mov_imm64(A1, 0);
+    rcall!(RtLabel::StrNew);
+    a.store_sp(0, RET);
+    a.test_rr(T1, T1);
+    let win_args = a.jcc(Cond::Lt);
+
+    // Unix/macOS: argv[1..argc]
+    a.mov_imm32(T3, 1);
+    a.store_sp(24, T3);
+    let args_loop = a.pos();
+    a.load_sp(T3, 24);
+    a.load_sp(T2, 8);
+    a.cmp_rr(T3, T2);
+    let args_done = a.jcc(Cond::Uge);
+    a.load_sp(T4, 16);
+    a.mov_rr(T5, T3);
+    a.mov_imm32(T2, 8);
+    a.imul_rr(T5, T2);
+    a.add_rr(T4, T5);
+    a.load_base(T4, T4, 0);
+    a.store_sp(32, T4);
+    a.mov_rr(T5, T4);
+    a.clear_r(T6);
+    let arg_len_loop = a.pos();
+    a.load_u8(T7, T5, 0);
+    a.test_rr(T7, T7);
+    let arg_len_done = a.jcc(Cond::Eq);
+    a.inc_r(T5);
+    a.inc_r(T6);
+    let arg_len_back = a.jmp();
+    a.patch_branch(arg_len_back, arg_len_loop as i64);
+    let arg_len_end = a.pos();
+    a.patch_branch(arg_len_done, arg_len_end as i64);
+    a.load_sp(A0, 32);
+    a.mov_rr(A1, T6);
+    rcall!(RtLabel::StrNew);
+    a.mov_rr(A1, RET);
+    a.load_sp(A0, 0);
+    rcall!(RtLabel::ListPush);
+    a.load_sp(T3, 24);
+    a.inc_r(T3);
+    a.store_sp(24, T3);
+    let args_back = a.jmp();
+    a.patch_branch(args_back, args_loop as i64);
+    let args_end = a.pos();
+    a.patch_branch(args_done, args_end as i64);
+    a.load_sp(RET, 0);
+    a.add_sp(2096);
+    a.ret();
+
+    // Windows: 解析 GetCommandLineA 的命令行文本
+    let win_args_pos = a.pos();
+    a.patch_branch(win_args, win_args_pos as i64);
+    a.mov_imm32(T0, 1);
+    a.store_sp(2080, T0);
+    let win_skip = a.pos();
+    a.load_sp(T3, 8);
+    a.load_u8(T4, T3, 0);
+    a.test_rr(T4, T4);
+    let win_done = a.jcc(Cond::Eq);
+    a.cmp_imm(T4, b' ' as i32);
+    let win_space = a.jcc(Cond::Eq);
+    a.cmp_imm(T4, b'\t' as i32);
+    let win_tab = a.jcc(Cond::Eq);
+    let win_token_start = a.jmp();
+    let win_space_pos = a.pos();
+    a.patch_branch(win_space, win_space_pos as i64);
+    a.patch_branch(win_tab, win_space_pos as i64);
+    a.load_sp(T3, 8);
+    a.inc_r(T3);
+    a.store_sp(8, T3);
+    let win_skip_back = a.jmp();
+    a.patch_branch(win_skip_back, win_skip as i64);
+    let win_token_pos = a.pos();
+    a.patch_branch(win_token_start, win_token_pos as i64);
+    a.clear_r(T5);
+    a.store_sp(16, T5);
+    a.store_sp(24, T5);
+    let win_token_loop = a.pos();
+    a.load_sp(T3, 8);
+    a.load_u8(T4, T3, 0);
+    a.test_rr(T4, T4);
+    let win_eof = a.jcc(Cond::Eq);
+    a.cmp_imm(T4, b'"' as i32);
+    let win_quote = a.jcc(Cond::Eq);
+    a.load_sp(T5, 24);
+    a.test_rr(T5, T5);
+    let win_in_quote = a.jcc(Cond::Ne);
+    a.cmp_imm(T4, b' ' as i32);
+    let win_sep_space = a.jcc(Cond::Eq);
+    a.cmp_imm(T4, b'\t' as i32);
+    let win_sep_tab = a.jcc(Cond::Eq);
+    let win_append_pos = a.pos();
+    a.patch_branch(win_in_quote, win_append_pos as i64);
+    a.load_sp(T5, 16);
+    a.mov_rr(T3, SP);
+    a.mov_imm32(T6, 32);
+    a.add_rr(T3, T6);
+    a.add_rr(T3, T5);
+    a.store_byte(T3, 0, T4);
+    a.inc_r(T5);
+    a.store_sp(16, T5);
+    a.load_sp(T3, 8);
+    a.inc_r(T3);
+    a.store_sp(8, T3);
+    let win_append_back = a.jmp();
+    a.patch_branch(win_append_back, win_token_loop as i64);
+    let win_quote_pos = a.pos();
+    a.patch_branch(win_quote, win_quote_pos as i64);
+    a.load_sp(T5, 24);
+    a.mov_imm32(T6, 1);
+    a.xor_rr(T5, T6);
+    a.store_sp(24, T5);
+    a.load_sp(T3, 8);
+    a.inc_r(T3);
+    a.store_sp(8, T3);
+    let win_quote_back = a.jmp();
+    a.patch_branch(win_quote_back, win_token_loop as i64);
+    let win_delim_pos = a.pos();
+    a.patch_branch(win_sep_space, win_delim_pos as i64);
+    a.patch_branch(win_sep_tab, win_delim_pos as i64);
+    a.load_sp(T3, 8);
+    a.inc_r(T3);
+    a.store_sp(8, T3);
+    let win_to_push = a.jmp();
+    let win_push_pos = a.pos();
+    a.patch_branch(win_eof, win_push_pos as i64);
+    a.patch_branch(win_to_push, win_push_pos as i64);
+    a.mov_rr(A0, SP);
+    a.mov_imm32(T3, 32);
+    a.add_rr(A0, T3);
+    a.load_sp(A1, 16);
+    rcall!(RtLabel::StrNew);
+    a.mov_rr(T2, RET);
+    a.load_sp(T3, 2080);
+    a.test_rr(T3, T3);
+    let win_skip_first = a.jcc(Cond::Ne);
+    a.mov_rr(A1, T2);
+    a.load_sp(A0, 0);
+    rcall!(RtLabel::ListPush);
+    let win_pushed = a.jmp();
+    let win_skip_first_pos = a.pos();
+    a.patch_branch(win_skip_first, win_skip_first_pos as i64);
+    a.clear_r(T0);
+    a.store_sp(2080, T0);
+    let win_after_token = a.pos();
+    a.patch_branch(win_pushed, win_after_token as i64);
+    let win_continue = a.jmp();
+    a.patch_branch(win_continue, win_skip as i64);
+    let win_done_pos = a.pos();
+    a.patch_branch(win_done, win_done_pos as i64);
+    a.load_sp(RET, 0);
+    a.add_sp(2096);
+    a.ret();
+
+    // ---- rt_fs_path(A0=str_id) -> RET NUL 结尾路径缓冲区 ----
+    l.fs_path = base + a.pos();
+    a.mov_rr(T7, A0);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T5, T0, T7, 3);
+    lea_data(&mut a, base, img, T0, rt.str_lens_off);
+    a.load_indexed(T2, T0, T7, 3);
+    a.cmp_imm(T2, 4095);
+    let path_too_long = a.jcc(Cond::Uge);
+    a.patch_branch(path_too_long, l.panic_invalid as i64 - base as i64);
+    lea_data(&mut a, base, img, T6, rt.fs_path_off);
+    a.mov_rr(T4, T2);
+    a.copy_bytes(T6, T5, T4);
+    lea_data(&mut a, base, img, T0, rt.fs_path_off);
+    a.add_rr(T0, T2);
+    a.clear_r(T1);
+    a.store_byte(T0, 0, T1);
+    lea_data(&mut a, base, img, RET, rt.fs_path_off);
+    a.ret();
+
+    // ---- rt_fs_exists(A0=str_id) -> RET（0/1） ----
+    l.fs_exists = base + a.pos();
+    rcall!(RtLabel::FsPath);
+    a.mov_rr(A0, RET);
+    rcall!(RtLabel::OsFsExists);
+    a.ret();
+
+    // ---- rt_fs_mkdir(A0=str_id) -> RET=unit ----
+    l.fs_mkdir = base + a.pos();
+    rcall!(RtLabel::FsPath);
+    a.mov_rr(A0, RET);
+    rcall!(RtLabel::OsFsMkdir);
+    a.test_rr(RET, RET);
+    let mkdir_bad = a.jcc(Cond::Ne);
+    a.patch_branch(mkdir_bad, l.panic_invalid as i64 - base as i64);
+    a.clear_r(RET);
+    a.ret();
+
+    // ---- rt_fs_remove(A0=str_id) -> RET=unit ----
+    l.fs_remove = base + a.pos();
+    rcall!(RtLabel::FsPath);
+    a.mov_rr(A0, RET);
+    rcall!(RtLabel::OsFsRemove);
+    a.test_rr(RET, RET);
+    let remove_bad = a.jcc(Cond::Ne);
+    a.patch_branch(remove_bad, l.panic_invalid as i64 - base as i64);
+    a.clear_r(RET);
+    a.ret();
+
+    // ---- rt_fs_read(A0=str_id) -> RET 文件内容 id ----
+    l.fs_read = base + a.pos();
+    rcall!(RtLabel::FsPath);
+    a.mov_rr(T3, RET);
+    lea_data(&mut a, base, img, A1, rt.file_buf_off);
+    a.mov_rr(A0, T3);
+    a.mov_imm32(A2, 32768);
+    rcall!(RtLabel::OsFsReadFile);
+    a.test_rr(RET, RET);
+    let read_bad = a.jcc(Cond::Lt);
+    a.patch_branch(read_bad, l.panic_invalid as i64 - base as i64);
+    a.mov_rr(A1, RET);
+    lea_data(&mut a, base, img, A0, rt.file_buf_off);
+    rcall!(RtLabel::StrNew);
+    a.ret();
+
+    // ---- rt_fs_write(A0=path_id, A1=data_id, A2=append) -> RET=bytes written ----
+    l.fs_write = base + a.pos();
+    a.sub_sp(32);
+    a.store_sp(0, A1);
+    a.store_sp(8, A2);
+    rcall!(RtLabel::FsPath);
+    a.mov_rr(T3, RET);
+    a.load_sp(T4, 0);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T5, T0, T4, 3);
+    lea_data(&mut a, base, img, T0, rt.str_lens_off);
+    a.load_indexed(T6, T0, T4, 3);
+    a.store_sp(16, T6);
+    a.mov_rr(A0, T3);
+    a.mov_rr(A1, T5);
+    a.mov_rr(A2, T6);
+    a.load_sp(A3, 8);
+    rcall!(RtLabel::OsFsWriteFile);
+    a.test_rr(RET, RET);
+    let write_bad = a.jcc(Cond::Ne);
+    a.patch_branch(write_bad, l.panic_invalid as i64 - base as i64);
+    a.load_sp(RET, 16);
+    a.add_sp(32);
+    a.ret();
+
+    // ---- rt_fs_list_dir(A0=path_id) -> RET=排序后的字符串列表 id ----
+    l.fs_list_dir = base + a.pos();
+    a.sub_sp(96);
+    rcall!(RtLabel::FsPath);
+    a.mov_rr(T3, RET);
+    lea_data(&mut a, base, img, A1, rt.file_buf_off);
+    a.mov_rr(A0, T3);
+    a.mov_imm32(A2, 32768);
+    rcall!(RtLabel::OsFsListDir);
+    a.test_rr(RET, RET);
+    let list_read_bad = a.jcc(Cond::Lt);
+    a.patch_branch(list_read_bad, l.panic_invalid as i64 - base as i64);
+    a.store_sp(8, RET);
+    a.mov_rr(A0, SP);
+    a.mov_imm64(A1, 0);
+    rcall!(RtLabel::StrNew);
+    a.store_sp(16, RET);
+    a.clear_r(T3);
+    a.store_sp(24, T3);
+    let list_parse = a.pos();
+    a.load_sp(T3, 24);
+    a.load_sp(T4, 8);
+    a.cmp_rr(T3, T4);
+    let list_parse_done = a.jcc(Cond::Uge);
+    lea_data(&mut a, base, img, T5, rt.file_buf_off);
+    a.add_rr(T5, T3);
+    a.store_sp(32, T5);
+    a.mov_rr(T6, T5);
+    a.clear_r(T7);
+    let list_name_len = a.pos();
+    a.load_u8(T4, T6, 0);
+    a.test_rr(T4, T4);
+    let list_name_end = a.jcc(Cond::Eq);
+    a.inc_r(T6);
+    a.inc_r(T7);
+    let list_name_back = a.jmp();
+    a.patch_branch(list_name_back, list_name_len as i64);
+    let list_name_end_pos = a.pos();
+    a.patch_branch(list_name_end, list_name_end_pos as i64);
+    a.mov_rr(T4, T7);
+    a.store_sp(40, T4);
+    a.load_sp(A0, 32);
+    a.mov_rr(A1, T7);
+    rcall!(RtLabel::StrNew);
+    a.mov_rr(A1, RET);
+    a.load_sp(A0, 16);
+    rcall!(RtLabel::ListPush);
+    a.load_sp(T3, 24);
+    a.load_sp(T4, 40);
+    a.add_rr(T3, T4);
+    a.inc_r(T3);
+    a.store_sp(24, T3);
+    let list_parse_back = a.jmp();
+    a.patch_branch(list_parse_back, list_parse as i64);
+    let list_parse_end = a.pos();
+    a.patch_branch(list_parse_done, list_parse_end as i64);
+    a.load_sp(A0, 16);
+    rcall!(RtLabel::ListLen);
+    a.store_sp(40, RET);
+    a.clear_r(T3);
+    a.store_sp(48, T3);
+    let list_sort_outer = a.pos();
+    a.load_sp(T3, 48);
+    a.load_sp(T4, 40);
+    a.cmp_rr(T3, T4);
+    let list_sort_done = a.jcc(Cond::Uge);
+    a.clear_r(T3);
+    a.store_sp(56, T3);
+    let list_sort_inner = a.pos();
+    a.load_sp(T3, 56);
+    a.load_sp(T4, 40);
+    a.mov_imm32(T5, 1);
+    a.sub_rr(T4, T5);
+    a.load_sp(T5, 48);
+    a.sub_rr(T4, T5);
+    a.cmp_rr(T3, T4);
+    let list_sort_inner_done = a.jcc(Cond::Uge);
+    a.load_sp(A0, 16);
+    a.load_sp(A1, 56);
+    rcall!(RtLabel::ListGet);
+    a.store_sp(64, RET);
+    a.load_sp(A0, 16);
+    a.load_sp(A1, 56);
+    a.inc_r(A1);
+    rcall!(RtLabel::ListGet);
+    a.store_sp(72, RET);
+    a.load_sp(A0, 64);
+    a.load_sp(A1, 72);
+    rcall!(RtLabel::StrCmp);
+    a.cmp_imm(RET, 0);
+    let list_no_swap = a.jcc(Cond::Le);
+    a.load_sp(A0, 16);
+    a.load_sp(A1, 56);
+    a.load_sp(A2, 72);
+    rcall!(RtLabel::ListSet);
+    a.load_sp(A0, 16);
+    a.load_sp(A1, 56);
+    a.inc_r(A1);
+    a.load_sp(A2, 64);
+    rcall!(RtLabel::ListSet);
+    let list_after_swap = a.pos();
+    a.patch_branch(list_no_swap, list_after_swap as i64);
+    a.load_sp(T3, 56);
+    a.inc_r(T3);
+    a.store_sp(56, T3);
+    let list_sort_inner_back = a.jmp();
+    a.patch_branch(list_sort_inner_back, list_sort_inner as i64);
+    let list_sort_inner_end = a.pos();
+    a.patch_branch(list_sort_inner_done, list_sort_inner_end as i64);
+    a.load_sp(T3, 48);
+    a.inc_r(T3);
+    a.store_sp(48, T3);
+    let list_sort_outer_back = a.jmp();
+    a.patch_branch(list_sort_outer_back, list_sort_outer as i64);
+    let list_sort_end = a.pos();
+    a.patch_branch(list_sort_done, list_sort_end as i64);
+    a.load_sp(RET, 16);
+    a.add_sp(96);
+    a.ret();
+
     // ---- rt_str_len(A0=id) -> RET（UTF-8 字符数） ----
     l.str_len = base + a.pos();
     a.push(T2);
@@ -5257,9 +6773,454 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.add_sp(40);
     a.ret();
 
+    // ---- rt_task_store(A0=result) -> RET task handle ----
+    l.task_store = base + a.pos();
+    a.sub_sp(16);
+    a.store_sp(0, A0);
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.load_base(T1, T0, OFF_TASK_COUNT as i32);
+    a.cmp_imm(T1, 64);
+    let ts_full = a.jcc(Cond::Uge);
+    a.patch_branch(ts_full, l.panic_invalid as i64 - base as i64);
+    a.mov_rr(T2, T1);
+    a.mov_imm32(T0, 8);
+    a.imul_rr(T2, T0);
+    lea_data(&mut a, base, img, T3, rt.task_results_off);
+    a.add_rr(T3, T2);
+    a.load_sp(T4, 0);
+    a.store_base(T3, 0, T4);
+    a.inc_r(T1);
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.store_base(T0, OFF_TASK_COUNT as i32, T1);
+    a.mov_rr(RET, T1);
+    a.add_sp(16);
+    a.ret();
+
+    // ---- rt_task_join(A0=handle) -> RET=result ----
+    l.task_join = base + a.pos();
+    a.test_rr(A0, A0);
+    let tj_zero = a.jcc(Cond::Eq);
+    a.patch_branch(tj_zero, l.panic_invalid as i64 - base as i64);
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.load_base(T1, T0, OFF_TASK_COUNT as i32);
+    a.cmp_rr(A0, T1);
+    let tj_oob = a.jcc(Cond::Ugt);
+    a.patch_branch(tj_oob, l.panic_invalid as i64 - base as i64);
+    a.mov_imm32(T0, 1);
+    a.sub_rr(A0, T0);
+    a.mov_imm32(T0, 8);
+    a.imul_rr(A0, T0);
+    lea_data(&mut a, base, img, T1, rt.task_results_off);
+    a.add_rr(T1, A0);
+    a.load_base(RET, T1, 0);
+    a.ret();
+
+    // ---- rt_task_chan() -> RET channel id ----
+    l.task_chan = base + a.pos();
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.load_base(T1, T0, OFF_CHANNEL_COUNT as i32);
+    a.cmp_imm(T1, 16);
+    let tc_full = a.jcc(Cond::Uge);
+    a.patch_branch(tc_full, l.panic_invalid as i64 - base as i64);
+    a.inc_r(T1);
+    a.store_base(T0, OFF_CHANNEL_COUNT as i32, T1);
+    a.mov_rr(RET, T1);
+    a.ret();
+
+    // ---- rt_task_send(A0=channel, A1=value) -> RET unit ----
+    l.task_send = base + a.pos();
+    a.sub_sp(32);
+    a.store_sp(0, A0);
+    a.store_sp(8, A1);
+    a.test_rr(A0, A0);
+    let tse_zero = a.jcc(Cond::Le);
+    a.patch_branch(tse_zero, l.panic_invalid as i64 - base as i64);
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.load_base(T1, T0, OFF_CHANNEL_COUNT as i32);
+    a.cmp_rr(A0, T1);
+    let tse_oob = a.jcc(Cond::Ugt);
+    a.patch_branch(tse_oob, l.panic_invalid as i64 - base as i64);
+    a.mov_imm32(T0, 1);
+    a.sub_rr(A0, T0);
+    a.store_sp(16, A0);
+    a.mov_imm32(T0, 8);
+    a.imul_rr(A0, T0);
+    lea_data(&mut a, base, img, T1, rt.channel_len_off);
+    a.add_rr(T1, A0);
+    a.load_base(T2, T1, 0);
+    a.cmp_imm(T2, 64);
+    let tse_full = a.jcc(Cond::Uge);
+    a.patch_branch(tse_full, l.panic_invalid as i64 - base as i64);
+    a.mov_rr(T4, T2);
+    a.mov_imm32(T0, 8);
+    a.imul_rr(T4, T0);
+    a.mov_rr(T5, A0);
+    a.mov_imm32(T0, 512);
+    a.imul_rr(T5, T0);
+    lea_data(&mut a, base, img, T3, rt.channel_buf_off);
+    a.add_rr(T3, T5);
+    a.add_rr(T3, T4);
+    a.load_sp(T6, 8);
+    a.store_base(T3, 0, T6);
+    a.inc_r(T2);
+    a.store_base(T1, 0, T2);
+    a.clear_r(RET);
+    a.add_sp(32);
+    a.ret();
+
+    // ---- rt_task_recv(A0=channel) -> RET value ----
+    l.task_recv = base + a.pos();
+    a.test_rr(A0, A0);
+    let trc_zero = a.jcc(Cond::Le);
+    a.patch_branch(trc_zero, l.panic_invalid as i64 - base as i64);
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.load_base(T1, T0, OFF_CHANNEL_COUNT as i32);
+    a.cmp_rr(A0, T1);
+    let trc_oob = a.jcc(Cond::Ugt);
+    a.patch_branch(trc_oob, l.panic_invalid as i64 - base as i64);
+    a.mov_imm32(T0, 1);
+    a.sub_rr(A0, T0);
+    a.mov_rr(T2, A0);
+    a.mov_imm32(T0, 8);
+    a.imul_rr(T2, T0);
+    lea_data(&mut a, base, img, T3, rt.channel_read_off);
+    a.add_rr(T3, T2);
+    a.load_base(T4, T3, 0);
+    lea_data(&mut a, base, img, T5, rt.channel_len_off);
+    a.add_rr(T5, T2);
+    a.load_base(T6, T5, 0);
+    a.cmp_rr(T4, T6);
+    let trc_empty = a.jcc(Cond::Uge);
+    a.patch_branch(trc_empty, l.panic_invalid as i64 - base as i64);
+    a.mov_rr(T7, T4);
+    a.mov_imm32(T0, 8);
+    a.imul_rr(T7, T0);
+    a.mov_imm32(T0, 512);
+    a.imul_rr(A0, T0);
+    lea_data(&mut a, base, img, T6, rt.channel_buf_off);
+    a.add_rr(T6, A0);
+    a.add_rr(T6, T7);
+    a.load_base(RET, T6, 0);
+    a.inc_r(T4);
+    a.store_base(T3, 0, T4);
+    a.ret();
+
+    // ---- 原生系统线程任务运行时 ----
+    l.task_alloc = base + a.pos();
+    lea_data(&mut a, base, img, T5, rt.channel_lock_off);
+    let talloc_lock = a.pos();
+    a.mov_imm32(T6, 1);
+    a.atomic_xchg_mem(T6, T5, 0);
+    a.test_rr(T6, T6);
+    let talloc_acquired = a.jcc(Cond::Eq);
+    let talloc_lock_back = a.jmp();
+    a.patch_branch(talloc_lock_back, talloc_lock as i64);
+    let talloc_acquired_pos = a.pos();
+    a.patch_branch(talloc_acquired, talloc_acquired_pos as i64);
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.load_base(T1, T0, OFF_TASK_COUNT as i32);
+    a.cmp_imm(T1, 8);
+    let talloc_full = a.jcc(Cond::Uge);
+    a.patch_branch(talloc_full, l.panic_invalid as i64 - base as i64);
+    a.mov_rr(T2, T1);
+    a.inc_r(T1);
+    a.store_base(T0, OFF_TASK_COUNT as i32, T1);
+    a.clear_r(T6);
+    a.store_base(T5, 0, T6);
+    a.mov_rr(RET, T2);
+    a.ret();
+
+    l.task_entry = base + a.pos();
+    a.sub_sp(32);
+    a.store_sp(0, A0);
+    lea_data(&mut a, base, img, T0, rt.task_func_ids_off);
+    a.mov_imm32(T1, 8);
+    a.imul_rr(A0, T1);
+    a.add_rr(T0, A0);
+    a.load_base(T2, T0, 0);
+    lea_data(&mut a, base, img, T0, rt.func_entries_off);
+    a.mov_imm32(T1, 8);
+    a.imul_rr(T2, T1);
+    a.add_rr(T0, T2);
+    a.load_base(T2, T0, 0);
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.load_base(T3, T0, OFF_IMAGE_BASE as i32);
+    a.add_rr(T2, T3);
+    a.load_sp(T4, 0);
+    a.mov_imm32(T1, 48);
+    a.imul_rr(T4, T1);
+    lea_data(&mut a, base, img, T7, rt.task_args_off);
+    a.add_rr(T7, T4);
+    let arg_regs = abi.arg_regs();
+    let arg_count = abi.reg_arg_count().min(6);
+    if arg_count > 0 {
+        a.load_base(arg_regs[0], T7, 0);
+        for i in 1..arg_count {
+            a.mov_imm32(T0, 8);
+            a.add_rr(T7, T0);
+            a.load_base(arg_regs[i], T7, 0);
+        }
+    }
+    a.call_reg(T2);
+    a.load_sp(T0, 0);
+    a.mov_imm32(T1, 8);
+    a.imul_rr(T0, T1);
+    lea_data(&mut a, base, img, T2, rt.task_results_off);
+    a.add_rr(T2, T0);
+    a.store_base(T2, 0, RET);
+    lea_data(&mut a, base, img, T2, rt.task_done_off);
+    a.add_rr(T2, T0);
+    a.mov_imm32(T1, 1);
+    a.store_base(T2, 0, T1);
+    a.add_sp(32);
+    a.ret();
+
+    l.task_launch = base + a.pos();
+    abi.emit_thread_launch(&mut a, base, img, rt, l.task_entry - base);
+
+    // ---- rt_task_spawn_func(A0=func_index, A1=arg_list, A2=argc) -> RET=handle ----
+    l.task_spawn_func = base + a.pos();
+    a.sub_sp(48);
+    a.store_sp(0, A0);
+    a.store_sp(8, A1);
+    a.store_sp(16, A2);
+    let p_alloc = a.call();
+    a.patch_branch(p_alloc, l.task_alloc as i64 - base as i64);
+    a.store_sp(24, RET);
+    lea_data(&mut a, base, img, T0, rt.task_func_ids_off);
+    a.mov_imm32(T1, 8);
+    a.imul_rr(RET, T1);
+    a.add_rr(T0, RET);
+    a.load_sp(T2, 0);
+    a.store_base(T0, 0, T2);
+    a.clear_r(T0);
+    a.store_sp(32, T0);
+    let tsf_loop = a.pos();
+    a.load_sp(T1, 32);
+    a.load_sp(T2, 16);
+    a.cmp_rr(T1, T2);
+    let tsf_done = a.jcc(Cond::Uge);
+    a.load_sp(A0, 8);
+    a.mov_rr(A1, T1);
+    let p = a.call();
+    a.patch_branch(p, l.list_get as i64 - base as i64);
+    a.load_sp(T1, 32);
+    a.mov_imm32(T0, 8);
+    a.imul_rr(T1, T0);
+    a.load_sp(T2, 24);
+    a.mov_imm32(T0, 48);
+    a.imul_rr(T2, T0);
+    a.add_rr(T1, T2);
+    lea_data(&mut a, base, img, T3, rt.task_args_off);
+    a.add_rr(T3, T1);
+    a.store_base(T3, 0, RET);
+    a.load_sp(T1, 32);
+    a.inc_r(T1);
+    a.store_sp(32, T1);
+    let tsf_back = a.jmp();
+    a.patch_branch(tsf_back, tsf_loop as i64);
+    let tsf_done_pos = a.pos();
+    a.patch_branch(tsf_done, tsf_done_pos as i64);
+    a.load_sp(A0, 24);
+    let p = a.call();
+    a.patch_branch(p, l.task_launch as i64 - base as i64);
+    a.test_rr(RET, RET);
+    let tsf_fail = a.jcc(Cond::Lt);
+    a.patch_branch(tsf_fail, l.panic_invalid as i64 - base as i64);
+    a.load_sp(RET, 24);
+    a.inc_r(RET);
+    a.add_sp(48);
+    a.ret();
+
+    // ---- rt_task_join(A0=handle) -> RET=result ----
+    l.task_join = base + a.pos();
+    a.test_rr(A0, A0);
+    let tj_zero = a.jcc(Cond::Le);
+    a.patch_branch(tj_zero, l.panic_invalid as i64 - base as i64);
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.load_base(T1, T0, OFF_TASK_COUNT as i32);
+    a.cmp_rr(A0, T1);
+    let tj_oob = a.jcc(Cond::Ugt);
+    a.patch_branch(tj_oob, l.panic_invalid as i64 - base as i64);
+    a.mov_imm32(T0, 1);
+    a.sub_rr(A0, T0);
+    a.mov_imm32(T0, 8);
+    a.imul_rr(A0, T0);
+    lea_data(&mut a, base, img, T1, rt.task_done_off);
+    a.add_rr(T1, A0);
+    let tj_wait = a.pos();
+    a.load_base(T2, T1, 0);
+    a.test_rr(T2, T2);
+    let tj_spin = a.jcc(Cond::Eq);
+    a.cmp_imm(T2, 2);
+    let tj_joined = a.jcc(Cond::Eq);
+    a.patch_branch(tj_joined, l.panic_task_joined as i64 - base as i64);
+    lea_data(&mut a, base, img, T2, rt.task_results_off);
+    a.add_rr(T2, A0);
+    a.load_base(RET, T2, 0);
+    a.mov_imm32(T0, 2);
+    a.store_base(T1, 0, T0);
+    a.ret();
+    let tj_spin_pos = a.pos();
+    a.patch_branch(tj_spin, tj_spin_pos as i64);
+    a.nop();
+    let tj_spin_back = a.jmp();
+    a.patch_branch(tj_spin_back, tj_wait as i64);
+
+    // ---- rt_task_wait_all() ----
+    l.task_wait_all = base + a.pos();
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.load_base(T1, T0, OFF_TASK_COUNT as i32);
+    a.clear_r(T2);
+    let twa_loop = a.pos();
+    a.cmp_rr(T2, T1);
+    let twa_done = a.jcc(Cond::Uge);
+    a.mov_rr(T3, T2);
+    a.mov_imm32(T0, 8);
+    a.imul_rr(T3, T0);
+    lea_data(&mut a, base, img, T4, rt.task_done_off);
+    a.add_rr(T4, T3);
+    let twa_wait = a.pos();
+    a.load_base(T5, T4, 0);
+    a.test_rr(T5, T5);
+    let twa_spin = a.jcc(Cond::Eq);
+    a.mov_imm32(T0, 2);
+    a.store_base(T4, 0, T0);
+    a.inc_r(T2);
+    let twa_back = a.jmp();
+    a.patch_branch(twa_back, twa_loop as i64);
+    let twa_spin_pos = a.pos();
+    a.patch_branch(twa_spin, twa_spin_pos as i64);
+    a.nop();
+    let twa_wait_back = a.jmp();
+    a.patch_branch(twa_wait_back, twa_wait as i64);
+    let twa_done_pos = a.pos();
+    a.patch_branch(twa_done, twa_done_pos as i64);
+    a.clear_r(RET);
+    a.ret();
+
+    // ---- 线程安全通道：自旋锁保护的 FIFO ----
+    l.task_send = base + a.pos();
+    a.sub_sp(48);
+    a.store_sp(0, A0);
+    a.store_sp(8, A1);
+    a.test_rr(A0, A0);
+    let tse_zero = a.jcc(Cond::Le);
+    a.patch_branch(tse_zero, l.panic_invalid as i64 - base as i64);
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.load_base(T1, T0, OFF_CHANNEL_COUNT as i32);
+    a.cmp_rr(A0, T1);
+    let tse_oob = a.jcc(Cond::Ugt);
+    a.patch_branch(tse_oob, l.panic_invalid as i64 - base as i64);
+    lea_data(&mut a, base, img, T5, rt.channel_lock_off);
+    a.store_sp(16, T5);
+    let tse_lock = a.pos();
+    a.mov_imm32(T6, 1);
+    a.atomic_xchg_mem(T6, T5, 0);
+    a.test_rr(T6, T6);
+    let tse_acquired = a.jcc(Cond::Eq);
+    let tse_lock_back = a.jmp();
+    a.patch_branch(tse_lock_back, tse_lock as i64);
+    let tse_acquired_pos = a.pos();
+    a.patch_branch(tse_acquired, tse_acquired_pos as i64);
+    a.load_sp(A0, 0);
+    a.mov_imm32(T0, 1);
+    a.sub_rr(A0, T0);
+    a.mov_imm32(T0, 8);
+    a.imul_rr(A0, T0);
+    lea_data(&mut a, base, img, T1, rt.channel_len_off);
+    a.add_rr(T1, A0);
+    a.load_base(T2, T1, 0);
+    a.cmp_imm(T2, 64);
+    let tse_full = a.jcc(Cond::Uge);
+    a.patch_branch(tse_full, l.panic_invalid as i64 - base as i64);
+    a.mov_rr(T4, T2);
+    a.mov_imm32(T0, 8);
+    a.imul_rr(T4, T0);
+    a.mov_rr(T5, A0);
+    a.mov_imm32(T0, 512);
+    a.imul_rr(T5, T0);
+    lea_data(&mut a, base, img, T3, rt.channel_buf_off);
+    a.add_rr(T3, T5);
+    a.add_rr(T3, T4);
+    a.load_sp(T6, 8);
+    a.store_base(T3, 0, T6);
+    a.inc_r(T2);
+    a.store_base(T1, 0, T2);
+    a.load_sp(T5, 16);
+    a.clear_r(T6);
+    a.store_base(T5, 0, T6);
+    a.clear_r(RET);
+    a.add_sp(48);
+    a.ret();
+
+    l.task_recv = base + a.pos();
+    a.sub_sp(32);
+    a.store_sp(0, A0);
+    a.test_rr(A0, A0);
+    let trc_zero = a.jcc(Cond::Le);
+    a.patch_branch(trc_zero, l.panic_invalid as i64 - base as i64);
+    lea_data(&mut a, base, img, T0, rt.globals_off);
+    a.load_base(T1, T0, OFF_CHANNEL_COUNT as i32);
+    a.cmp_rr(A0, T1);
+    let trc_oob = a.jcc(Cond::Ugt);
+    a.patch_branch(trc_oob, l.panic_invalid as i64 - base as i64);
+    lea_data(&mut a, base, img, T5, rt.channel_lock_off);
+    a.store_sp(16, T5);
+    let trc_retry = a.pos();
+    a.mov_imm32(T6, 1);
+    a.atomic_xchg_mem(T6, T5, 0);
+    a.test_rr(T6, T6);
+    let trc_acquired = a.jcc(Cond::Eq);
+    let trc_lock_back = a.jmp();
+    a.patch_branch(trc_lock_back, trc_retry as i64);
+    let trc_acquired_pos = a.pos();
+    a.patch_branch(trc_acquired, trc_acquired_pos as i64);
+    a.load_sp(A0, 0);
+    a.mov_imm32(T0, 1);
+    a.sub_rr(A0, T0);
+    a.mov_rr(T2, A0);
+    a.mov_imm32(T0, 8);
+    a.imul_rr(T2, T0);
+    lea_data(&mut a, base, img, T3, rt.channel_read_off);
+    a.add_rr(T3, T2);
+    a.load_base(T4, T3, 0);
+    lea_data(&mut a, base, img, T1, rt.channel_len_off);
+    a.add_rr(T1, T2);
+    a.load_base(T6, T1, 0);
+    a.cmp_rr(T4, T6);
+    let trc_empty = a.jcc(Cond::Uge);
+    a.mov_rr(T7, T4);
+    a.mov_imm32(T0, 8);
+    a.imul_rr(T7, T0);
+    a.mov_imm32(T0, 512);
+    a.imul_rr(A0, T0);
+    lea_data(&mut a, base, img, T6, rt.channel_buf_off);
+    a.add_rr(T6, A0);
+    a.add_rr(T6, T7);
+    a.load_base(RET, T6, 0);
+    a.inc_r(T4);
+    a.store_base(T3, 0, T4);
+    a.load_sp(T5, 16);
+    a.clear_r(T6);
+    a.store_base(T5, 0, T6);
+    a.add_sp(32);
+    a.ret();
+    let trc_empty_pos = a.pos();
+    a.patch_branch(trc_empty, trc_empty_pos as i64);
+    a.load_sp(T5, 16);
+    a.clear_r(T6);
+    a.store_base(T5, 0, T6);
+    a.nop();
+    let trc_retry_back = a.jmp();
+    a.patch_branch(trc_retry_back, trc_retry as i64);
+
     for (patch, target) in fixups {
         a.patch_branch(patch, target.offset(&l) as i64 - base as i64);
     }
+    let entry_off = (l.task_entry - base) as u64;
+    let goff = rt.globals_off + OFF_TASK_ENTRY_OFFSET as usize;
+    img.data_mut()[goff..goff + 8].copy_from_slice(&entry_off.to_le_bytes());
     img.text_mut().extend_from_slice(a.buf());
     l
 }

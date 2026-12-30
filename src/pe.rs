@@ -19,7 +19,7 @@ const TEXT_VSIZE: usize = 0xF000; // 60 KB 虚拟代码空间
 const TEXT_RAW: usize = HEADER_SIZE;
 
 /// kernel32.dll 导出函数（顺序固定，IAT 偏移在构造期即可确定）。
-pub const IMPORTS: [&str; 9] = ["GetStdHandle", "WriteFile", "ExitProcess", "GetSystemTimeAsFileTime", "Sleep", "GetCurrentDirectoryA", "GetEnvironmentVariableA", "GetEnvironmentStringsA", "ReadFile"];
+pub const IMPORTS: [&str; 20] = ["GetStdHandle", "WriteFile", "ExitProcess", "GetSystemTimeAsFileTime", "Sleep", "GetCurrentDirectoryA", "GetEnvironmentVariableA", "GetEnvironmentStringsA", "ReadFile", "GetCommandLineA", "GetFileAttributesA", "CreateDirectoryA", "DeleteFileA", "RemoveDirectoryA", "CreateFileA", "CloseHandle", "FindFirstFileA", "FindNextFileA", "FindClose", "CreateThread"];
 pub const BCRYPT_IMPORTS: [&str; 1] = ["BCryptGenRandom"];
 pub const IAT_GET_STD_HANDLE: usize = 0;
 pub const IAT_WRITE_FILE: usize = 1;
@@ -30,6 +30,17 @@ pub const IAT_GET_CURRENT_DIRECTORY_A: usize = 5;
 pub const IAT_GET_ENVIRONMENT_VARIABLE_A: usize = 6;
 pub const IAT_GET_ENVIRONMENT_STRINGS_A: usize = 7;
 pub const IAT_READ_FILE: usize = 8;
+pub const IAT_GET_COMMAND_LINE_A: usize = 9;
+pub const IAT_GET_FILE_ATTRIBUTES_A: usize = 10;
+pub const IAT_CREATE_DIRECTORY_A: usize = 11;
+pub const IAT_DELETE_FILE_A: usize = 12;
+pub const IAT_REMOVE_DIRECTORY_A: usize = 13;
+pub const IAT_CREATE_FILE_A: usize = 14;
+pub const IAT_CLOSE_HANDLE: usize = 15;
+pub const IAT_FIND_FIRST_FILE_A: usize = 16;
+pub const IAT_FIND_NEXT_FILE_A: usize = 17;
+pub const IAT_FIND_CLOSE: usize = 18;
+pub const IAT_CREATE_THREAD: usize = 19;
 pub const IAT_BCRYPT_GEN_RANDOM: usize = IMPORTS.len();
 
 const DESC_OFF: usize = 0;

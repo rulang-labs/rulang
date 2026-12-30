@@ -529,6 +529,7 @@ const X64_REGS: [u8; NREG] = [
     RDI, RSI, RDX, RCX, R8, R9, // SYSV_ARG0..ARG5（SysV Linux / syscall 参数）
     RAX,                        // SYSCALL_NUM
     RAX,                        // DARWIN_SYSCALL_NUM
+    R10,                        // SYSCALL_ARG3
 ];
 
 #[inline]
@@ -556,6 +557,14 @@ impl MachineCode for Asm {
     const LINUX_SYS_WRITE: i32 = 1;
     const LINUX_SYS_EXIT: i32 = 60;
     const LINUX_SYS_READ: i32 = 0;
+    const LINUX_SYS_CLONE: i32 = 56;
+    const LINUX_SYS_ACCESS: i32 = 21;
+    const LINUX_SYS_MKDIR: i32 = 83;
+    const LINUX_SYS_UNLINK: i32 = 87;
+    const LINUX_SYS_RMDIR: i32 = 84;
+    const LINUX_SYS_OPENAT: i32 = 257;
+    const LINUX_SYS_CLOSE: i32 = 3;
+    const LINUX_SYS_GETDENTS64: i32 = 217;
     const LINUX_SYS_GETTIMEOFDAY: i32 = 96;
     const LINUX_SYS_GETRANDOM: i32 = 318;
     const DARWIN_SYS_GETTIMEOFDAY: i32 = 116;
@@ -755,6 +764,15 @@ impl MachineCode for Asm {
     }
 
     fn call(&mut self) -> usize { Asm::call_rel32(self) }
+    fn atomic_xchg_mem(&mut self, dst: u8, base: u8, disp: i32) {
+        Asm::emit_mem(self, 0x87, phys(dst), phys(base), disp);
+    }
+    fn call_reg(&mut self, reg: u8) {
+        let r = phys(reg);
+        if r >= 8 { self.buf.push(0x41); }
+        self.buf.push(0xFF);
+        self.buf.push(0xD0 | (r & 7));
+    }
     fn jmp(&mut self) -> usize { Asm::jmp_rel32(self) }
     fn jcc(&mut self, cc: Cond) -> usize { Asm::jcc_rel32(self, x64_cc(cc)) }
     fn patch_branch(&mut self, patch: usize, target_off: i64) {

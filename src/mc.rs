@@ -47,7 +47,9 @@ pub const SYSV_ARG5: u8 = 27;
 pub const SYSCALL_NUM: u8 = 28;
 /// Darwin syscall 号寄存器（x64: RAX，arm64: X16）
 pub const DARWIN_SYSCALL_NUM: u8 = 29;
-pub const NREG: usize = 30;
+/// Linux 系统调用第四参数寄存器（x64: R10，arm64: X3）
+pub const SYSCALL_ARG3: u8 = 30;
+pub const NREG: usize = 31;
 
 /// 抽象条件码，屏蔽 x86 `cc` 与 AArch64 `NZCV` 条件差异。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,6 +89,14 @@ pub trait MachineCode {
     const LINUX_SYS_WRITE: i32;
     const LINUX_SYS_EXIT: i32;
     const LINUX_SYS_READ: i32;
+    const LINUX_SYS_CLONE: i32;
+    const LINUX_SYS_ACCESS: i32;
+    const LINUX_SYS_MKDIR: i32;
+    const LINUX_SYS_UNLINK: i32;
+    const LINUX_SYS_RMDIR: i32;
+    const LINUX_SYS_OPENAT: i32;
+    const LINUX_SYS_CLOSE: i32;
+    const LINUX_SYS_GETDENTS64: i32;
     /// Linux / Darwin gettimeofday syscall 号
     const LINUX_SYS_GETTIMEOFDAY: i32;
     const LINUX_SYS_GETRANDOM: i32;
@@ -198,8 +208,12 @@ pub trait MachineCode {
     fn call_indirect_data(&mut self, target_rva: usize, from_rva: usize) -> usize;
     fn patch_indirect_data(&mut self, patch: usize, target_rva: usize, from_rva: usize);
 
+    /// 以原子交换方式写入内存：`dst` 返回旧值
+    fn atomic_xchg_mem(&mut self, dst: u8, base: u8, disp: i32);
     /// 相对调用 / 跳转 / 条件跳转，返回回填位置
     fn call(&mut self) -> usize;
+    /// 通过寄存器中的绝对地址调用函数
+    fn call_reg(&mut self, reg: u8);
     fn jmp(&mut self) -> usize;
     fn jcc(&mut self, cc: Cond) -> usize;
     /// `target_off` 是目标相对本段起点的有符号偏移

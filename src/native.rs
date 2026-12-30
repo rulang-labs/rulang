@@ -10,18 +10,18 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::bc::{Bytecode, Const};
+use crate::bc::{Bytecode, Const, Func};
 use crate::native_rt::*;
 use crate::opcode::*;
 use crate::elf64::Elf64Builder;
 use crate::macho::MachOBuilder;
 use crate::pe::PeBuilder;
 use std::marker::PhantomData;
-use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, FP, T0, T1, T2, T3, T4, T5, T6, T7, T8};
+use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, FP, SP, T0, T1, T2, T3, T4, T5, T6, T7, T8};
 use crate::target::{BareMetalAarch64Abi, DarwinAbi, lea_data, Image, SysVLinuxAbi, TargetAbi, Win64Abi};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Ty { I64, Bool, Str, Bytes, List, StrList, BytesList, Option, Result, Map, MapStr, Json, Unit }
+pub enum Ty { I64, Bool, Str, Bytes, List, StrList, BytesList, Option, Result, Map, MapStr, Json, Unit, EmptyList, EmptyMap, Unknown }
 
 impl Ty {
     /// 与运行时 rt_to_str 的 tag 编号一致。
@@ -30,15 +30,17 @@ impl Ty {
             Ty::I64 => 0, Ty::Bool => 1, Ty::Str => 2, Ty::Unit => 3,
             Ty::Bytes => 4, Ty::List => 5, Ty::StrList => 6, Ty::BytesList => 7,
             Ty::Option => 8, Ty::Result => 9, Ty::Map => 12, Ty::MapStr => 13, Ty::Json => 14,
+            Ty::EmptyList => 5, Ty::EmptyMap => 12, Ty::Unknown => 0,
         }
     }
     fn is_num(self) -> bool { matches!(self, Ty::I64 | Ty::Bool) }
     fn name(self) -> &'static str {
         match self {
             Ty::I64 => "int", Ty::Bool => "bool", Ty::Str => "str", Ty::Bytes => "bytes",
-            Ty::List | Ty::StrList | Ty::BytesList => "list",
+            Ty::List | Ty::StrList | Ty::BytesList | Ty::EmptyList => "list",
             Ty::Option => "option", Ty::Result => "result",
-            Ty::Map | Ty::MapStr => "map", Ty::Json => "json", Ty::Unit => "unit",
+            Ty::Map | Ty::MapStr | Ty::EmptyMap => "map", Ty::Json => "json", Ty::Unit => "unit",
+            Ty::Unknown => "unknown",
         }
     }
 }
@@ -57,7 +59,7 @@ fn key_tag(ty: Ty) -> Result<u64, String> {
 enum Builtin {
     Print { newline: bool }, ToStr, ToBool, ToInt, StrLen, StrStartsWith, StrEndsWith, StrContains, StrFind, StrTrim, StrOrd, StrChr, StrSlice, StrCase { upper: bool }, StrJoin, StrSplit, StrReplace, StrChars,
     BytesFromStr, BytesToStr, BytesGet, BytesSet, BytesPush, BytesSlice, BytesConcat,
-    ListPush, ListPop, Has, Get, Set, Keys, Del, JsonParse, JsonStringify, NowMs, NowSec, SleepMs, FormatUtc, Cwd, EnvGet, EnvSet, EnvAll, FnV1a, Sha256, HexEncode, HexDecode, Base64Encode, Base64Decode, RandInt, RandBytes, RandShuffle, RandPick, TestingSeed, IoExit, IoInput, CorePanic,
+    ListPush, ListPop, Has, Get, Set, Keys, Del, JsonParse, JsonStringify, NowMs, NowSec, SleepMs, FormatUtc, Cwd, EnvGet, EnvSet, EnvAll, FnV1a, Sha256, HexEncode, HexDecode, Base64Encode, Base64Decode, RandInt, RandBytes, RandShuffle, RandPick, TestingSeed, IoExit, IoInput, IoArgs, FsExists, FsMkdir, FsRemove, FsReadFile, FsReadBytes, FsWriteFile, FsWriteBytes, FsAppendFile, FsListDir, TaskSpawn, TaskJoin, TaskWaitAll, TaskChan, TaskSend, TaskRecv, CorePanic,
     OptionSome, OptionNone, OptionIsSome, OptionIsNone, OptionUnwrap, OptionUnwrapOr,
     ResultOk, ResultErr, ResultIsOk, ResultIsErr, ResultUnwrap, ResultUnwrapOr, ResultUnwrapErr,
     MmioRead8, MmioWrite8, MmioRead16, MmioWrite16, MmioRead32, MmioWrite32,
@@ -73,7 +75,23 @@ fn builtin(name: &str) -> Option<Builtin> {
         "std::io::print" => Some(Builtin::Print { newline: false }),
         "std::io::println" => Some(Builtin::Print { newline: true }),
         "std::io::input" => Some(Builtin::IoInput),
+        "std::io::args" => Some(Builtin::IoArgs),
         "std::io::exit" => Some(Builtin::IoExit),
+        "std::fs::exists" => Some(Builtin::FsExists),
+        "std::fs::mkdir" => Some(Builtin::FsMkdir),
+        "std::fs::remove" => Some(Builtin::FsRemove),
+        "std::fs::read_file" => Some(Builtin::FsReadFile),
+        "std::fs::read_bytes" => Some(Builtin::FsReadBytes),
+        "std::fs::write_file" => Some(Builtin::FsWriteFile),
+        "std::fs::write_bytes" => Some(Builtin::FsWriteBytes),
+        "std::fs::append_file" => Some(Builtin::FsAppendFile),
+        "std::fs::list_dir" => Some(Builtin::FsListDir),
+        "std::task::spawn" => Some(Builtin::TaskSpawn),
+        "std::task::join" => Some(Builtin::TaskJoin),
+        "std::task::wait_all" => Some(Builtin::TaskWaitAll),
+        "std::task::chan" => Some(Builtin::TaskChan),
+        "std::task::send" => Some(Builtin::TaskSend),
+        "std::task::recv" => Some(Builtin::TaskRecv),
         "std::core::to_str" => Some(Builtin::ToStr),
         "std::core::to_bool" => Some(Builtin::ToBool),
         "std::core::to_int" => Some(Builtin::ToInt),
@@ -186,6 +204,8 @@ pub struct FuncTypes {
 
 pub struct Analysis {
     pub funcs: Vec<FuncTypes>,
+    /// 全局变量名常量索引，按索引排序；数组下标即运行时全局槽位。
+    pub globals: Vec<usize>,
 }
 
 /// 对全部函数做抽象解释，推导出单态参数/返回类型与每条指令的栈类型。
@@ -195,23 +215,69 @@ pub fn analyze(bc: &Bytecode) -> Result<Analysis, String> {
     let mut ret_sigs: Vec<Option<Ty>> = vec![None; bc.funcs.len()];
     let mut local_sigs: Vec<Vec<Option<Ty>>> = bc.funcs.iter()
         .map(|f| vec![None; f.local_count as usize]).collect();
+    let mut globals: Vec<usize> = Vec::new();
+    for f in &bc.funcs {
+        for ins in &f.code {
+            if ins.op == OP_GLOAD || ins.op == OP_GSTORE {
+                globals.push(ins.b as usize);
+            }
+        }
+    }
+    globals.sort_unstable();
+    globals.dedup();
+    let mut global_sigs: Vec<Option<Ty>> = vec![None; globals.len()];
     let limit = bc.funcs.len() * 4 + 8;
-    let mut result = Vec::new();
+    let mut result: Vec<Option<FuncTypes>> = (0..bc.funcs.len()).map(|_| None).collect();
+    let mut last_error: Option<String> = None;
     for _ in 0..limit {
         let mut changed = false;
-        result.clear();
         for fi in 0..bc.funcs.len() {
-            let locals = &mut local_sigs[fi];
-            result.push(analyze_fn(bc, fi, &mut param_sigs, &mut ret_sigs, locals, &mut changed)?);
+            let saved_params = param_sigs.clone();
+            let saved_rets = ret_sigs.clone();
+            let saved_locals = local_sigs[fi].clone();
+            let saved_globals = global_sigs.clone();
+            let mut fn_changed = false;
+            match analyze_fn(
+                bc, fi, &mut param_sigs, &mut ret_sigs, &mut local_sigs[fi],
+                &globals, &mut global_sigs, &mut fn_changed,
+            ) {
+                Ok(types) => {
+                    changed |= fn_changed;
+                    let complete = types.ret_type != Ty::Unknown
+                        && !types.param_types.iter().any(|t| *t == Ty::Unknown);
+                    if complete {
+                        result[fi] = Some(types);
+                    } else {
+                        result[fi] = None;
+                    }
+                }
+                Err(err) => {
+                    param_sigs = saved_params;
+                    ret_sigs = saved_rets;
+                    local_sigs[fi] = saved_locals;
+                    global_sigs = saved_globals;
+                    result[fi] = None;
+                    last_error = Some(err);
+                }
+            }
         }
-        if !changed { return Ok(Analysis { funcs: result }); }
+        if !changed && result.iter().all(|x| x.is_some()) {
+            return Ok(Analysis {
+                funcs: result.into_iter().map(|x| x.unwrap()).collect(),
+                globals,
+            });
+        }
     }
-    Err("native backend monomorphic type inference did not converge".to_string())
+    Err(last_error.unwrap_or_else(|| "native backend monomorphic type inference did not converge".to_string()))
 }
 
 fn unify(slot: &mut Option<Ty>, actual: Ty, fname: &str, idx: usize) -> Result<(), String> {
+    if actual == Ty::Unknown {
+        return Ok(());
+    }
     match *slot {
         None => { *slot = Some(actual); Ok(()) }
+        Some(Ty::Unknown) => { *slot = Some(actual); Ok(()) }
         Some(want) if want == actual => Ok(()),
         Some(want) => Err(format!(
             "native backend requires monomorphic types: function `{}` argument {} is called with both `{}` and `{}`",
@@ -219,10 +285,62 @@ fn unify(slot: &mut Option<Ty>, actual: Ty, fname: &str, idx: usize) -> Result<(
     }
 }
 
+fn is_list_ty(ty: Ty) -> bool {
+    matches!(ty, Ty::List | Ty::StrList | Ty::BytesList | Ty::EmptyList)
+}
+
+fn is_map_ty(ty: Ty) -> bool {
+    matches!(ty, Ty::Map | Ty::MapStr | Ty::EmptyMap)
+}
+
+fn is_json_convertible(ty: Ty) -> bool {
+    matches!(
+        ty,
+        Ty::I64 | Ty::Bool | Ty::Str | Ty::Bytes | Ty::Json
+            | Ty::List | Ty::StrList | Ty::BytesList
+    )
+}
+
+fn refine_empty_container(
+    from: Ty, to: Ty,
+    local_sigs: &mut [Option<Ty>],
+    global_sigs: &mut [Option<Ty>],
+    changed: &mut bool,
+) {
+    for slot in local_sigs.iter_mut() {
+        if *slot == Some(from) {
+            *slot = Some(to);
+            *changed = true;
+        }
+    }
+    for slot in global_sigs.iter_mut() {
+        if *slot == Some(from) {
+            *slot = Some(to);
+            *changed = true;
+        }
+    }
+}
+
+fn spawn_target(bc: &Bytecode, f: &Func, pc: usize) -> Option<usize> {
+    let lo = pc.saturating_sub(64);
+    for q in (lo..pc).rev() {
+        let ins = f.code[q];
+        if ins.op == OP_PUSH_CONST {
+            if let Some(Const::Str(name)) = bc.consts.get(ins.b as usize) {
+                if let Some(ti) = bc.funcs.iter().position(|x| x.name == *name) {
+                    return Some(ti);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn analyze_fn(
     bc: &Bytecode, fi: usize,
     param_sigs: &mut [Vec<Option<Ty>>], ret_sigs: &mut [Option<Ty>],
-    local_sigs: &mut [Option<Ty>],
+    local_sigs: &mut [Option<Ty>], globals: &[usize],
+    global_sigs: &mut [Option<Ty>],
     changed: &mut bool,
 ) -> Result<FuncTypes, String> {
     let f = &bc.funcs[fi];
@@ -269,11 +387,11 @@ fn analyze_fn(
             OP_LOAD => {
                 let slot = ins.a as usize;
                 let ty = if slot < param_sigs[fi].len() {
-                    param_sigs[fi][slot].unwrap_or(Ty::I64)
+                    param_sigs[fi][slot].unwrap_or(Ty::Unknown)
                 } else if slot < local_sigs.len() {
-                    local_sigs[slot].unwrap_or(Ty::I64)
+                    local_sigs[slot].unwrap_or(Ty::Unknown)
                 } else {
-                    Ty::I64
+                    Ty::Unknown
                 };
                 st.push(ty);
                 push_state(next, st);
@@ -282,20 +400,80 @@ fn analyze_fn(
                 let value = pop(&mut st, "STORE")?;
                 let slot = ins.a as usize;
                 if slot < local_sigs.len() {
-                    if local_sigs[slot].is_none() {
-                        local_sigs[slot] = Some(value);
-                        *changed = true;
-                    } else if local_sigs[slot] != Some(value) {
-                        return Err(format!(
-                            "local slot type mismatch in function `{}`: {:?} vs {:?}",
-                            f.name, local_sigs[slot], value
-                        ));
+                    match local_sigs[slot] {
+                        None => {
+                            if value != Ty::Unknown {
+                                local_sigs[slot] = Some(value);
+                                *changed = true;
+                            }
+                        }
+                        Some(prev) if prev == value => {}
+                        Some(Ty::Unknown) => {
+                            local_sigs[slot] = Some(value);
+                            *changed = true;
+                        }
+                        Some(Ty::EmptyList) if is_list_ty(value) => {
+                            local_sigs[slot] = Some(value);
+                            *changed = true;
+                        }
+                        Some(prev) if is_list_ty(prev) && value == Ty::EmptyList => {}
+                        Some(Ty::EmptyMap) if is_map_ty(value) => {
+                            local_sigs[slot] = Some(value);
+                            *changed = true;
+                        }
+                        Some(prev) if is_map_ty(prev) && value == Ty::EmptyMap => {}
+                        Some(_) if value == Ty::Unknown => {}
+                        Some(prev) => {
+                            return Err(format!(
+                                "local slot type mismatch in function `{}`: {:?} vs {:?}",
+                                f.name, prev, value
+                            ));
+                        }
                     }
                 }
                 push_state(next, st);
             }
-            OP_GLOAD | OP_GSTORE => {
-                return Err("native AOT backend does not support top-level globals yet; use locals or `ruc run`".to_string());
+            OP_GLOAD => {
+                let slot = globals.binary_search(&(ins.b as usize))
+                    .map_err(|_| "invalid global name constant for GLOAD".to_string())?;
+                st.push(global_sigs[slot].unwrap_or(Ty::I64));
+                push_state(next, st);
+            }
+            OP_GSTORE => {
+                let value = pop(&mut st, "GSTORE")?;
+                let slot = globals.binary_search(&(ins.b as usize))
+                    .map_err(|_| "invalid global name constant for GSTORE".to_string())?;
+                match global_sigs[slot] {
+                    None => {
+                        if value != Ty::Unknown {
+                            global_sigs[slot] = Some(value);
+                            *changed = true;
+                        }
+                    }
+                    Some(prev) if prev == value => {}
+                    Some(Ty::Unknown) => {
+                        global_sigs[slot] = Some(value);
+                        *changed = true;
+                    }
+                    Some(Ty::EmptyList) if is_list_ty(value) => {
+                        global_sigs[slot] = Some(value);
+                        *changed = true;
+                    }
+                    Some(prev) if is_list_ty(prev) && value == Ty::EmptyList => {}
+                    Some(Ty::EmptyMap) if is_map_ty(value) => {
+                        global_sigs[slot] = Some(value);
+                        *changed = true;
+                    }
+                    Some(prev) if is_map_ty(prev) && value == Ty::EmptyMap => {}
+                    Some(_) if value == Ty::Unknown => {}
+                    Some(prev) => {
+                        return Err(format!(
+                            "global slot type mismatch in function `{}`: {:?} vs {:?}",
+                            f.name, prev, value
+                        ));
+                    }
+                }
+                push_state(next, st);
             }
             OP_POP => { let _ = pop(&mut st, "POP")?; push_state(next, st); }
             OP_DUP => {
@@ -309,7 +487,9 @@ fn analyze_fn(
             OP_ADD => {
                 let b = pop(&mut st, "ADD")?;
                 let a = pop(&mut st, "ADD")?;
-                let ty = if a == Ty::Str || b == Ty::Str {
+                let ty = if a == Ty::Unknown || b == Ty::Unknown {
+                    Ty::Unknown
+                } else if a == Ty::Str || b == Ty::Str {
                     Ty::Str
                 } else if a.is_num() && b.is_num() {
                     Ty::I64
@@ -322,6 +502,11 @@ fn analyze_fn(
             OP_SUB | OP_MUL | OP_DIV | OP_MOD => {
                 let b = pop(&mut st, "ARITH")?;
                 let a = pop(&mut st, "ARITH")?;
+                if a == Ty::Unknown || b == Ty::Unknown {
+                    st.push(Ty::Unknown);
+                    push_state(next, st);
+                    continue;
+                }
                 if !a.is_num() || !b.is_num() {
                     return Err("native AOT backend arithmetic requires int/bool operands".to_string());
                 }
@@ -330,6 +515,11 @@ fn analyze_fn(
             }
             OP_NEG => {
                 let a = pop(&mut st, "NEG")?;
+                if a == Ty::Unknown {
+                    st.push(Ty::Unknown);
+                    push_state(next, st);
+                    continue;
+                }
                 if !a.is_num() { return Err("native AOT backend negation requires an int/bool operand".to_string()); }
                 st.push(Ty::I64);
                 push_state(next, st);
@@ -346,7 +536,9 @@ fn analyze_fn(
             OP_LT | OP_LE | OP_GT | OP_GE => {
                 let b = pop(&mut st, "ORDER")?;
                 let a = pop(&mut st, "ORDER")?;
-                let ok = (a.is_num() && b.is_num()) || (a == Ty::Str && b == Ty::Str);
+                let ok = a == Ty::Unknown || b == Ty::Unknown
+                    || (a.is_num() && b.is_num())
+                    || (a == Ty::Str && b == Ty::Str);
                 if !ok {
                     return Err(format!("native AOT backend does not support ordered comparison of `{}` and `{}`", a.name(), b.name()));
                 }
@@ -362,7 +554,12 @@ fn analyze_fn(
             }
             OP_LEN => {
                 let a = pop(&mut st, "LEN")?;
-                if !matches!(a, Ty::Str | Ty::Bytes | Ty::List | Ty::StrList | Ty::BytesList | Ty::Map | Ty::MapStr | Ty::Json) {
+                if a == Ty::Unknown {
+                    st.push(Ty::Unknown);
+                    push_state(next, st);
+                    continue;
+                }
+                if !matches!(a, Ty::Str | Ty::Bytes | Ty::List | Ty::StrList | Ty::BytesList | Ty::EmptyList | Ty::Map | Ty::MapStr | Ty::EmptyMap | Ty::Json) {
                     return Err("native AOT backend len() supports only str, bytes, list, map or json; use `ruc run`".to_string());
                 }
                 st.push(Ty::I64);
@@ -375,14 +572,24 @@ fn analyze_fn(
                 }
                 let items = st.split_off(st.len() - n);
                 let first = items.first().copied().unwrap_or(Ty::I64);
-                if !items.iter().all(|t| *t == first) {
-                    return Err("native AOT backend requires homogeneous lists".to_string());
-                }
-                let list_ty = match first {
-                    Ty::I64 => Ty::List,
-                    Ty::Str => Ty::StrList,
-                    Ty::Bytes => Ty::BytesList,
-                    _ => return Err("native AOT backend supports only int, str or bytes lists".to_string()),
+                let homogeneous = items.iter().all(|t| *t == first);
+                let list_ty = if n == 0 {
+                    Ty::EmptyList
+                } else if homogeneous && matches!(first, Ty::I64 | Ty::Str | Ty::Bytes) {
+                    match first {
+                        Ty::I64 => Ty::List,
+                        Ty::Str => Ty::StrList,
+                        Ty::Bytes => Ty::BytesList,
+                        _ => unreachable!(),
+                    }
+                } else {
+                    if items.iter().any(|t| !is_json_convertible(*t)) {
+                        return Err(format!(
+                            "native AOT backend supports only int, str or bytes lists, got `{}` in `{}` at instruction {}",
+                            first.name(), f.name, pc
+                        ));
+                    }
+                    Ty::Json
                 };
                 st.push(list_ty);
                 push_state(next, st);
@@ -393,11 +600,24 @@ fn analyze_fn(
                 let elem = match target {
                     Ty::Map => { key_tag(idx)?; Ty::I64 }
                     Ty::MapStr => { key_tag(idx)?; Ty::Str }
+                    Ty::EmptyMap => { key_tag(idx)?; Ty::I64 }
                     Ty::Json => {
                         if !matches!(idx, Ty::I64 | Ty::Str | Ty::Bool) {
                             return Err("native AOT backend json index must be int, bool or str".to_string());
                         }
                         Ty::Json
+                    }
+                    Ty::EmptyList => {
+                        if idx != Ty::I64 {
+                            return Err("native AOT backend requires an int list index".to_string());
+                        }
+                        Ty::I64
+                    }
+                    Ty::Bytes => {
+                        if idx != Ty::I64 {
+                            return Err("native AOT backend requires an int bytes index".to_string());
+                        }
+                        Ty::I64
                     }
                     Ty::List | Ty::StrList | Ty::BytesList => {
                         if idx != Ty::I64 {
@@ -410,7 +630,10 @@ fn analyze_fn(
                             _ => unreachable!(),
                         }
                     }
-                    _ => return Err("native AOT backend supports indexing only for lists and maps".to_string()),
+                    _ => return Err(format!(
+                        "native AOT backend supports indexing only for lists and maps, got `{}` in `{}` at instruction {}",
+                        target.name(), f.name, pc
+                    )),
                 };
                 st.push(elem);
                 push_state(next, st);
@@ -420,11 +643,41 @@ fn analyze_fn(
                 let idx = pop(&mut st, "INDEX_SET")?;
                 let target = pop(&mut st, "INDEX_SET")?;
                 match target {
+                    Ty::EmptyMap => {
+                        key_tag(idx)?;
+                        let target = match val {
+                            Ty::I64 => Ty::Map,
+                            Ty::Str => Ty::MapStr,
+                            _ => return Err("native AOT backend supports only int or str map values".to_string()),
+                        };
+                        refine_empty_container(
+                            Ty::EmptyMap, target, local_sigs, global_sigs, changed,
+                        );
+                    }
+                    Ty::EmptyList => {
+                        if idx != Ty::I64 {
+                            return Err("native AOT backend requires an int list index".to_string());
+                        }
+                        let target = match val {
+                            Ty::I64 => Ty::List,
+                            Ty::Str => Ty::StrList,
+                            Ty::Bytes => Ty::BytesList,
+                            _ => return Err("native AOT backend list element type mismatch".to_string()),
+                        };
+                        refine_empty_container(
+                            Ty::EmptyList, target, local_sigs, global_sigs, changed,
+                        );
+                    }
                     Ty::Map | Ty::MapStr => {
                         key_tag(idx)?;
                         let elem = if target == Ty::MapStr { Ty::Str } else { Ty::I64 };
                         if val != elem {
                             return Err("native AOT backend map value type mismatch".to_string());
+                        }
+                    }
+                    Ty::Bytes => {
+                        if idx != Ty::I64 || val != Ty::I64 {
+                            return Err("native AOT backend bytes assignment requires int index and int value".to_string());
                         }
                     }
                     Ty::List | Ty::StrList | Ty::BytesList => {
@@ -450,22 +703,32 @@ fn analyze_fn(
                 }
                 let items = st.split_off(st.len() - n * 2);
                 let mut value_ty: Option<Ty> = None;
+                let mut mixed_values = false;
                 for i in 0..n {
                     let key = items[2 * i];
                     let value = items[2 * i + 1];
                     key_tag(key)?;
-                    if value != Ty::I64 && value != Ty::Str {
-                        return Err("native AOT backend supports only int or str map values".to_string());
+                    if !is_json_convertible(value) {
+                        return Err("native AOT backend supports only JSON-convertible map values".to_string());
                     }
                     if let Some(prev) = value_ty {
                         if prev != value {
-                            return Err("native AOT backend requires homogeneous map values".to_string());
+                            mixed_values = true;
                         }
                     } else {
                         value_ty = Some(value);
                     }
                 }
-                st.push(if value_ty == Some(Ty::Str) { Ty::MapStr } else { Ty::Map });
+                let map_ty = if n == 0 {
+                    Ty::EmptyMap
+                } else if !mixed_values && value_ty == Some(Ty::I64) {
+                    Ty::Map
+                } else if !mixed_values && value_ty == Some(Ty::Str) {
+                    Ty::MapStr
+                } else {
+                    Ty::Json
+                };
+                st.push(map_ty);
                 push_state(next, st);
             }
             OP_RANGE => {
@@ -494,7 +757,7 @@ fn analyze_fn(
                     for (i, a) in args.iter().enumerate() {
                         unify(&mut param_sigs[ti][i], *a, name, i)?;
                     }
-                    let r = ret_sigs[ti].unwrap_or(Ty::I64);
+                    let r = ret_sigs[ti].unwrap_or(Ty::Unknown);
                     st.push(r);
                 } else if let Some(b) = builtin(name) {
                     match b {
@@ -504,6 +767,120 @@ fn analyze_fn(
                                 return Err("input expects no argument or one prompt".to_string());
                             }
                             st.push(Ty::Str);
+                        }
+                        Builtin::IoArgs => {
+                            if argc != 0 {
+                                return Err("args takes no arguments".to_string());
+                            }
+                            st.push(Ty::StrList);
+                        }
+                        Builtin::FsExists => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("fs::exists expects one string".to_string());
+                            }
+                            st.push(Ty::Bool);
+                        }
+                        Builtin::FsMkdir | Builtin::FsRemove => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("fs::mkdir/remove expects one string".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::FsReadFile => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("fs::read_file expects one path string".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::FsReadBytes => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("fs::read_bytes expects one path string".to_string());
+                            }
+                            st.push(Ty::Bytes);
+                        }
+                        Builtin::FsWriteFile | Builtin::FsAppendFile => {
+                            if argc != 2 || args[0] != Ty::Str {
+                                return Err("fs::write_file/append_file expects a path and a value".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::FsWriteBytes => {
+                            if argc != 2 || args[0] != Ty::Str || args[1] != Ty::Bytes {
+                                return Err("fs::write_bytes expects a path string and bytes".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::FsListDir => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("fs::list_dir expects one path string".to_string());
+                            }
+                            st.push(Ty::StrList);
+                        }
+                        Builtin::TaskSpawn => {
+                            if argc != 2 || args[0] != Ty::Str || !is_list_ty(args[1]) {
+                                return Err("task::spawn expects a function name and an argument list".to_string());
+                            }
+                            let elem = match args[1] {
+                                Ty::List => Some(Ty::I64),
+                                Ty::StrList => Some(Ty::Str),
+                                Ty::BytesList => Some(Ty::Bytes),
+                                _ => None,
+                            };
+                            if let Some(elem) = elem {
+                                if let Some(ti) = spawn_target(bc, f, pc) {
+                                    let target_name = bc.funcs[ti].name.clone();
+                                    let pcnt = bc.funcs[ti].param_count as usize;
+                                    for i in 0..pcnt {
+                                        unify(&mut param_sigs[ti][i], elem, &target_name, i)?;
+                                    }
+                                } else {
+                                    for ti in 0..bc.funcs.len() {
+                                        if ti == fi || bc.funcs[ti].name == "$init" || bc.funcs[ti].name == "main" {
+                                            continue;
+                                        }
+                                        if bc.funcs[ti].param_count == 0
+                                            || !param_sigs[ti].iter().all(|x| x.is_none())
+                                        {
+                                            continue;
+                                        }
+                                        for slot in param_sigs[ti].iter_mut() {
+                                            *slot = Some(elem);
+                                        }
+                                        *changed = true;
+                                    }
+                                }
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::TaskJoin => {
+                            if argc != 1 || args[0] != Ty::I64 {
+                                return Err("task::join expects a task handle".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::TaskWaitAll => {
+                            if argc != 0 {
+                                return Err("task::wait_all takes no arguments".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::TaskChan => {
+                            if argc != 0 {
+                                return Err("task::chan takes no arguments".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::TaskSend => {
+                            if argc != 2 || args[0] != Ty::I64 {
+                                return Err("task::send expects a channel and a value".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::TaskRecv => {
+                            if argc != 1 || args[0] != Ty::I64 {
+                                return Err("task::recv expects a channel".to_string());
+                            }
+                            st.push(Ty::I64);
                         }
                         Builtin::IoExit => {
                             if argc > 1 || (argc == 1 && args[0] != Ty::I64) {
@@ -535,7 +912,7 @@ fn analyze_fn(
                             st.push(Ty::I64);
                         }
                         Builtin::StrLen => {
-                            if argc != 1 || !matches!(args[0], Ty::Str | Ty::Bytes | Ty::List | Ty::StrList | Ty::BytesList | Ty::Map | Ty::MapStr | Ty::Json) {
+                            if argc != 1 || !matches!(args[0], Ty::Str | Ty::Bytes | Ty::List | Ty::StrList | Ty::BytesList | Ty::EmptyList | Ty::Map | Ty::MapStr | Ty::EmptyMap | Ty::Json) {
                                 return Err("native AOT backend len() supports only str, bytes, list, map or json".to_string());
                             }
                             st.push(Ty::I64);
@@ -583,10 +960,10 @@ fn analyze_fn(
                             st.push(Ty::Str);
                         }
                         Builtin::StrSlice => {
-                            if argc != 3 || args[0] != Ty::Str || args[1] != Ty::I64 || args[2] != Ty::I64 {
-                                return Err("slice expects a string and two int indices".to_string());
+                            if argc != 3 || !matches!(args[0], Ty::Str | Ty::Bytes) || args[1] != Ty::I64 || args[2] != Ty::I64 {
+                                return Err("slice expects a string or bytes and two int indices".to_string());
                             }
-                            st.push(Ty::Str);
+                            st.push(if args[0] == Ty::Bytes { Ty::Bytes } else { Ty::Str });
                         }
                         Builtin::StrCase { .. } => {
                             if argc != 1 || args[0] != Ty::Str {
@@ -655,23 +1032,60 @@ fn analyze_fn(
                             st.push(Ty::Bytes);
                         }
                         Builtin::BytesConcat => {
-                            if argc != 2 || args[0] != Ty::Bytes || args[1] != Ty::Bytes {
-                                return Err("bytes::concat expects two bytes".to_string());
+                            if argc != 2 {
+                                return Err("concat expects two arguments".to_string());
                             }
-                            st.push(Ty::Bytes);
+                            match (args[0], args[1]) {
+                                (Ty::Bytes, Ty::Bytes) => st.push(Ty::Bytes),
+                                (Ty::List, Ty::List) => st.push(Ty::List),
+                                (Ty::StrList, Ty::StrList) => st.push(Ty::StrList),
+                                (Ty::BytesList, Ty::BytesList) => st.push(Ty::BytesList),
+                                (Ty::EmptyList, Ty::EmptyList) => st.push(Ty::EmptyList),
+                                (Ty::EmptyList, other) if is_list_ty(other) => {
+                                    refine_empty_container(
+                                        Ty::EmptyList, other, local_sigs, global_sigs, changed,
+                                    );
+                                    st.push(other);
+                                }
+                                (other, Ty::EmptyList) if is_list_ty(other) => {
+                                    refine_empty_container(
+                                        Ty::EmptyList, other, local_sigs, global_sigs, changed,
+                                    );
+                                    st.push(other);
+                                }
+                                _ => return Err("concat expects two bytes or two lists of the same type".to_string()),
+                            }
                         }
                         Builtin::ListPush => {
                             if argc != 2 { return Err("push expects 2 arguments".to_string()); }
-                            let elem = match args[0] {
-                                Ty::List => Ty::I64,
-                                Ty::StrList => Ty::Str,
-                                Ty::BytesList => Ty::Bytes,
-                                _ => return Err("push expects a list".to_string()),
-                            };
-                            if args[1] != elem {
-                                return Err("push value type does not match list element type".to_string());
+                            if args[0] == Ty::Bytes {
+                                if args[1] != Ty::I64 {
+                                    return Err("bytes::push expects bytes and an int".to_string());
+                                }
+                                st.push(Ty::Unit);
+                            } else if args[0] == Ty::EmptyList {
+                                let target = match args[1] {
+                                    Ty::I64 => Ty::List,
+                                    Ty::Str => Ty::StrList,
+                                    Ty::Bytes => Ty::BytesList,
+                                    _ => return Err("push value type does not match empty list".to_string()),
+                                };
+                                refine_empty_container(
+                                    Ty::EmptyList, target, local_sigs, global_sigs, changed,
+                                );
+                                st.push(Ty::Unit);
+                            } else {
+                                let elem = match args[0] {
+                                    Ty::List => Ty::I64,
+                                    Ty::StrList => Ty::Str,
+                                    Ty::BytesList => Ty::Bytes,
+                                    _ => return Err("push expects a list".to_string()),
+                                };
+                                if args[1] != elem {
+                                    return Err("push value type does not match list element type".to_string());
+                                }
+                                st.push(Ty::Unit);
                             }
-                            st.push(Ty::Unit);
                         }
                         Builtin::ListPop => {
                             if argc != 1 { return Err("pop expects 1 argument".to_string()); }
@@ -687,7 +1101,7 @@ fn analyze_fn(
                             if argc != 2 {
                                 return Err("has expects 2 arguments".to_string());
                             }
-                            if !matches!(args[0], Ty::Map | Ty::MapStr) {
+                            if !matches!(args[0], Ty::Map | Ty::MapStr | Ty::EmptyMap) {
                                 return Err("has expects a map as first argument".to_string());
                             }
                             key_tag(args[1])?;
@@ -700,6 +1114,18 @@ fn analyze_fn(
                             let elem = match args[0] {
                                 Ty::Map => { key_tag(args[1])?; Ty::I64 }
                                 Ty::MapStr => { key_tag(args[1])?; Ty::Str }
+                                Ty::Json => {
+                                    if !matches!(args[1], Ty::I64 | Ty::Str | Ty::Bool) {
+                                        return Err("get json index must be int, bool or str".to_string());
+                                    }
+                                    Ty::Json
+                                }
+                                Ty::Bytes => {
+                                    if args[1] != Ty::I64 {
+                                        return Err("get bytes expects an int index".to_string());
+                                    }
+                                    Ty::I64
+                                }
                                 Ty::List | Ty::StrList | Ty::BytesList => {
                                     if args[1] != Ty::I64 {
                                         return Err("get expects an int list index".to_string());
@@ -720,6 +1146,42 @@ fn analyze_fn(
                                 return Err("set expects 3 arguments".to_string());
                             }
                             match args[0] {
+                                Ty::EmptyMap => {
+                                    key_tag(args[1])?;
+                                    let target = match args[2] {
+                                        Ty::I64 => Ty::Map,
+                                        Ty::Str => Ty::MapStr,
+                                        _ => return Err("native AOT backend supports only int or str map values".to_string()),
+                                    };
+                                    refine_empty_container(
+                                        Ty::EmptyMap, target, local_sigs, global_sigs, changed,
+                                    );
+                                }
+                                Ty::EmptyList => {
+                                    if args[1] != Ty::I64 {
+                                        return Err("set expects an int list index".to_string());
+                                    }
+                                    let target = match args[2] {
+                                        Ty::I64 => Ty::List,
+                                        Ty::Str => Ty::StrList,
+                                        Ty::Bytes => Ty::BytesList,
+                                        _ => return Err("set list element type mismatch".to_string()),
+                                    };
+                                    refine_empty_container(
+                                        Ty::EmptyList, target, local_sigs, global_sigs, changed,
+                                    );
+                                }
+                                Ty::Json => {
+                                    key_tag(args[1])?;
+                                    if !is_json_convertible(args[2]) {
+                                        return Err("set json value is not convertible".to_string());
+                                    }
+                                }
+                                Ty::Bytes => {
+                                    if args[1] != Ty::I64 || args[2] != Ty::I64 {
+                                        return Err("set bytes expects an int index and int value".to_string());
+                                    }
+                                }
                                 Ty::Map | Ty::MapStr => {
                                     key_tag(args[1])?;
                                     let elem = if args[0] == Ty::MapStr { Ty::Str } else { Ty::I64 };
@@ -749,7 +1211,7 @@ fn analyze_fn(
                             if argc != 1 {
                                 return Err("keys expects 1 argument".to_string());
                             }
-                            if !matches!(args[0], Ty::Map | Ty::MapStr) {
+                            if !matches!(args[0], Ty::Map | Ty::MapStr | Ty::EmptyMap) {
                                 return Err("keys expects a map".to_string());
                             }
                             st.push(Ty::StrList);
@@ -758,7 +1220,7 @@ fn analyze_fn(
                             if argc != 2 {
                                 return Err("del expects 2 arguments".to_string());
                             }
-                            if !matches!(args[0], Ty::Map | Ty::MapStr) {
+                            if !matches!(args[0], Ty::Map | Ty::MapStr | Ty::EmptyMap) {
                                 return Err("del expects a map".to_string());
                             }
                             key_tag(args[1])?;
@@ -1063,14 +1525,18 @@ fn analyze_fn(
                         f.name, st.len()));
                 }
                 let r = st[0];
-                if ret_sigs[fi].is_none() {
-                    ret_sigs[fi] = Some(r);
-                    *changed = true;
-                } else if ret_sigs[fi] != Some(r) {
-                    return Err(format!("return type mismatch in function `{}`: {:?} vs {:?}",
-                        f.name, ret_sigs[fi], r));
+                if r == Ty::Unknown {
+                    ret_ty = ret_sigs[fi].or(Some(Ty::Unknown));
+                } else {
+                    if ret_sigs[fi].is_none() {
+                        ret_sigs[fi] = Some(r);
+                        *changed = true;
+                    } else if ret_sigs[fi] != Some(r) {
+                        return Err(format!("return type mismatch in function `{}`: {:?} vs {:?}",
+                            f.name, ret_sigs[fi], r));
+                    }
+                    ret_ty = Some(r);
                 }
-                ret_ty = Some(r);
             }
             _ => return Err(format!("unknown opcode {}", ins.op)),
         }
@@ -1082,7 +1548,7 @@ fn analyze_fn(
     }).collect::<Vec<_>>();
     let reachable = (0..f.code.len()).map(|pc| states.contains_key(&pc)).collect();
     Ok(FuncTypes {
-        param_types: param_sigs[fi].iter().map(|x| x.unwrap_or(Ty::I64)).collect(),
+        param_types: param_sigs[fi].iter().map(|x| x.unwrap_or(Ty::Unknown)).collect(),
         ret_type: ret_ty.unwrap_or(Ty::Unit),
         pc_types,
         reachable,
@@ -1108,13 +1574,15 @@ struct Gen<I: Image, A: TargetAbi, M: MachineCode> {
     pc_offsets: HashMap<(String, usize), usize>,
     /// 下一个静态数组 ID 在 `rt.list_ids` 中的位置
     list_cursor: usize,
+    /// 全局变量名常量索引；数组下标即运行时全局槽位
+    globals: Vec<usize>,
 }
 
 impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
     fn emit_fn(&mut self, bc: &Bytecode, fi: usize, ft: &FuncTypes) -> Result<(), String> {
         let f = &bc.funcs[fi];
         let locals = f.local_count as usize;
-        let frame_size = align16(8 * (locals + ft.max_stack + 1));
+        let frame_size = align16(8 * (locals + ft.max_stack + 9));
         let base = self.img.text().len();
         self.entries[fi] = base;
         let mut a = M::new();
@@ -1175,6 +1643,20 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                     if ins.a as usize >= locals { return Err("native backend local slot out of bounds".to_string()); }
                     a.load_base(RET, FP, ss(sp - 1));
                     a.store_base(FP, ls(ins.a), RET);
+                }
+                OP_GLOAD => {
+                    let slot = self.globals.binary_search(&(ins.b as usize))
+                        .map_err(|_| "invalid global name constant for GLOAD".to_string())?;
+                    lea_data(&mut a, base, &self.img, T0, self.rt.user_globals_off);
+                    a.load_base(RET, T0, (slot * 8) as i32);
+                    a.store_base(FP, ss(sp), RET);
+                }
+                OP_GSTORE => {
+                    let slot = self.globals.binary_search(&(ins.b as usize))
+                        .map_err(|_| "invalid global name constant for GSTORE".to_string())?;
+                    a.load_base(RET, FP, ss(sp - 1));
+                    lea_data(&mut a, base, &self.img, T0, self.rt.user_globals_off);
+                    a.store_base(T0, (slot * 8) as i32, RET);
                 }
                 OP_POP => {}
                 OP_DUP => {
@@ -1285,8 +1767,8 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                     a.load_base(A0, FP, ss(sp - 1));
                     let label = match st[sp - 1] {
                         Ty::Bytes => self.l.bytes_len,
-                        Ty::List | Ty::StrList | Ty::BytesList => self.l.list_len,
-                        Ty::Map | Ty::MapStr => self.l.map_len,
+                        Ty::List | Ty::StrList | Ty::BytesList | Ty::EmptyList => self.l.list_len,
+                        Ty::Map | Ty::MapStr | Ty::EmptyMap => self.l.map_len,
                         Ty::Json => self.l.json_len,
                         _ => self.l.str_len,
                     };
@@ -1353,6 +1835,146 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 a.patch_branch(p, self.l.io_input as i64 - base as i64);
                                 a.store_base(FP, ss(sp - argc), RET);
                             }
+                            Builtin::IoArgs => {
+                                if argc != 0 { return Err("args takes no arguments".to_string()); }
+                                let p = a.call();
+                                a.patch_branch(p, self.l.io_args as i64 - base as i64);
+                                a.store_base(FP, ss(sp), RET);
+                            }
+                            Builtin::FsExists => {
+                                if argc != 1 { return Err("fs::exists expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.fs_exists as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::FsMkdir => {
+                                if argc != 1 { return Err("fs::mkdir expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.fs_mkdir as i64 - base as i64);
+                                a.clear_r(RET);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::FsRemove => {
+                                if argc != 1 { return Err("fs::remove expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.fs_remove as i64 - base as i64);
+                                a.clear_r(RET);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::FsReadFile | Builtin::FsReadBytes => {
+                                if argc != 1 { return Err("fs::read expect 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.fs_read as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::FsWriteFile | Builtin::FsAppendFile => {
+                                if argc != 2 { return Err("fs::write expects 2 arguments".to_string()); }
+                                a.mov_imm64(A0, st[sp - 1].tag());
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.to_str as i64 - base as i64);
+                                a.mov_rr(A1, RET);
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.mov_imm64(A2, if matches!(b, Builtin::FsAppendFile) { 1 } else { 0 });
+                                let p = a.call();
+                                a.patch_branch(p, self.l.fs_write as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::FsWriteBytes => {
+                                if argc != 2 { return Err("fs::write_bytes expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.mov_imm64(A2, 0);
+                                let p = a.call();
+                                a.patch_branch(p, self.l.fs_write as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::FsListDir => {
+                                if argc != 1 { return Err("fs::list_dir expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.fs_list_dir as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::TaskSpawn => {
+                                if argc != 2 { return Err("task::spawn expects 2 arguments".to_string()); }
+                                a.load_base(T0, FP, ss(sp - 2));
+                                a.store_base(FP, ss(sp), T0);
+                                a.load_base(T0, FP, ss(sp - 1));
+                                a.store_base(FP, ss(sp + 1), T0);
+                                let mut spawn_done_jumps = Vec::new();
+                                for ti in 0..bc.funcs.len() {
+                                    let fname = &bc.funcs[ti].name;
+                                    if fname == "$init" || fname == "main" {
+                                        continue;
+                                    }
+                                    let param_count = bc.funcs[ti].param_count as usize;
+                                    if param_count > self.abi.reg_arg_count() {
+                                        continue;
+                                    }
+                                    let name_id = self.rt.func_name_ids[ti];
+                                    a.load_base(A0, FP, ss(sp));
+                                    a.mov_imm64(A1, name_id as u64);
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.str_eq as i64 - base as i64);
+                                    a.test_rr(RET, RET);
+                                    let skip = a.jcc(Cond::Eq);
+                                    a.mov_imm32(A0, ti as i32);
+                                    a.load_base(A1, FP, ss(sp + 1));
+                                    a.mov_imm32(A2, param_count as i32);
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.task_spawn_func as i64 - base as i64);
+                                    a.store_base(FP, ss(sp - 2), RET);
+                                    spawn_done_jumps.push(a.jmp());
+                                    let skip_pos = a.pos();
+                                    a.patch_branch(skip, skip_pos as i64);
+                                }
+                                let missing = a.jmp();
+                                a.patch_branch(missing, self.l.panic_task_missing as i64 - base as i64);
+                                let done_pos = a.pos();
+                                for p in spawn_done_jumps {
+                                    a.patch_branch(p, done_pos as i64);
+                                }
+                            }
+                            Builtin::TaskJoin => {
+                                if argc != 1 { return Err("task::join expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.task_join as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::TaskWaitAll => {
+                                if argc != 0 { return Err("task::wait_all takes no arguments".to_string()); }
+                                let p = a.call();
+                                a.patch_branch(p, self.l.task_wait_all as i64 - base as i64);
+                                a.store_base(FP, ss(sp), RET);
+                            }
+                            Builtin::TaskChan => {
+                                if argc != 0 { return Err("task::chan takes no arguments".to_string()); }
+                                let p = a.call();
+                                a.patch_branch(p, self.l.task_chan as i64 - base as i64);
+                                a.store_base(FP, ss(sp), RET);
+                            }
+                            Builtin::TaskSend => {
+                                if argc != 2 { return Err("task::send expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.task_send as i64 - base as i64);
+                                a.clear_r(RET);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::TaskRecv => {
+                                if argc != 1 { return Err("task::recv expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.task_recv as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
                             Builtin::IoExit => {
                                 if argc > 1 { return Err("exit() expects no argument or one int".to_string()); }
                                 if argc == 0 {
@@ -1391,11 +2013,11 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                         a.test_rr(RET, RET);
                                         a.setcc(Cond::Ne, RET);
                                     }
-                                    Ty::Str | Ty::Bytes | Ty::List | Ty::StrList | Ty::BytesList => {
+                                    Ty::Str | Ty::Bytes | Ty::List | Ty::StrList | Ty::BytesList | Ty::EmptyList => {
                                         a.load_base(A0, FP, ss(sp - 1));
                                         let label = match st[sp - 1] {
                                             Ty::Bytes => self.l.bytes_len,
-                                            Ty::List | Ty::StrList | Ty::BytesList => self.l.list_len,
+                                            Ty::List | Ty::StrList | Ty::BytesList | Ty::EmptyList => self.l.list_len,
                                             _ => self.l.str_len,
                                         };
                                         let p = a.call();
@@ -1403,7 +2025,7 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                         a.cmp_imm(RET, 0);
                                         a.setcc(Cond::Ne, RET);
                                     }
-                                    Ty::Map | Ty::MapStr => {
+                                    Ty::Map | Ty::MapStr | Ty::EmptyMap => {
                                         a.load_base(A0, FP, ss(sp - 1));
                                         let p = a.call();
                                         a.patch_branch(p, self.l.map_len as i64 - base as i64);
@@ -1424,7 +2046,7 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                         a.cmp_imm(RET, 1);
                                         a.setcc(Cond::Eq, RET);
                                     }
-                                    Ty::Unit => a.clear_r(RET),
+                                    Ty::Unit | Ty::Unknown => a.clear_r(RET),
                                 }
                                 a.store_base(FP, ss(sp - 1), RET);
                             }
@@ -1448,8 +2070,8 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 a.load_base(A0, FP, ss(sp - 1));
                                 let label = match st[sp - 1] {
                                     Ty::Bytes => self.l.bytes_len,
-                                    Ty::List | Ty::StrList | Ty::BytesList => self.l.list_len,
-                                    Ty::Map | Ty::MapStr => self.l.map_len,
+                                    Ty::List | Ty::StrList | Ty::BytesList | Ty::EmptyList => self.l.list_len,
+                                    Ty::Map | Ty::MapStr | Ty::EmptyMap => self.l.map_len,
                                     Ty::Json => self.l.json_len,
                                     _ => self.l.str_len,
                                 };
@@ -1518,7 +2140,8 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 a.load_base(A1, FP, ss(sp - 2));
                                 a.load_base(A2, FP, ss(sp - 1));
                                 let p = a.call();
-                                a.patch_branch(p, self.l.str_slice as i64 - base as i64);
+                                let target = if st[sp - 3] == Ty::Bytes { self.l.bytes_slice } else { self.l.str_slice };
+                                a.patch_branch(p, target as i64 - base as i64);
                                 a.store_base(FP, ss(sp - 3), RET);
                             }
                             Builtin::StrCase { upper } => {
@@ -1566,9 +2189,17 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                             }
                             Builtin::BytesFromStr => {
                                 if argc != 1 { return Err("bytes_of expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.copy_str as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
                             }
                             Builtin::BytesToStr => {
                                 if argc != 1 { return Err("text_of expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.bytes_to_str as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
                             }
                             Builtin::BytesGet => {
                                 if argc != 2 { return Err("bytes::get expects 2 arguments".to_string()); }
@@ -1605,13 +2236,20 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 a.store_base(FP, ss(sp - 3), RET);
                             }
                             Builtin::BytesConcat => {
-                                if argc != 2 { return Err("bytes::concat expects 2 arguments".to_string()); }
-                                a.mov_imm64(A0, 2);
-                                a.load_base(A1, FP, ss(sp - 2));
-                                a.mov_imm64(A2, 2);
-                                a.load_base(A3, FP, ss(sp - 1));
-                                let p = a.call();
-                                a.patch_branch(p, self.l.cat as i64 - base as i64);
+                                if argc != 2 { return Err("concat expects 2 arguments".to_string()); }
+                                if st[sp - 2] == Ty::Bytes {
+                                    a.mov_imm64(A0, 2);
+                                    a.load_base(A1, FP, ss(sp - 2));
+                                    a.mov_imm64(A2, 2);
+                                    a.load_base(A3, FP, ss(sp - 1));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.cat as i64 - base as i64);
+                                } else {
+                                    a.load_base(A0, FP, ss(sp - 2));
+                                    a.load_base(A1, FP, ss(sp - 1));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.list_concat as i64 - base as i64);
+                                }
                                 a.store_base(FP, ss(sp - 2), RET);
                             }
                             Builtin::ListPush => {
@@ -1619,7 +2257,8 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 a.load_base(A0, FP, ss(sp - 2));
                                 a.load_base(A1, FP, ss(sp - 1));
                                 let p = a.call();
-                                a.patch_branch(p, self.l.list_push as i64 - base as i64);
+                                let target = if st[sp - 2] == Ty::Bytes { self.l.bytes_push } else { self.l.list_push };
+                                a.patch_branch(p, target as i64 - base as i64);
                                 a.store_base(FP, ss(sp - 2), RET);
                             }
                             Builtin::ListPop => {
@@ -1640,7 +2279,18 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                             }
                             Builtin::Get => {
                                 if argc != 2 { return Err("get expects 2 arguments".to_string()); }
-                                if matches!(st[sp - 2], Ty::Map | Ty::MapStr) {
+                                if st[sp - 2] == Ty::Bytes {
+                                    a.load_base(A0, FP, ss(sp - 2));
+                                    a.load_base(A1, FP, ss(sp - 1));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.bytes_get as i64 - base as i64);
+                                } else if st[sp - 2] == Ty::Json {
+                                    a.load_base(A0, FP, ss(sp - 2));
+                                    a.mov_imm64(A1, key_tag(st[sp - 1])?);
+                                    a.load_base(A2, FP, ss(sp - 1));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.json_index as i64 - base as i64);
+                                } else if matches!(st[sp - 2], Ty::Map | Ty::MapStr | Ty::EmptyMap) {
                                     a.load_base(A0, FP, ss(sp - 2));
                                     a.mov_imm64(A1, key_tag(st[sp - 1])?);
                                     a.load_base(A2, FP, ss(sp - 1));
@@ -1656,7 +2306,25 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                             }
                             Builtin::Set => {
                                 if argc != 3 { return Err("set expects 3 arguments".to_string()); }
-                                if matches!(st[sp - 3], Ty::Map | Ty::MapStr) {
+                                if st[sp - 3] == Ty::Bytes {
+                                    a.load_base(A0, FP, ss(sp - 3));
+                                    a.load_base(A1, FP, ss(sp - 2));
+                                    a.load_base(A2, FP, ss(sp - 1));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.bytes_set as i64 - base as i64);
+                                } else if st[sp - 3] == Ty::Json {
+                                    a.mov_imm64(A0, st[sp - 1].tag());
+                                    a.load_base(A1, FP, ss(sp - 1));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.json_convert as i64 - base as i64);
+                                    a.store_base(FP, ss(sp), RET);
+                                    a.load_base(A0, FP, ss(sp - 3));
+                                    a.mov_imm64(A1, key_tag(st[sp - 2])?);
+                                    a.load_base(A2, FP, ss(sp - 2));
+                                    a.load_base(A3, FP, ss(sp));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.json_set as i64 - base as i64);
+                                } else if matches!(st[sp - 3], Ty::Map | Ty::MapStr | Ty::EmptyMap) {
                                     a.load_base(A0, FP, ss(sp - 3));
                                     a.mov_imm64(A1, key_tag(st[sp - 2])?);
                                     a.load_base(A2, FP, ss(sp - 2));
@@ -2198,12 +2866,13 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                     Ty::Bool => 6,
                                     Ty::Str => 7,
                                     Ty::Bytes => 8,
-                                    Ty::List | Ty::StrList | Ty::BytesList => 9,
+                                    Ty::List | Ty::StrList | Ty::BytesList | Ty::EmptyList => 9,
                                     Ty::Option => 10,
                                     Ty::Result => 11,
-                                    Ty::Map | Ty::MapStr => 12,
+                                    Ty::Map | Ty::MapStr | Ty::EmptyMap => 12,
                                     Ty::Json => STR_JSON as u64,
                                     Ty::Unit => 2,
+                                    Ty::Unknown => 0,
                                 };
                                 a.mov_imm64(RET, id);
                                 a.store_base(FP, ss(sp - 1), RET);
@@ -2267,37 +2936,109 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                     let n = ins.c as usize;
                     let static_id = self.rt.list_ids[self.list_cursor];
                     self.list_cursor += 1;
-                    if n == 0 {
-                        a.mov_imm64(RET, static_id as u64);
-                    } else {
-                        let disp = ss(sp - 1);
-                        let off = -disp;
-                        a.mov_rr(A1, FP);
-                        a.mov_imm32(T0, off);
-                        a.sub_rr(A1, T0);
-                        a.mov_imm64(A0, static_id as u64);
-                        a.mov_imm32(A2, n as i32);
+                    let dynamic = n > 0
+                        && !(st[sp - n..sp].iter().all(|t| *t == st[sp - n])
+                            && matches!(st[sp - n], Ty::I64 | Ty::Str | Ty::Bytes));
+                    if dynamic {
+                        a.mov_rr(A0, SP);
+                        a.clear_r(A1);
                         let p = a.call();
-                        a.patch_branch(p, self.l.list_pack as i64 - base as i64);
+                        a.patch_branch(p, self.l.str_new as i64 - base as i64);
+                        a.store_base(FP, ss(sp), RET);
+                        for i in 0..n {
+                            let ty = st[sp - n + i];
+                            a.mov_imm64(A0, ty.tag());
+                            a.load_base(A1, FP, ss(sp - n + i));
+                            let p = a.call();
+                            a.patch_branch(p, self.l.json_convert as i64 - base as i64);
+                            a.mov_rr(A1, RET);
+                            a.load_base(A0, FP, ss(sp));
+                            let p = a.call();
+                            a.patch_branch(p, self.l.list_push as i64 - base as i64);
+                        }
+                        a.mov_imm32(A0, 4);
+                        a.load_base(A1, FP, ss(sp));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.json_make as i64 - base as i64);
+                    } else {
+                        if n == 0 {
+                            a.mov_imm64(RET, static_id as u64);
+                        } else {
+                            let disp = ss(sp - 1);
+                            let off = -disp;
+                            a.mov_rr(A1, FP);
+                            a.mov_imm32(T0, off);
+                            a.sub_rr(A1, T0);
+                            a.mov_imm64(A0, static_id as u64);
+                            a.mov_imm32(A2, n as i32);
+                            let p = a.call();
+                            a.patch_branch(p, self.l.list_pack as i64 - base as i64);
+                        }
                     }
                     a.store_base(FP, ss(sp - n), RET);
                 }
                 OP_MAKE_MAP => {
                     let n = ins.c as usize;
-                    a.mov_imm64(A0, n as u64);
-                    let p = a.call();
-                    a.patch_branch(p, self.l.map_new as i64 - base as i64);
-                    a.store_base(FP, ss(sp), RET);
-                    for i in 0..n {
-                        let idx = sp - 2 * n + 2 * i;
-                        a.load_base(A0, FP, ss(sp));
-                        a.mov_imm64(A1, key_tag(st[idx])?);
-                        a.load_base(A2, FP, ss(idx));
-                        a.load_base(A3, FP, ss(idx + 1));
+                    let dynamic = n > 0
+                        && !(st[sp - 2 * n + 1..sp].iter().step_by(2).all(|t| *t == st[sp - 2 * n + 1])
+                            && matches!(st[sp - 2 * n + 1], Ty::I64 | Ty::Str));
+                    if dynamic {
+                        a.mov_imm64(A0, n as u64);
                         let p = a.call();
-                        a.patch_branch(p, self.l.map_set as i64 - base as i64);
+                        a.patch_branch(p, self.l.map_new as i64 - base as i64);
+                        a.store_base(FP, ss(sp), RET);
+                        for i in 0..n {
+                            let kidx = sp - 2 * n + 2 * i;
+                            let vidx = kidx + 1;
+                            match st[kidx] {
+                                Ty::Str => {}
+                                Ty::I64 => {
+                                    a.load_base(A0, FP, ss(kidx));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.i64_to_str as i64 - base as i64);
+                                    a.store_base(FP, ss(kidx), RET);
+                                }
+                                Ty::Bool => {
+                                    a.mov_imm32(A0, 1);
+                                    a.load_base(A1, FP, ss(kidx));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.to_str as i64 - base as i64);
+                                    a.store_base(FP, ss(kidx), RET);
+                                }
+                                _ => return Err("native AOT backend JSON object key type is unsupported".to_string()),
+                            }
+                            a.mov_imm64(A0, st[vidx].tag());
+                            a.load_base(A1, FP, ss(vidx));
+                            let p = a.call();
+                            a.patch_branch(p, self.l.json_convert as i64 - base as i64);
+                            a.store_base(FP, ss(vidx), RET);
+                            a.load_base(A0, FP, ss(sp));
+                            a.mov_imm32(A1, 1);
+                            a.load_base(A2, FP, ss(kidx));
+                            a.load_base(A3, FP, ss(vidx));
+                            let p = a.call();
+                            a.patch_branch(p, self.l.map_set as i64 - base as i64);
+                        }
+                        a.mov_imm32(A0, 5);
+                        a.load_base(A1, FP, ss(sp));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.json_make as i64 - base as i64);
+                    } else {
+                        a.mov_imm64(A0, n as u64);
+                        let p = a.call();
+                        a.patch_branch(p, self.l.map_new as i64 - base as i64);
+                        a.store_base(FP, ss(sp), RET);
+                        for i in 0..n {
+                            let idx = sp - 2 * n + 2 * i;
+                            a.load_base(A0, FP, ss(sp));
+                            a.mov_imm64(A1, key_tag(st[idx])?);
+                            a.load_base(A2, FP, ss(idx));
+                            a.load_base(A3, FP, ss(idx + 1));
+                            let p = a.call();
+                            a.patch_branch(p, self.l.map_set as i64 - base as i64);
+                        }
+                        a.load_base(RET, FP, ss(sp));
                     }
-                    a.load_base(RET, FP, ss(sp));
                     a.store_base(FP, ss(sp - 2 * n), RET);
                 }
                 OP_RANGE => {
@@ -2308,7 +3049,7 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                     a.store_base(FP, ss(sp - 2), RET);
                 }
                 OP_INDEX => {
-                    if matches!(st[sp - 2], Ty::Map | Ty::MapStr) {
+                    if matches!(st[sp - 2], Ty::Map | Ty::MapStr | Ty::EmptyMap) {
                         a.load_base(A0, FP, ss(sp - 2));
                         a.mov_imm64(A1, key_tag(st[sp - 1])?);
                         a.load_base(A2, FP, ss(sp - 1));
@@ -2322,6 +3063,12 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                         let p = a.call();
                         a.patch_branch(p, self.l.json_index as i64 - base as i64);
                         a.store_base(FP, ss(sp - 2), RET);
+                    } else if st[sp - 2] == Ty::Bytes {
+                        a.load_base(A0, FP, ss(sp - 2));
+                        a.load_base(A1, FP, ss(sp - 1));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.bytes_get as i64 - base as i64);
+                        a.store_base(FP, ss(sp - 2), RET);
                     } else {
                         a.load_base(A0, FP, ss(sp - 2));
                         a.load_base(A1, FP, ss(sp - 1));
@@ -2331,7 +3078,14 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                     }
                 }
                 OP_INDEX_SET => {
-                    if matches!(st[sp - 3], Ty::Map | Ty::MapStr) {
+                    if st[sp - 3] == Ty::Bytes {
+                        a.load_base(A0, FP, ss(sp - 3));
+                        a.load_base(A1, FP, ss(sp - 2));
+                        a.load_base(A2, FP, ss(sp - 1));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.bytes_set as i64 - base as i64);
+                        a.store_base(FP, ss(sp - 3), RET);
+                    } else if matches!(st[sp - 3], Ty::Map | Ty::MapStr | Ty::EmptyMap) {
                         a.load_base(A0, FP, ss(sp - 3));
                         a.mov_imm64(A1, key_tag(st[sp - 2])?);
                         a.load_base(A2, FP, ss(sp - 2));
@@ -2459,7 +3213,7 @@ fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
     bc: &Bytecode, mut img: I, abi: A,
 ) -> Result<Vec<u8>, String> {
     let analysis = analyze(bc)?;
-    let rt = RuntimeLayout::new(&mut img, &bc.consts, &bc.funcs)?;
+    let rt = RuntimeLayout::new(&mut img, &bc.consts, &bc.funcs, analysis.globals.len())?;
     let l = emit_runtime::<I, A, M>(&mut img, &rt, &abi);
     let entries = vec![0usize; bc.funcs.len()];
     let mut g = Gen::<I, A, M> {
@@ -2468,11 +3222,21 @@ fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
         jump_fixups: Vec::new(),
         pc_offsets: HashMap::new(),
         list_cursor: 0,
+        globals: analysis.globals.clone(),
     };
     for fi in 0..bc.funcs.len() {
         g.emit_fn(bc, fi, &analysis.funcs[fi])?;
     }
-    // 回填 rt_start 的 `call main`
+    let func_rvas: Vec<usize> = g.entries.iter().map(|&e| g.img.text_rva(e)).collect();
+    for (i, rva) in func_rvas.iter().enumerate() {
+        let off = g.rt.func_entries_off + i * 8;
+        g.img.data_mut()[off..off + 8].copy_from_slice(&(*rva as u64).to_le_bytes());
+    }
+    // 回填全局初始化调用（没有 $init 时跳转到空返回函数）与 `call main`
+    let init_off = bc.funcs.iter().position(|f| f.name == "$init")
+        .map(|i| g.entries[i])
+        .unwrap_or(g.l.init_noop);
+    M::patch_code(g.img.text_mut(), g.l.init_call_patch, init_off as i64);
     let main_off = g.entries[bc.entry as usize];
     M::patch_code(g.img.text_mut(), g.l.main_call_patch, main_off as i64);
     // 回填用户函数调用

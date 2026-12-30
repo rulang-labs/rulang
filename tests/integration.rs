@@ -1773,3 +1773,356 @@ fn main() {
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), "first>[hello|world]\n");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生IOArgs() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_io_args.ru", r#"
+use std::io;
+use std::str;
+
+fn main() {
+    let a = args();
+    println(str(len(a)));
+    println(str::join(a, "|"));
+}
+"#);
+    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap(), "--", "alpha", "two words", "你好"]);
+    assert!(vm_ok, "{}", vm_err);
+    let out = root().join(".ruc").join("test").join("native_io_args");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).args(["alpha", "two words", "你好"]).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生Fs存在性与目录操作() {
+    use std::os::unix::fs::PermissionsExt;
+    let probe = root().join(".ruc").join("test").join("native_fs_probe_dir");
+    let _ = fs::remove_dir_all(&probe);
+    let src = temp_file("native_fs_io.ru", r#"
+use std::io;
+use std::fs;
+
+fn main() {
+    let p = ".ruc/test/native_fs_probe_dir";
+    println(str(fs::exists(p)));
+    fs::mkdir(p);
+    println(str(fs::exists(p)));
+    fs::remove(p);
+    println(str(fs::exists(p)));
+}
+"#);
+    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(vm_ok, "{}", vm_err);
+    let out = root().join(".ruc").join("test").join("native_fs_io");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
+    let _ = fs::remove_dir_all(&probe);
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn 原生Fs列出目录() {
+    let probe = root().join(".ruc").join("test").join("native_fs_list_probe");
+    let _ = fs::remove_dir_all(&probe);
+    let src = temp_file("native_fs_list.ru", r#"
+use std::io;
+use std::fs;
+use std::str;
+
+fn main() {
+    let p = ".ruc/test/native_fs_list_probe";
+    fs::mkdir(p);
+    fs::write_file(p + "/b.txt", "B");
+    fs::write_file(p + "/a.txt", "A");
+    println(str::join(fs::list_dir(p), ","));
+    fs::remove(p + "/a.txt");
+    fs::remove(p + "/b.txt");
+    fs::remove(p);
+}
+"#);
+    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(vm_ok, "{}", vm_err);
+    let output_name = if cfg!(target_os = "windows") { "native_fs_list.exe" } else { "native_fs_list" };
+    let out = root().join(".ruc").join("test").join(output_name);
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
+    let _ = fs::remove_dir_all(&probe);
+
+    #[cfg(target_os = "linux")]
+    for target in ["linux-aarch64", "windows", "windows-aarch64", "macos-x86_64", "macos-aarch64"] {
+        let cross = root().join(".ruc").join("test").join(format!("native_fs_list_{}", target));
+        let (ok, _, err) = run_cli(&["build", "--native", "--target", target,
+            src.to_str().unwrap(), "-o", cross.to_str().unwrap()]);
+        assert!(ok, "list_dir 必须能为 {} 生成原生产物：{}", target, err);
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生容器显示与VM一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_display.ru", r#"
+use std::io;
+
+fn main() {
+    let nums = [3, 1, 2];
+    let names = ["乙", "甲"];
+    let raw = bytes_of("你好");
+    let mapping = {"乙": 2, "甲": 1};
+    let indexed = {2: "二", 1: "一"};
+    println(str(nums));
+    println(str(names));
+    println(str(raw));
+    println(str([raw]));
+    println(str(mapping));
+    println(str(indexed));
+}
+"#);
+    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(vm_ok, "{}", vm_err);
+    let out = root().join(".ruc").join("test").join("native_display");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生顶层全局与示例输出一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = root().join("examples").join("native_integer.ru");
+    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(vm_ok, "{}", vm_err);
+    let out = root().join(".ruc").join("test").join("native_integer");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生任务通道与VM一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = root().join("examples").join("channels.ru");
+    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(vm_ok, "{}", vm_err);
+    let out = root().join(".ruc").join("test").join("native_channels");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生并发任务结果与VM一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = root().join("examples").join("concurrency.ru");
+    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(vm_ok, "{}", vm_err);
+    let out = root().join(".ruc").join("test").join("native_concurrency");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    let vm_text = vm_out;
+    let native_text = String::from_utf8_lossy(&native.stdout);
+    assert_eq!(
+        native_text.lines().next(),
+        vm_text.lines().next(),
+        "并发任务结果必须与 VM 一致"
+    );
+    assert!(native_text.lines().nth(1).unwrap_or("").starts_with("parallel time = "));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生动态任务名与VM一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_task_dynamic.ru", r#"
+use std::io;
+use std::task;
+
+fn double(x: int) -> int {
+    return x * 2;
+}
+
+fn main() {
+    let name = "dou" + "ble";
+    let t = task::spawn(name, [21]);
+    println(str(task::join(t)));
+}
+"#);
+    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(vm_ok, "{}", vm_err);
+    let out = root().join(".ruc").join("test").join("native_task_dynamic");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
+
+    let bad = temp_file("native_task_missing.ru", r#"
+use std::io;
+use std::task;
+
+fn main() {
+    let name = "no" + "pe";
+    let t = task::spawn(name, [1]);
+    println(str(task::join(t)));
+}
+"#);
+    let bad_out = root().join(".ruc").join("test").join("native_task_missing");
+    assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
+    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    let missing = Command::new(&bad_out).output().unwrap();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("task function not found"));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生任务线程真正并行休眠() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_task_parallel.ru", r#"
+use std::io;
+use std::task;
+use std::time;
+
+fn nap(x: int) -> int {
+    sleep_ms(120);
+    return x;
+}
+
+fn main() {
+    let start = now_ms();
+    let a = task::spawn("nap", [1]);
+    let b = task::spawn("nap", [2]);
+    let x = task::join(a);
+    let y = task::join(b);
+    println(str(now_ms() - start));
+    println(str(x + y));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_task_parallel");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    let text = String::from_utf8_lossy(&native.stdout);
+    let elapsed: i64 = text.lines().next().unwrap().parse().unwrap();
+    assert!(elapsed < 200, "线程任务应并行休眠，实际耗时 {} ms", elapsed);
+    assert_eq!(text.lines().nth(1), Some("3"));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生任务重复join报错() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_task_join_twice.ru", r#"
+use std::io;
+use std::task;
+
+fn one() -> int {
+    return 1;
+}
+
+fn main() {
+    let t = task::spawn("one", []);
+    println(str(task::join(t)));
+    println(str(task::join(t)));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_task_join_twice");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(!native.status.success());
+    assert!(String::from_utf8_lossy(&native.stderr).contains("task already joined"));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生任务wait_all等待结果() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_task_wait_all.ru", r#"
+use std::io;
+use std::task;
+
+fn send_one(ch: int) -> int {
+    task::send(ch, 9);
+    return 1;
+}
+
+fn main() {
+    let ch = task::chan();
+    let t = task::spawn("send_one", [ch]);
+    task::wait_all();
+    println(str(task::recv(ch)));
+}
+"#);
+    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(vm_ok, "{}", vm_err);
+    let out = root().join(".ruc").join("test").join("native_task_wait_all");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生Fs读写与追加() {
+    use std::os::unix::fs::PermissionsExt;
+    let probe = root().join(".ruc").join("test").join("native_fs_rw_probe.txt");
+    let _ = fs::remove_file(&probe);
+    let src = temp_file("native_fs_rw_io.ru", r#"
+use std::io;
+use std::fs;
+use std::bytes;
+
+fn main() {
+    let p = ".ruc/test/native_fs_rw_probe.txt";
+    println(str(write_file(p, "hello")));
+    println(read_file(p));
+    println(str(write_bytes(p, bytes_of("世界"))));
+    println(str(len(std::fs::read_bytes(p))));
+    println(str(append_file(p, "!")));
+    println(read_file(p));
+    println(str(fs::exists(p)));
+    fs::remove(p);
+    println(str(fs::exists(p)));
+}
+"#);
+    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(vm_ok, "{}", vm_err);
+    let out = root().join(".ruc").join("test").join("native_fs_rw_io");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
+    let _ = fs::remove_file(&probe);
+}
