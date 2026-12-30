@@ -57,7 +57,7 @@ fn key_tag(ty: Ty) -> Result<u64, String> {
 enum Builtin {
     Print { newline: bool }, ToStr, ToBool, ToInt, StrLen, StrStartsWith, StrEndsWith, StrContains, StrFind, StrTrim, StrOrd, StrChr, StrSlice, StrCase { upper: bool }, StrJoin, StrSplit, StrReplace,
     BytesFromStr, BytesToStr, BytesGet, BytesSet, BytesPush, BytesSlice, BytesConcat,
-    ListPush, ListPop, Has, Get, Set, Keys, Del, JsonParse, JsonStringify, NowMs, NowSec, SleepMs, FormatUtc, Cwd, EnvGet, EnvSet, EnvAll, FnV1a, Sha256, HexEncode, HexDecode, Base64Encode, Base64Decode,
+    ListPush, ListPop, Has, Get, Set, Keys, Del, JsonParse, JsonStringify, NowMs, NowSec, SleepMs, FormatUtc, Cwd, EnvGet, EnvSet, EnvAll, FnV1a, Sha256, HexEncode, HexDecode, Base64Encode, Base64Decode, RandInt,
     OptionSome, OptionNone, OptionIsSome, OptionIsNone, OptionUnwrap, OptionUnwrapOr,
     ResultOk, ResultErr, ResultIsOk, ResultIsErr, ResultUnwrap, ResultUnwrapOr, ResultUnwrapErr,
     MmioRead8, MmioWrite8, MmioRead16, MmioWrite16, MmioRead32, MmioWrite32,
@@ -119,6 +119,7 @@ fn builtin(name: &str) -> Option<Builtin> {
         "std::encoding::hex_decode" => Some(Builtin::HexDecode),
         "std::encoding::base64_encode" => Some(Builtin::Base64Encode),
         "std::encoding::base64_decode" => Some(Builtin::Base64Decode),
+        "std::rand::int" => Some(Builtin::RandInt),
         "std::option::some" => Some(Builtin::OptionSome),
         "std::option::none" => Some(Builtin::OptionNone),
         "std::option::is_some" => Some(Builtin::OptionIsSome),
@@ -825,6 +826,12 @@ fn analyze_fn(
                                 return Err("encoding::base64_decode expects one string".to_string());
                             }
                             st.push(Ty::Bytes);
+                        }
+                        Builtin::RandInt => {
+                            if argc != 2 || args[0] != Ty::I64 || args[1] != Ty::I64 {
+                                return Err("rand::int expects two ints".to_string());
+                            }
+                            st.push(Ty::I64);
                         }
                         Builtin::OptionSome => {
                             if argc != 1 { return Err("some expects 1 argument".to_string()); }
@@ -1707,6 +1714,14 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 let p = a.call();
                                 a.patch_branch(p, self.l.base64_decode as i64 - base as i64);
                                 a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::RandInt => {
+                                if argc != 2 { return Err("rand::int expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.rand_int as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 2), RET);
                             }
                             Builtin::OptionSome | Builtin::ResultOk => {
                                 if argc != 1 { return Err("some/ok expects 1 argument".to_string()); }

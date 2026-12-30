@@ -523,7 +523,7 @@ fn 原生AOT静态诊断() {
     assert!(ok, "maps, ranges and json should build natively: {}", err);
 
     let unsupported = temp_file("native_unsupported.ru",
-        "use std::rand;\nfn main() { println(str(rand::int(0, 10))); }");
+        "use std::rand;\nfn main() { println(str(len(rand::bytes(4)))); }");
     let exe = unsupported.with_extension("exe");
     let (ok, _, err) = run_cli(&["build", "--native", unsupported.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
     assert!(!ok);
@@ -1518,4 +1518,54 @@ fn main() {
     fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
     let native = Command::new(&bad_out).output().unwrap();
     assert!(!native.status.success());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生RandInt() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_rand_int.ru", r#"
+use std::io;
+use std::rand;
+
+fn main() {
+    var i = 0;
+    while i < 128 {
+        println(str(rand::int(-13, 29)));
+        i = i + 1;
+    }
+    println(str(rand_int(0, 2)));
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_rand_int");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    let values: Vec<i64> = String::from_utf8_lossy(&native.stdout)
+        .lines().map(|line| line.parse().unwrap()).collect();
+    assert_eq!(values.len(), 129);
+    for value in &values[..128] {
+        assert!((*value >= -13 && *value < 29), "rand::int value out of range: {}", value);
+    }
+    assert!(values[128] == 0 || values[128] == 1, "rand_int alias out of range: {}", values[128]);
+
+    let bad = temp_file("native_rand_int_bad.ru", r#"
+use std::io;
+use std::rand;
+
+fn main() {
+    println(str(rand::int(7, 7)));
+}
+"#);
+    let bad_out = root().join(".ruc").join("test").join("native_rand_int_bad");
+    assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
+    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&bad_out).output().unwrap();
+    assert!(!native.status.success());
+    assert!(String::from_utf8_lossy(&native.stderr).contains("invalid argument"));
+
+    let (ok, _, err) = run_cli(&["run", bad.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(err.contains("rand::int(lo, hi) requires hi > lo"), "{}", err);
 }

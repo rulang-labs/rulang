@@ -222,6 +222,20 @@ fn b64_value<M: MachineCode>(a: &mut M, reg: u8, bad: i64) {
     a.patch_branch(j_lower, done as i64);
 }
 
+fn rand_shr_to_t1<M: MachineCode>(a: &mut M, src: u8, n: u32) {
+    a.mov_imm64(T0, 1u64 << n);
+    a.div_u(src, T0, T1, T2);
+}
+
+fn rand_rotl<M: MachineCode>(a: &mut M, reg: u8, n: u32, scratch: u8) {
+    a.mov_rr(scratch, reg);
+    a.mov_imm64(T0, 1u64 << n);
+    a.imul_rr(scratch, T0);
+    a.mov_imm64(T0, 1u64 << (64 - n));
+    a.div_u(reg, T0, reg, T1);
+    a.add_rr(reg, scratch);
+}
+
 pub struct RuntimeLayout {
     pub globals_off: usize,
     pub str_ptrs_off: usize,
@@ -237,6 +251,7 @@ pub struct RuntimeLayout {
     pub const_str_ids: Vec<Option<i64>>,
     pub list_ids: Vec<i64>,
     pub sha_k_off: usize,
+    pub rand_state_off: usize,
     pub msg_overflow: (usize, i64),
     pub msg_div0: (usize, i64),
     pub msg_depth: (usize, i64),
@@ -322,6 +337,9 @@ pub struct RuntimeLabels {
     pub hex_decode: usize,
     pub base64_encode: usize,
     pub base64_decode: usize,
+    pub rand_init: usize,
+    pub rand_next: usize,
+    pub rand_int: usize,
     pub str_len: usize,
     pub print: usize,
     pub enter: usize,
@@ -396,6 +414,7 @@ impl RuntimeLayout {
             k_bytes.extend_from_slice(&(*c as u64).to_le_bytes());
         }
         let sha_k_off = img.add_data(&k_bytes);
+        let rand_state_off = img.add_data(&[0u8; 32]);
 
         // 静态字符串直接指向 .data，不占 arena；指针与长度在构造期填好。
         let mut nl_off = 0;
@@ -432,6 +451,7 @@ impl RuntimeLayout {
             num_buf_end_off, written_off, nl_off, space_off,
             static_str_count: total_count, const_str_ids, list_ids,
             sha_k_off,
+            rand_state_off,
             msg_overflow, msg_div0, msg_depth, msg_str_cap, msg_arena_cap, msg_assert, msg_invalid,
         })
     }
@@ -451,7 +471,7 @@ enum RtLabel {
     ListGet, ListLen, RangeMake,
     JsonMake, JsonSkipWs, JsonParseValue, JsonParseString, JsonParseNumber,
     JsonParseArray, JsonParseObject, JsonDisplay, JsonPutByte, JsonPutCp,
-    JsonStringify, JsonQuote, JsonCat, JsonPutCtrl, NowMs,
+    JsonStringify, JsonQuote, JsonCat, JsonPutCtrl, NowMs, RandInit, RandNext,
 }
 
 impl RtLabel {
@@ -485,6 +505,8 @@ impl RtLabel {
             RtLabel::JsonParseArray => l.json_parse_array,
             RtLabel::JsonParseObject => l.json_parse_object,
             RtLabel::JsonDisplay => l.json_display,
+            RtLabel::RandInit => l.rand_init,
+            RtLabel::RandNext => l.rand_next,
             RtLabel::JsonPutByte => l.json_put_byte,
             RtLabel::JsonPutCp => l.json_put_cp,
             RtLabel::NowMs => l.now_ms,
@@ -525,6 +547,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     // ---- rt_start：OS 入口 ----
     l.start = base + a.pos();
     abi.emit_start_prologue(&mut a, base, img, rt);
+    rcall!(RtLabel::RandInit);
     abi.emit_before_main_call(&mut a, base, img, rt);
     l.main_call_patch = base + a.call(); // call main，外层回填
     abi.emit_start_epilogue(&mut a, base, img, rt);
@@ -4757,6 +4780,79 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.load_base(A1, SP, 16408);
     rcall!(RtLabel::StrNew);
     a.add_sp(16448);
+    a.ret();
+
+    // ---- rt_rand_init：用当前毫秒时间经 splitmix64 初始化 xoshiro256** ----
+    l.rand_init = base + a.pos();
+    a.sub_sp(8);
+    rcall!(RtLabel::NowMs);
+    a.add_sp(8);
+    a.mov_rr(T3, RET);
+    lea_data(&mut a, base, img, T7, rt.rand_state_off);
+    for slot in 0..4 {
+        a.mov_imm64(T0, 0x9e3779b97f4a7c15);
+        a.add_rr(T3, T0);
+        a.mov_rr(T4, T3);
+        rand_shr_to_t1(&mut a, T4, 30);
+        a.xor_rr(T4, T1);
+        a.mov_imm64(T0, 0xbf58476d1ce4e5b9);
+        a.imul_rr(T4, T0);
+        rand_shr_to_t1(&mut a, T4, 27);
+        a.xor_rr(T4, T1);
+        a.mov_imm64(T0, 0x94d049bb133111eb);
+        a.imul_rr(T4, T0);
+        rand_shr_to_t1(&mut a, T4, 31);
+        a.xor_rr(T4, T1);
+        a.store_base(T7, (slot * 8) as i32, T4);
+    }
+    a.ret();
+
+    // ---- rt_rand_next -> RET（xoshiro256** 下一个 64 位输出） ----
+    l.rand_next = base + a.pos();
+    lea_data(&mut a, base, img, T7, rt.rand_state_off);
+    a.load_base(T3, T7, 0);
+    a.load_base(T4, T7, 8);
+    a.load_base(T5, T7, 16);
+    a.load_base(T6, T7, 24);
+    a.mov_rr(T8, T4);
+    a.mov_imm64(T0, 5);
+    a.imul_rr(T8, T0);
+    rand_rotl(&mut a, T8, 7, T7);
+    a.mov_imm64(T0, 9);
+    a.imul_rr(T8, T0);
+    a.mov_rr(T7, T4);
+    a.mov_imm64(T0, 1u64 << 17);
+    a.imul_rr(T7, T0);
+    a.xor_rr(T5, T3);
+    a.xor_rr(T6, T4);
+    a.xor_rr(T4, T5);
+    a.xor_rr(T3, T6);
+    a.xor_rr(T5, T7);
+    rand_rotl(&mut a, T6, 45, T7);
+    lea_data(&mut a, base, img, T7, rt.rand_state_off);
+    a.store_base(T7, 0, T3);
+    a.store_base(T7, 8, T4);
+    a.store_base(T7, 16, T5);
+    a.store_base(T7, 24, T6);
+    a.mov_rr(RET, T8);
+    a.ret();
+
+    // ---- rt_rand_int(A0=lo, A1=hi) -> RET（左闭右开） ----
+    l.rand_int = base + a.pos();
+    a.cmp_rr(A1, A0);
+    let bad_range = a.jcc(Cond::Le);
+    a.patch_branch(bad_range, l.panic_invalid as i64 - base as i64);
+    a.sub_sp(16);
+    a.store_sp(0, A0);
+    a.store_sp(8, A1);
+    rcall!(RtLabel::RandNext);
+    a.load_sp(T3, 0);
+    a.load_sp(T4, 8);
+    a.sub_rr(T4, T3);
+    a.div_u(RET, T4, T5, T6);
+    a.add_rr(T3, T6);
+    a.mov_rr(RET, T3);
+    a.add_sp(16);
     a.ret();
 
     // ---- rt_str_len(A0=id) -> RET（UTF-8 字符数） ----
