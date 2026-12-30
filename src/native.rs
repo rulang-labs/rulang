@@ -2435,7 +2435,8 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 if argc != 1 { return Err("pop expects 1 argument".to_string()); }
                                 a.load_base(A0, FP, ss(sp - 1));
                                 let p = a.call();
-                                a.patch_branch(p, self.l.list_pop as i64 - base as i64);
+                                let target = if st[sp - 1] == Ty::Json { self.l.json_pop } else { self.l.list_pop };
+                                a.patch_branch(p, target as i64 - base as i64);
                                 a.store_base(FP, ss(sp - 1), RET);
                             }
                             Builtin::Has => {
@@ -2506,13 +2507,21 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                     let p = a.call();
                                     a.patch_branch(p, self.l.json_convert as i64 - base as i64);
                                     a.store_base(FP, ss(sp), RET);
-                                    coerce_json_str(&mut a, base, &self.l, &ss, sp - 2, st[sp - 2]);
-                                    a.load_base(A0, FP, ss(sp - 3));
-                                    a.mov_imm64(A1, key_tag(st[sp - 2])?);
-                                    a.load_base(A2, FP, ss(sp - 2));
-                                    a.load_base(A3, FP, ss(sp));
-                                    let p = a.call();
-                                    a.patch_branch(p, self.l.json_set as i64 - base as i64);
+                                    if st[sp - 2] == Ty::Json {
+                                        a.load_base(A0, FP, ss(sp - 3));
+                                        a.load_base(A1, FP, ss(sp - 2));
+                                        a.load_base(A2, FP, ss(sp));
+                                        let p = a.call();
+                                        a.patch_branch(p, self.l.json_set_dyn as i64 - base as i64);
+                                    } else {
+                                        coerce_json_str(&mut a, base, &self.l, &ss, sp - 2, st[sp - 2]);
+                                        a.load_base(A0, FP, ss(sp - 3));
+                                        a.mov_imm64(A1, key_tag(st[sp - 2])?);
+                                        a.load_base(A2, FP, ss(sp - 2));
+                                        a.load_base(A3, FP, ss(sp));
+                                        let p = a.call();
+                                        a.patch_branch(p, self.l.json_set as i64 - base as i64);
+                                    }
                                 } else if matches!(st[sp - 3], Ty::Map | Ty::MapStr | Ty::EmptyMap) {
                                     coerce_json_str(&mut a, base, &self.l, &ss, sp - 2, st[sp - 2]);
                                     a.load_base(A0, FP, ss(sp - 3));
@@ -3291,6 +3300,28 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                         a.load_base(A2, FP, ss(sp - 1));
                         let p = a.call();
                         a.patch_branch(p, self.l.bytes_set as i64 - base as i64);
+                        a.store_base(FP, ss(sp - 3), RET);
+                    } else if st[sp - 3] == Ty::Json {
+                        a.mov_imm64(A0, st[sp - 1].tag());
+                        a.load_base(A1, FP, ss(sp - 1));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.json_convert as i64 - base as i64);
+                        a.store_base(FP, ss(sp), RET);
+                        if st[sp - 2] == Ty::Json {
+                            a.load_base(A0, FP, ss(sp - 3));
+                            a.load_base(A1, FP, ss(sp - 2));
+                            a.load_base(A2, FP, ss(sp));
+                            let p = a.call();
+                            a.patch_branch(p, self.l.json_set_dyn as i64 - base as i64);
+                        } else {
+                            coerce_json_str(&mut a, base, &self.l, &ss, sp - 2, st[sp - 2]);
+                            a.load_base(A0, FP, ss(sp - 3));
+                            a.mov_imm64(A1, key_tag(st[sp - 2])?);
+                            a.load_base(A2, FP, ss(sp - 2));
+                            a.load_base(A3, FP, ss(sp));
+                            let p = a.call();
+                            a.patch_branch(p, self.l.json_set as i64 - base as i64);
+                        }
                         a.store_base(FP, ss(sp - 3), RET);
                     } else if matches!(st[sp - 3], Ty::Map | Ty::MapStr | Ty::EmptyMap) {
                         a.load_base(A0, FP, ss(sp - 3));

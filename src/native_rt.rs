@@ -369,6 +369,8 @@ pub struct RuntimeLabels {
     pub json_has: usize,
     pub json_del: usize,
     pub json_push: usize,
+    pub json_pop: usize,
+    pub json_set_dyn: usize,
     pub json_skip_ws: usize,
     pub json_parse_value: usize,
     pub json_parse_string: usize,
@@ -625,7 +627,7 @@ enum RtLabel {
     StrEq, StrCmp, StrChars, MapFind, MapNew, MapGet, MapSet, MapLen, MapKeys,
     ListGet, ListSet, ListLen, ListDisplay, RangeMake, MapDisplay,
     JsonMake, JsonFromList, JsonFromMap, JsonSkipWs, JsonParseValue, JsonParseString, JsonParseNumber,
-    JsonIndexDyn, JsonIndex, JsonKeys, JsonHas, JsonDel, JsonPush,
+    JsonIndexDyn, JsonIndex, JsonKeys, JsonHas, JsonDel, JsonPush, JsonSetDyn, JsonSet,
     JsonParseArray, JsonParseObject, JsonDisplay, JsonPutByte, JsonPutCp,
     JsonStringify, JsonQuote, JsonCat, JsonPutCtrl, NowMs, OsRandom, OsRead, OsFsExists, OsFsMkdir, OsFsRemove, OsFsReadFile, OsFsWriteFile, OsFsListDir, FsPath, RandFill, RandNext, RandInt, TaskWaitAll,
     StrLen, StrToInt,
@@ -670,6 +672,8 @@ impl RtLabel {
             RtLabel::JsonHas => l.json_has,
             RtLabel::JsonDel => l.json_del,
             RtLabel::JsonPush => l.json_push,
+            RtLabel::JsonSetDyn => l.json_set_dyn,
+            RtLabel::JsonSet => l.json_set,
             RtLabel::JsonSkipWs => l.json_skip_ws,
             RtLabel::JsonParseValue => l.json_parse_value,
             RtLabel::JsonParseString => l.json_parse_string,
@@ -3721,6 +3725,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T5, T0, A0, 3);
     a.load_base(T2, T5, 0);
+    a.cmp_imm(T2, 6);
+    let jset_bytes = a.jcc(Cond::Eq);
     a.cmp_imm(T2, 5);
     let jset_not_obj = a.jcc(Cond::Ne);
     a.patch_branch(jset_not_obj, l.panic_invalid as i64 - base as i64);
@@ -3756,6 +3762,62 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     rcall!(RtLabel::MapSet);
     a.clear_r(RET);
     a.add_sp(48);
+    a.ret();
+
+    // bytes（kind 6）：key 必须为 int，value 为 json int
+    let jset_bytes_pos = a.pos();
+    a.patch_branch(jset_bytes, jset_bytes_pos as i64);
+    a.load_sp(T3, 8);
+    a.cmp_imm(T3, 0);
+    let jset_bytes_bad = a.jcc(Cond::Ne);
+    a.patch_branch(jset_bytes_bad, l.panic_invalid as i64 - base as i64);
+    a.load_sp(A0, 0);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T1, T0, A0, 3);
+    a.load_base(T3, T1, 8);
+    a.mov_rr(A0, T3);
+    a.load_sp(A1, 16);
+    a.load_sp(T4, 24);
+    a.load_indexed(T1, T0, T4, 3);
+    a.load_base(T5, T1, 8);
+    a.mov_rr(A2, T5);
+    let p = a.call();
+    a.patch_branch(p, l.bytes_set as i64 - base as i64);
+    a.clear_r(RET);
+    a.add_sp(48);
+    a.ret();
+
+    // ---- rt_json_set_dyn(A0=json, A1=key_json, A2=value_json) ----
+    l.json_set_dyn = base + a.pos();
+    a.sub_sp(32);
+    a.store_sp(0, A0);
+    a.store_sp(8, A1);
+    a.store_sp(16, A2);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T1, T0, A1, 3);
+    a.load_base(T2, T1, 0);
+    a.load_base(T3, T1, 8);
+    a.cmp_imm(T2, 3);
+    let jsd_str = a.jcc(Cond::Eq);
+    a.cmp_imm(T2, 2);
+    let jsd_int = a.jcc(Cond::Eq);
+    let jsd_bad = a.jmp();
+    a.patch_branch(jsd_bad, l.panic_invalid as i64 - base as i64);
+    let jsd_int_pos = a.pos();
+    a.patch_branch(jsd_int, jsd_int_pos as i64);
+    a.clear_r(A1);
+    a.mov_rr(A2, T3);
+    let jsd_int_done = a.jmp();
+    let jsd_str_pos = a.pos();
+    a.patch_branch(jsd_str, jsd_str_pos as i64);
+    a.mov_imm32(A1, 1);
+    a.mov_rr(A2, T3);
+    let jsd_done = a.pos();
+    a.patch_branch(jsd_int_done, jsd_done as i64);
+    a.load_sp(A0, 0);
+    a.load_sp(A3, 16);
+    rcall!(RtLabel::JsonSet);
+    a.add_sp(32);
     a.ret();
 
     // ---- rt_json_skip_ws ----
@@ -4665,6 +4727,20 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.patch_branch(p, l.bytes_push as i64 - base as i64);
     a.load_sp(RET, 0);
     a.add_sp(32);
+    a.ret();
+
+    // ---- rt_json_pop(A0=json_id) -> RET=json_id ----
+    l.json_pop = base + a.pos();
+    a.mov_rr(T7, A0);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T1, T0, T7, 3);
+    a.load_base(T2, T1, 0);
+    a.cmp_imm(T2, 4);
+    let jpop_bad = a.jcc(Cond::Ne);
+    a.patch_branch(jpop_bad, l.panic_invalid as i64 - base as i64);
+    a.load_base(A0, T1, 8);
+    let p = a.call();
+    a.patch_branch(p, l.list_pop as i64 - base as i64);
     a.ret();
 
     // ---- rt_json_len(A0=json_id) -> RET=count ----
