@@ -739,6 +739,18 @@ impl RtLabel {
     }
 }
 
+/// P0-2：访问字符串表前校验 `id < count`，越界跳转到 `panic_invalid`。
+#[inline]
+fn guard_id<M: MachineCode, I: Image>(
+    a: &mut M, base: usize, img: &I, rt: &RuntimeLayout, id: u8, scratch: u8, panic: usize,
+) {
+    lea_data(a, base, img, scratch, rt.globals_off);
+    a.load_base(scratch, scratch, OFF_COUNT as i32);
+    a.cmp_rr(id, scratch);
+    let bad = a.jcc(Cond::Uge);
+    a.patch_branch(bad, panic as i64 - base as i64);
+}
+
 /// 生成全部运行时 helper 与 panic stub，返回入口偏移表。
 pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     img: &mut I, rt: &RuntimeLayout, abi: &A,
@@ -1012,6 +1024,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_copy_str(A0=id) -> RET 复制后的新字符串 id ----
     l.copy_str = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(24);
     a.store_sp(0, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
@@ -1098,6 +1111,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_cmp(A0=id_l, A1=id_r) -> RET (-1 / 0 / 1) ----
     l.str_cmp = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
     a.push(T2);
     a.push(T3);
     a.mov_rr(RET, A0);
@@ -1147,6 +1162,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_starts_with(A0=id, A1=prefix) -> RET (0/1) ----
     l.str_starts_with = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
     a.push(T2);
     a.push(T3);
     a.push(T5);
@@ -1186,6 +1203,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_ends_with(A0=id, A1=suffix) -> RET (0/1) ----
     l.str_ends_with = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
     a.push(T2);
     a.push(T3);
     a.push(T5);
@@ -1229,6 +1248,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_find(A0=haystack, A1=needle) -> RET (byte offset or -1) ----
     l.str_find = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
     a.push(T2);
     a.push(T3);
     a.push(T4);
@@ -1395,6 +1416,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_trim(A0=id) -> RET=new string id ----
     l.str_trim = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(64);
     a.store_sp(0, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
@@ -1481,6 +1503,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_ord(A0=id) -> RET first Unicode code point ----
     l.str_ord = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.push(T2);
     a.push(T3);
     a.push(T5);
@@ -1674,6 +1697,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_to_int(A0=id) -> RET int ----
     l.str_to_int = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(RET, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T5, T0, RET, 3);
@@ -1737,6 +1761,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_join(A0=list_id, A1=sep_id) -> RET new id ----
     l.str_join = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
     a.sub_sp(48);
     a.mov_rr(T1, A0);
     lea_data(&mut a, base, img, T0, rt.str_lens_off);
@@ -1800,6 +1826,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_split(A0=id, A1=sep) -> RET list id ----
     l.str_split = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
     a.sub_sp(64);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -1870,6 +1898,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_chars(A0=id) -> RET 字符串列表 id ----
     l.str_chars = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(64);
     a.store_sp(0, A0);
     a.mov_rr(A0, SP);
@@ -1965,6 +1994,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_slice(A0=id, A1=start, A2=end) -> RET new string id ----
     l.str_slice = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(RET, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T5, T0, RET, 3);
@@ -2064,6 +2094,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_case(A0=id, A1=upper?) -> RET new string id ----
     l.str_case = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A1);
     a.mov_rr(RET, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
@@ -2120,6 +2151,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_bytes_len(A0=id) -> RET byte length ----
     l.bytes_len = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T1, A0);
     lea_data(&mut a, base, img, T0, rt.str_lens_off);
     a.load_indexed(RET, T0, T1, 3);
@@ -2127,6 +2159,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_bytes_display(A0=id) -> RET "<bytes:n>" 字符串 id ----
     l.bytes_display = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(32);
     rcall!(RtLabel::BytesLen);
     a.mov_rr(A0, RET);
@@ -2148,6 +2181,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_bytes_to_str(A0=id) -> RET 合法 UTF-8 字符串 id（非法字节替换） ----
     l.bytes_to_str = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(80);
     a.store_sp(0, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
@@ -2424,6 +2458,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_bytes_get(A0=id, A1=index) -> RET byte ----
     l.bytes_get = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T1, A0);
     lea_data(&mut a, base, img, T0, rt.str_lens_off);
     a.load_indexed(T2, T0, T1, 3);
@@ -2437,6 +2472,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_bytes_slice(A0=id, A1=start, A2=end) -> RET new id ----
     l.bytes_slice = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T1, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T5, T0, T1, 3);
@@ -2467,6 +2503,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_bytes_set(A0=id, A1=index, A2=value) -> RET 0 ----
     l.bytes_set = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T1, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T5, T0, T1, 3);
@@ -2492,6 +2529,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_bytes_push(A0=id, A1=value) -> RET 0 ----
     l.bytes_push = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     a.mov_rr(T8, A1);
     a.test_rr(T8, T8);
@@ -2564,6 +2602,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_list_len(A0=id) -> RET element count ----
     l.list_len = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T1, A0);
     lea_data(&mut a, base, img, T0, rt.str_lens_off);
     a.load_indexed(T2, T0, T1, 3);
@@ -2573,6 +2612,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_list_concat(A0=list1, A1=list2) -> RET=new list ----
     l.list_concat = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
     a.sub_sp(64);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -2618,6 +2659,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_list_display(A0=list_id, A1=kind) -> RET 字符串 id ----
     l.list_display = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(48);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -2689,6 +2731,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_map_display(A0=map_id, A1=value_kind) -> RET 字符串 id ----
     l.map_display = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(112);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -2834,6 +2877,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_list_get(A0=id, A1=index) -> RET element ----
     l.list_get = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T1, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T5, T0, T1, 3);
@@ -2856,6 +2900,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_list_set(A0=id, A1=index, A2=value) -> RET value ----
     l.list_set = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T1, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T5, T0, T1, 3);
@@ -2910,6 +2955,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_list_push(A0=id, A1=value) -> RET 0 ----
     l.list_push = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     a.mov_rr(T8, A1);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
@@ -2974,6 +3020,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_list_pop(A0=id) -> RET last element ----
     l.list_pop = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_lens_off);
     a.load_indexed(T2, T0, T7, 3);
@@ -2994,6 +3041,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_eq(A0=id1, A1=id2) -> RET 1/0 ----
     l.str_eq = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T5, T0, A0, 3);
     lea_data(&mut a, base, img, T0, rt.str_lens_off);
@@ -3077,6 +3126,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_map_find(A0=id, A1=tag, A2=key) -> RET=index or -1 ----
     l.map_find = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(32);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -3140,6 +3190,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_map_get(A0=id, A1=tag, A2=key) -> RET value (0 if missing) ----
     l.map_get = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(8);
     a.store_sp(0, A0);
     rcall!(RtLabel::MapFind);
@@ -3164,6 +3215,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_map_has(A0=id, A1=tag, A2=key) -> RET 1/0 ----
     l.map_has = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     rcall!(RtLabel::MapFind);
     a.cmp_imm(RET, 0);
     a.setcc(Cond::Ge, RET);
@@ -3171,6 +3223,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_map_len(A0=id) -> RET entry count ----
     l.map_len = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T1, T0, A0, 3);
     a.load_base(RET, T1, 0);
@@ -3178,6 +3231,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_map_set(A0=id, A1=tag, A2=key, A3=value) -> RET value ----
     l.map_set = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(56);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -3334,6 +3388,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_map_keys(A0=id) -> RET=list_id（键转为字符串并按字典序排序） ----
     l.map_keys = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(64);
     a.store_sp(0, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
@@ -3492,6 +3547,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_map_del(A0=id, A1=tag, A2=key) -> RET 0 ----
     l.map_del = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(32);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -3590,6 +3646,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_str(A0=str_id) -> RET=json_id（复用同一 str 的 json cell） ----
     l.json_str = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(16);
     a.store_sp(0, A0);
     lea_data(&mut a, base, img, T0, rt.json_str_cache_off);
@@ -3723,6 +3780,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.ret();
     // ---- rt_json_from_list(A0=list_id, A1=kind) -> RET json array id ----
     l.json_from_list = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(64);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -3789,6 +3847,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     // ---- rt_json_from_map(A0=map_id, A1=value_kind) -> RET=json object id ----
     // value_kind: 0=Map(int values), 1=MapStr(str values)
     l.json_from_map = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(72);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -3871,6 +3930,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_set(A0=json_id, A1=key_tag, A2=key, A3=json_value_id) ----
     l.json_set = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(48);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -3943,6 +4003,9 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_set_dyn(A0=json, A1=key_json, A2=value_json) ----
     l.json_set_dyn = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A2, T0, l.panic_invalid);
     a.sub_sp(32);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -4689,6 +4752,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_parse(A0=str_id) -> RET=json_id ----
     l.json_parse = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T1, T0, T7, 3);
@@ -4715,6 +4779,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_index(A0=json_id, A1=key_tag, A2=key) -> RET=json_id ----
     l.json_index = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T1, T0, T7, 3);
@@ -4766,6 +4831,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_index_dyn(A0=json_id, A1=key_json_id) -> RET=json_id ----
     l.json_index_dyn = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
     a.sub_sp(16);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -4798,6 +4865,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_keys(A0=json_id) -> RET=str_list_id ----
     l.json_keys = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T1, T0, T7, 3);
@@ -4812,6 +4880,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_has(A0=json_id, A1=key_tag, A2=key) -> RET 0/1 ----
     l.json_has = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T1, T0, T7, 3);
@@ -4826,6 +4895,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_del(A0=json_id, A1=key_tag, A2=key) -> RET ----
     l.json_del = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T1, T0, T7, 3);
@@ -4840,6 +4910,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_push(A0=json_id, A1=value_json_id) -> RET=json_id ----
     l.json_push = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
     a.sub_sp(32);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -4882,6 +4954,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_pop(A0=json_id) -> RET=json_id ----
     l.json_pop = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T1, T0, T7, 3);
@@ -4896,6 +4969,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_len(A0=json_id) -> RET=count ----
     l.json_len = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T1, T0, T7, 3);
@@ -4934,6 +5008,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_display(A0=json_id) -> RET=str_id ----
     l.json_display = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T1, T0, T7, 3);
@@ -4982,6 +5057,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_truthy(A0=json_id) -> RET 0/1 ----
     l.json_truthy = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T1, T0, T7, 3);
@@ -5041,6 +5117,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_to_int(A0=json_id) -> RET=i64 ----
     l.json_to_int = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T1, T0, T7, 3);
@@ -5071,6 +5148,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     // ---- rt_json_add(A0=a_json, A1=b_json) -> RET=json_id ----
     // 与 VM 对齐：任一方为 str 时拼接字符串，否则整数相加。
     l.json_add = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
     a.sub_sp(48);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -5438,6 +5517,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_json_stringify(A0=json_id) -> RET=str_id ----
     l.json_stringify = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(64);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
@@ -5828,6 +5908,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_env_get(A0=name_str_id) -> RET=str_id ----
     l.env_get = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(4608);
     a.store_base(SP, 4496, A0);
     lea_data(&mut a, base, img, T0, rt.globals_off);
@@ -5889,6 +5970,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_env_set(A0=name_id, A1=value_id) -> RET 0 ----
     l.env_set = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
     a.sub_sp(32);
     a.store_sp(0, A0);
     a.store_sp(8, A1);
@@ -6060,6 +6143,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_fnv1a(A0=str_id) -> RET=16位十六进制字符串 id ----
     l.fnv1a = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T1, T0, A0, 3);
     lea_data(&mut a, base, img, T0, rt.str_lens_off);
@@ -6114,6 +6198,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_sha256(A0=str_id) -> RET=64位十六进制字符串 id ----
     l.sha256 = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(9472);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
@@ -6453,6 +6538,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_hex_encode(A0=str_id) -> RET=十六进制字符串 id ----
     l.hex_encode = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(8256);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
@@ -6518,6 +6604,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_hex_decode(A0=str_id) -> RET=bytes_id ----
     l.hex_decode = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(4112);
     a.mov_rr(T6, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
@@ -6565,6 +6652,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_base64_encode(A0=str_id) -> RET=str_id ----
     l.base64_encode = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(8256);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
@@ -6671,6 +6759,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_base64_decode(A0=str_id) -> RET=bytes_id ----
     l.base64_decode = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(16448);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
@@ -7052,6 +7141,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_rand_pick(A0=list_id) -> RET=随机元素 ----
     l.rand_pick = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(32);
     a.store_sp(0, A0);
     rcall!(RtLabel::ListLen);
@@ -7069,6 +7159,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_rand_shuffle(A0=list_id) -> RET=0（原地 Fisher-Yates） ----
     l.rand_shuffle = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(64);
     a.store_sp(0, A0);
     rcall!(RtLabel::ListLen);
@@ -7338,6 +7429,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_fs_path(A0=str_id) -> RET NUL 结尾路径缓冲区 ----
     l.fs_path = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.mov_rr(T7, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
     a.load_indexed(T5, T0, T7, 3);
@@ -7358,6 +7450,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_fs_exists(A0=str_id) -> RET（0/1） ----
     l.fs_exists = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     rcall!(RtLabel::FsPath);
     a.mov_rr(A0, RET);
     rcall!(RtLabel::OsFsExists);
@@ -7365,6 +7458,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_fs_mkdir(A0=str_id) -> RET=unit ----
     l.fs_mkdir = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     rcall!(RtLabel::FsPath);
     a.mov_rr(A0, RET);
     rcall!(RtLabel::OsFsMkdir);
@@ -7376,6 +7470,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_fs_remove(A0=str_id) -> RET=unit ----
     l.fs_remove = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     rcall!(RtLabel::FsPath);
     a.mov_rr(A0, RET);
     rcall!(RtLabel::OsFsRemove);
@@ -7387,6 +7482,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_fs_read(A0=str_id) -> RET 文件内容 id ----
     l.fs_read = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(96);
     rcall!(RtLabel::FsPath);
     a.store_sp(0, RET);
@@ -7466,6 +7562,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_fs_write(A0=path_id, A1=data_id, A2=append) -> RET=bytes written ----
     l.fs_write = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    guard_id(&mut a, base, img, rt, A1, T0, l.panic_invalid);
     a.sub_sp(32);
     a.store_sp(0, A1);
     a.store_sp(8, A2);
@@ -7491,6 +7589,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_fs_list_dir(A0=path_id) -> RET=排序后的字符串列表 id ----
     l.fs_list_dir = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.sub_sp(96);
     rcall!(RtLabel::FsPath);
     a.mov_rr(T3, RET);
@@ -7611,6 +7710,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     // ---- rt_str_len(A0=id) -> RET（UTF-8 字符数） ----
     l.str_len = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
     a.push(T2);
     a.mov_rr(RET, A0);
     lea_data(&mut a, base, img, T0, rt.str_ptrs_off);

@@ -10,7 +10,10 @@
 //!   u32 entry 函数索引
 //!   u32 副作用元数据条数 → (u32 func_idx, u32 name_const_idx)*
 
-use crate::opcode::{Instr, INSTR_SIZE};
+use crate::opcode::{
+    Instr, INSTR_SIZE, OP_CALL, OP_GLOAD, OP_GSTORE, OP_JMP, OP_JMP_FALSE, OP_JMP_TRUE,
+    OP_LOAD, OP_MAKE_LIST, OP_MAKE_MAP, OP_MAX, OP_PUSH_CONST, OP_STORE,
+};
 
 pub const MAGIC: &[u8; 8] = b"RUBC0001";
 
@@ -135,23 +138,35 @@ impl Bytecode {
         }
         let mut pos = 8usize;
         let n_consts = read_u32(buf, &mut pos)? as usize;
+        if n_consts > buf.len() {
+            return Err(format!("constant count {} exceeds file size", n_consts));
+        }
         let mut consts = Vec::with_capacity(n_consts);
         for _ in 0..n_consts {
             consts.push(Const::decode(buf, &mut pos)?);
         }
         let n_funcs = read_u32(buf, &mut pos)? as usize;
+        if n_funcs > buf.len() {
+            return Err(format!("function count {} exceeds file size", n_funcs));
+        }
         let mut funcs = Vec::with_capacity(n_funcs);
         for _ in 0..n_funcs {
             let name_const_idx = read_u32(buf, &mut pos)?;
             let param_count = read_u16(buf, &mut pos)?;
             let local_count = read_u16(buf, &mut pos)?;
             let code_len = read_u32(buf, &mut pos)? as usize;
+            if code_len > buf.len() / INSTR_SIZE {
+                return Err(format!("function code length {} exceeds file size", code_len));
+            }
             let name = match consts.get(name_const_idx as usize) {
                 Some(Const::Str(s)) => s.clone(),
-                _ => return Err("invalid function name constant index".to_string()),
+                _ => return Err(format!("invalid function name constant index {}", name_const_idx)),
             };
             let mut code = Vec::with_capacity(code_len);
             for _ in 0..code_len {
+                if pos + INSTR_SIZE > buf.len() {
+                    return Err("instruction stream is shorter than declared".to_string());
+                }
                 let start = pos;
                 let ins = Instr::from_bytes(&buf[start..])
                     .ok_or_else(|| "instruction stream is shorter than 16 bytes".to_string())?;
@@ -169,14 +184,74 @@ impl Bytecode {
         }
         let entry = read_u32(buf, &mut pos)?;
         let n_effects = read_u32(buf, &mut pos)? as usize;
+        if n_effects > buf.len() {
+            return Err(format!("effect metadata count {} exceeds file size", n_effects));
+        }
         for _ in 0..n_effects {
             let fi = read_u32(buf, &mut pos)? as usize;
             let ni = read_u32(buf, &mut pos)? as usize;
-            if let (Some(f), Some(Const::Str(s))) = (funcs.get_mut(fi), consts.get(ni)) {
-                f.effects.push(s.clone());
+            match (funcs.get_mut(fi), consts.get(ni)) {
+                (Some(f), Some(Const::Str(s))) => f.effects.push(s.clone()),
+                _ => return Err(format!("invalid effect metadata (function {}, constant {})", fi, ni)),
             }
         }
-        Ok(Bytecode { consts, funcs, entry })
+        if pos != buf.len() {
+            return Err(format!("trailing bytes after bytecode: {} bytes", buf.len() - pos));
+        }
+        if entry as usize >= funcs.len() {
+            return Err(format!("entry function index {} out of range ({} functions)", entry, funcs.len()));
+        }
+        let bc = Bytecode { consts, funcs, entry };
+        bc.validate()?;
+        Ok(bc)
+    }
+
+    /// P0-3：加载期校验（不信任 `.rubc` 的字段：操作码、常量索引、跳转目标、局部槽位）。
+    pub fn validate(&self) -> Result<(), String> {
+        for f in &self.funcs {
+            for (pc, ins) in f.code.iter().enumerate() {
+                if ins.op > OP_MAX {
+                    return Err(format!("invalid opcode {} in function `{}` at instruction {}", ins.op, f.name, pc));
+                }
+                match ins.op {
+                    OP_PUSH_CONST => {
+                        if ins.b as usize >= self.consts.len() {
+                            return Err(format!("constant index {} out of range in function `{}` at instruction {}", ins.b, f.name, pc));
+                        }
+                    }
+                    OP_GLOAD | OP_GSTORE => {
+                        if !matches!(self.consts.get(ins.b as usize), Some(Const::Str(_))) {
+                            return Err(format!("global name constant index {} invalid in function `{}` at instruction {}", ins.b, f.name, pc));
+                        }
+                    }
+                    OP_LOAD | OP_STORE => {
+                        if ins.a >= f.local_count {
+                            return Err(format!("local slot {} out of range in function `{}` at instruction {}", ins.a, f.name, pc));
+                        }
+                    }
+                    OP_JMP | OP_JMP_FALSE | OP_JMP_TRUE => {
+                        if ins.b as usize > f.code.len() {
+                            return Err(format!("jump target {} out of range in function `{}` at instruction {}", ins.b, f.name, pc));
+                        }
+                    }
+                    OP_CALL => {
+                        if !matches!(self.consts.get(ins.b as usize), Some(Const::Str(_))) {
+                            return Err(format!("call target constant index {} invalid in function `{}` at instruction {}", ins.b, f.name, pc));
+                        }
+                        if ins.c > 1024 {
+                            return Err(format!("call argument count {} too large in function `{}` at instruction {}", ins.c, f.name, pc));
+                        }
+                    }
+                    OP_MAKE_LIST | OP_MAKE_MAP => {
+                        if ins.c > 1_000_000 {
+                            return Err(format!("container literal size {} too large in function `{}` at instruction {}", ins.c, f.name, pc));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
     }
 }
 

@@ -2175,3 +2175,216 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
     let _ = fs::remove_file(&probe);
 }
+
+#[test]
+fn 字节码加载器拒绝非法输入() {
+    let src = temp_file("rubc_validate.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    var a = 1;
+    if a > 0 { a = a + 1; }
+    println(str(a));
+}
+"#);
+    let good = root().join(".ruc").join("test").join("rubc_validate.rubc");
+    let (ok, _, err) = run_cli(&["build", src.to_str().unwrap(), "-o", good.to_str().unwrap()]);
+    assert!(ok, "build failed: {}", err);
+    let base = fs::read(&good).unwrap();
+    let (ok, out, _) = run_cli(&["run-bc", good.to_str().unwrap()]);
+    assert!(ok, "valid bytecode should run: {}", out);
+
+    fn u32_at(b: &[u8], p: usize) -> usize {
+        u32::from_le_bytes(b[p..p + 4].try_into().unwrap()) as usize
+    }
+    let n_consts = u32_at(&base, 8);
+    let mut p = 12usize;
+    for _ in 0..n_consts {
+        let tag = base[p];
+        p += 1;
+        match tag {
+            0 => p += 8,
+            1 => p += 1,
+            _ => { let l = u32_at(&base, p); p += 4 + l; }
+        }
+    }
+    let n_funcs = u32_at(&base, p);
+    p += 4;
+    let mut code_starts = Vec::new();
+    let mut code_lens = Vec::new();
+    for _ in 0..n_funcs {
+        p += 4 + 2 + 2;
+        let len = u32_at(&base, p);
+        p += 4;
+        code_starts.push(p);
+        code_lens.push(len);
+        p += len * 16;
+    }
+    let entry_off = p;
+    let cs = code_starts[0];
+    let clen = code_lens[0];
+    let find_op = |op: u8| -> usize {
+        for i in 0..clen {
+            let off = cs + i * 16;
+            if base[off] == op { return off; }
+        }
+        panic!("opcode {} not found in test bytecode", op);
+    };
+    let write_bad = |name: &str, bytes: Vec<u8>| -> String {
+        let path = root().join(".ruc").join("test").join(name);
+        fs::write(&path, bytes).unwrap();
+        let (ok, _, err) = run_cli(&["run-bc", path.to_str().unwrap()]);
+        assert!(!ok, "{} should be rejected", name);
+        err
+    };
+
+    let mut b = base.clone();
+    b[0] = b'X';
+    assert!(write_bad("rubc_bad_magic.rubc", b).contains("RUBC0001"));
+
+    let mut b = base.clone();
+    b.push(0);
+    assert!(write_bad("rubc_trailing.rubc", b).contains("trailing"));
+
+    let mut b = base.clone();
+    b[cs] = 250;
+    assert!(write_bad("rubc_bad_op.rubc", b).contains("opcode"));
+
+    let mut b = base.clone();
+    let off = find_op(1);
+    b[off + 4..off + 8].copy_from_slice(&0xFFFFu32.to_le_bytes());
+    assert!(write_bad("rubc_bad_const.rubc", b).contains("constant index"));
+
+    let mut b = base.clone();
+    let off = find_op(2);
+    b[off + 2..off + 4].copy_from_slice(&0xFFFFu16.to_le_bytes());
+    assert!(write_bad("rubc_bad_slot.rubc", b).contains("local slot"));
+
+    let mut b = base.clone();
+    let joff = (0..clen).map(|i| cs + i * 16)
+        .find(|&off| base[off] == 24 || base[off] == 25).expect("jump instruction");
+    b[joff + 4..joff + 8].copy_from_slice(&9999u32.to_le_bytes());
+    assert!(write_bad("rubc_bad_jump.rubc", b).contains("jump target"));
+
+    let mut b = base.clone();
+    b[entry_off..entry_off + 4].copy_from_slice(&999u32.to_le_bytes());
+    assert!(write_bad("rubc_bad_entry.rubc", b).contains("entry function index"));
+
+    // 随机字节输入不应 panic
+    let mut rng = 0x9e3779b97f4a7c15u64;
+    for i in 0..20 {
+        let mut junk = base.clone();
+        for _ in 0..3 {
+            rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+            let idx = (rng as usize) % junk.len();
+            junk[idx] ^= (rng >> 8) as u8;
+        }
+        let path = root().join(".ruc").join("test").join(format!("rubc_junk_{}.rubc", i));
+        fs::write(&path, junk).unwrap();
+        let _ = run_cli(&["run-bc", path.to_str().unwrap()]);
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 随机程序差分VM与原生() {
+    use std::os::unix::fs::PermissionsExt;
+    fn next(seed: &mut u64) -> u64 {
+        let mut x = *seed;
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        *seed = x;
+        x
+    }
+    fn gen_expr(seed: &mut u64, depth: u32) -> String {
+        if depth == 0 {
+            return format!("{}", (next(seed) % 30) as i64);
+        }
+        match next(seed) % 3 {
+            0 => format!("({} + {})", gen_expr(seed, depth - 1), gen_expr(seed, depth - 1)),
+            1 => format!("({} - {})", gen_expr(seed, depth - 1), gen_expr(seed, depth - 1)),
+            _ => format!("({} * {})", gen_expr(seed, depth - 1), gen_expr(seed, depth - 1)),
+        }
+    }
+    let mut seed = 0x1234_5678_9abc_def0u64;
+    for case in 0..16 {
+        let e1 = gen_expr(&mut seed, 2);
+        let e2 = gen_expr(&mut seed, 2);
+        let n = (next(&mut seed) % 6) + 1;
+        let src_text = format!(r#"
+use std::io;
+fn helper(x: int) -> int {{
+    var s = 0;
+    for i in 0..{n} {{
+        s = s + x + i;
+    }}
+    return s;
+}}
+fn main() {{
+    needs {{ std::io }}
+    let a = {e1};
+    let b = {e2};
+    println(str(helper(a) + b));
+    if a > b {{ println("gt"); }} else {{ println("le"); }}
+    let xs = [a, b, a + b];
+    push(xs, helper(b));
+    println(str(len(xs)) + ":" + str(xs[0]) + ":" + str(xs[3]));
+    var k = 0;
+    while k < 3 {{ k = k + 1; }}
+    println(str(k));
+    let m = {{"k": a, "v": b}};
+    m["k"] = m["k"] + 1;
+    println(str(m["k"]) + "/" + str(len(m)));
+    let s = "x=" + str(a);
+    println(s + "|" + str(len(s)));
+}}
+"#);
+        let src = temp_file(&format!("fuzz_case_{}.ru", case), &src_text);
+        let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
+        assert!(vm_ok, "VM failed on fuzz case {}: {}\n{}", case, vm_err, src_text);
+        let exe = root().join(".ruc").join("test").join(format!("fuzz_case_{}", case));
+        let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
+        assert!(ok, "native build failed on fuzz case {}: {}", case, err);
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        let native = Command::new(&exe).output().unwrap();
+        assert!(native.status.success(), "native failed on fuzz case {}: {}", case, src_text);
+        assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out,
+            "VM/native mismatch on fuzz case {}\n{}", case, src_text);
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn x64指令编码与objdump对照() {
+    if Command::new("objdump").arg("--version").output().is_err() { return; }
+    let src = root().join("examples").join("native_bench.ru");
+    let out = root().join(".ruc").join("test").join("native_bench_objdump");
+    assert!(run_cli(&["build", "--native", "--target", "linux", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    let bytes = fs::read(&out).unwrap();
+    assert_eq!(&bytes[0..4], b"\x7fELF");
+    let e_phoff = u64::from_le_bytes(bytes[0x20..0x28].try_into().unwrap()) as usize;
+    let e_phentsize = u16::from_le_bytes(bytes[0x36..0x38].try_into().unwrap()) as usize;
+    let e_phnum = u16::from_le_bytes(bytes[0x38..0x3a].try_into().unwrap()) as usize;
+    let mut seg = None;
+    for i in 0..e_phnum {
+        let p = e_phoff + i * e_phentsize;
+        let p_type = u32::from_le_bytes(bytes[p..p + 4].try_into().unwrap());
+        let p_flags = u32::from_le_bytes(bytes[p + 4..p + 8].try_into().unwrap());
+        let p_offset = u64::from_le_bytes(bytes[p + 8..p + 16].try_into().unwrap()) as usize;
+        let p_filesz = u64::from_le_bytes(bytes[p + 32..p + 40].try_into().unwrap()) as usize;
+        if p_type == 1 && (p_flags & 1) != 0 {
+            seg = Some(bytes[p_offset..p_offset + p_filesz].to_vec());
+            break;
+        }
+    }
+    let seg = seg.expect("executable segment");
+    let bin = root().join(".ruc").join("test").join("native_bench_text.bin");
+    fs::write(&bin, &seg).unwrap();
+    let dump = Command::new("objdump")
+        .args(["-D", "-b", "binary", "-m", "i386:x86-64", "--start-address=0x1000", bin.to_str().unwrap()])
+        .output().unwrap();
+    assert!(dump.status.success(), "objdump failed: {}", String::from_utf8_lossy(&dump.stderr));
+    let text = String::from_utf8_lossy(&dump.stdout);
+    assert!(!text.contains("(bad)"), "objdump 发现无效指令编码");
+    let insns = text.lines().filter(|l| l.contains('\t')).count();
+    assert!(insns > 50, "objdump 输出指令过少: {}", insns);
+}

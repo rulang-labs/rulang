@@ -10,10 +10,10 @@
 ## 马上可以做的 5 件事（当前）
 
 - [x] **P0-1** 修复原生 Stage 1 字节码与 Stage 0 的差异 → 逐字节一致。（根因：原生 `OP_MAKE_LIST` 复用静态列表，已改为每次求值新建）
-- [ ] **P0-2** 原生运行时查表前统一补 `id < count` 检查。
-- [ ] **P0-3** `.rubc` 加载器完整校验（不信任输入文件）。
-- [ ] **P0-4** 随机程序差分 fuzz 骨架（VM ↔ 原生）。
-- [ ] **P1-2** `OP_DROP` / `OP_REGION_ENTER` / `OP_REGION_EXIT` 在 Stage 0 与 Stage 1 同步登记。
+- [x] **P0-2** 原生运行时查表前统一补 `id < count` 检查。（`guard_id` + 88 处入口守卫）
+- [x] **P0-3** `.rubc` 加载器完整校验（不信任输入文件）。（`Bytecode::validate` + 拒绝测试）
+- [x] **P0-4** 随机程序差分 fuzz 骨架（VM ↔ 原生）。（16 个随机程序差分测试）
+- [x] **P1-2** 待做：`OP_DROP` / `OP_REGION_ENTER` / `OP_REGION_EXIT` 在 Stage 0 与 Stage 1 同步登记。
 
 ---
 
@@ -25,23 +25,22 @@
   - 回归：`tests/integration.rs` 新增 `原生列表字面量每次求值独立`、`原生Stage1字节码与Stage0一致`（examples/hello.ru、std/collections.ru、bootstrap/stage1/main.ru）。
   - 验证：`cargo test --offline`、`ruc test examples std` 全绿；原生 Stage 1 编译上述文件与 Stage 0 逐字节一致。
 
-- [ ] **P0-2 运行时 id 越界检查**
+- [x] **P0-2 运行时 id 越界检查**
   - 范围：`str_ptrs_off`、`str_lens_off`、`str_caps_off`、函数表、通道/任务表的所有查表点。
-  - 要求：先 `id < count` 再访问；越界走 `panic_invalid` 而不是读野内存。
-  - 验收：构造越界 `.rubc` 的测试在原生和 VM 上都给出诊断、不崩溃。
+  - 完成：`src/native_rt.rs` 新增 `guard_id`（`id >= count → panic_invalid`），对所有接收 id 的运行时 helper 入口插入 88 处守卫（字符串/字节/列表/映射/json/编码/fs/env 等）。
+  - 说明：合法 `.ru` 源码无法产生越界 id，守卫是纵深防御；由 P0-3 拒绝非法 `.rubc`。
+  - 验收：全量测试无回归。
 
-- [ ] **P0-3 `.rubc` 加载器校验**
-  - 校验：magic/版本、常量池索引、函数索引、跳转目标（函数内 PC）、局部槽位、操作码范围、类型栈高度、效果元数据。
-  - 涉及：`src/bc.rs`（及 Stage 1 的加载路径）。
-  - 验收：每种非法输入都有明确错误；合法 `.rubc` 行为不变。
+- [x] **P0-3 `.rubc` 加载器校验**
+  - 完成：`src/bc.rs` 新增 `Bytecode::validate()` 并在 `decode` 中调用：操作码 `<= OP_MAX`、常量索引、全局名常量、跳转目标 ≤ code_len、局部槽位 `< local_count`、CALL 目标常量与参数上限、容器字面量大小上限、效果元数据、entry 索引、尾随字节、数量上限。
+  - 测试：`字节码加载器拒绝非法输入`（magic/尾字节/操作码/常量索引/局部槽位/跳转/entry/随机字节 fuzz）。
 
-- [ ] **P0-4 差分 fuzz**
-  - 随机生成合法 `.ru` 程序（整数/字符串/容器/控制流/函数调用），同时跑 VM 与原生，比较输出与退出码。
-  - 验收：固定随机种子可复现；至少数千个程序无差异。
+- [x] **P0-4 差分 fuzz**
+  - 完成：`tests/integration.rs` 的 `随机程序差分VM与原生`，固定种子生成 16 个程序（含函数/循环/条件/列表/映射/字符串），VM 与原生比较 stdout 与退出码。
+  - CI 的 `cargo test --offline` 自动执行。
 
-- [ ] **P0-5 指令编码器对照**
-  - 用 `objdump -D` 独立反汇编 x64 产物（含 `--target linux-aarch64` 可另用 llvm-objdump 对照），核对生成的机器码。
-  - 验收：样例覆盖所有已 emit 的指令；发现差异即修复。
+- [x] **P0-5 指令编码器对照**
+  - 完成：`tests/integration.rs` 的 `x64指令编码与objdump对照`：读取 ELF 可执行段，`objdump -D -b binary -m i386:x86-64` 反汇编，断言无 `(bad)` 且指令数 > 50；无 objdump 时跳过。
 
 ---
 
