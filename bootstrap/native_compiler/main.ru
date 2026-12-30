@@ -1304,8 +1304,41 @@ fn decl_equals(toks: list, q: int) -> bool {
 }
 
 // P1-4：保守逃逸分析——循环体自包含时可在每次迭代结束回滚区域内存。
+fn in_list(xs: list, v: str) -> bool {
+    var i = 0;
+    while i < len(xs) {
+        if get(xs, i) == v { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn collect_loop_locals(st: map, start: int) -> list {
+    let toks = get(st, "toks");
+    let out = [];
+    var q = start;
+    var depth = 1;
+    while q < len(toks) {
+        let k = get(get(toks, q), "k");
+        let t = get(get(toks, q), "t");
+        if k == 27 {
+            depth = depth + 1;
+        } else if k == 28 {
+            depth = depth - 1;
+            if depth == 0 { return out; }
+        } else if k == 1 && (t == "let" || t == "var") {
+            if q + 1 < len(toks) && get(get(toks, q + 1), "k") == 1 {
+                push(out, get(get(toks, q + 1), "t"));
+            }
+        }
+        q = q + 1;
+    }
+    return out;
+}
+
 fn body_isolated(st: map, start: int) -> bool {
     let toks = get(st, "toks");
+    let locals = collect_loop_locals(st, start);
     var q = start;
     var depth = 1;
     while q < len(toks) {
@@ -1319,7 +1352,14 @@ fn body_isolated(st: map, start: int) -> bool {
         } else if k == 1 {
             if t == "return" || t == "break" || t == "continue" { return false; }
             if q + 1 < len(toks) && get(get(toks, q + 1), "k") == 25 && !keyword_name(t) {
-                if !safe_builtin_name(t) { return false; }
+                if !safe_builtin_name(t) {
+                    let is_mut = t == "push" || t == "set" || t == "pop" || t == "del";
+                    var ok = false;
+                    if is_mut && q + 2 < len(toks) && get(get(toks, q + 2), "k") == 1 {
+                        ok = in_list(locals, get(get(toks, q + 2), "t"));
+                    }
+                    if !ok { return false; }
+                }
             }
         } else if k == 15 {
             if !decl_equals(toks, q) { return false; }

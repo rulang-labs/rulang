@@ -170,39 +170,81 @@ impl<'a> Gen<'a> {
     /// P1-4：保守逃逸分析。循环体若是自包含的（无赋值、无 return/break/continue、
     /// 调用仅限纯内建），可在每次迭代结束时回滚区域内存（REGION_ENTER/EXIT）。
     fn body_isolated(&self, body: &[NodeId]) -> bool {
-        body.iter().all(|&id| self.stmt_isolated(id))
+        let mut locals: HashSet<String> = HashSet::new();
+        for &id in body {
+            self.collect_body_lets(id, &mut locals);
+        }
+        body.iter().all(|&id| self.stmt_isolated(id, &locals))
     }
 
-    fn stmt_isolated(&self, id: NodeId) -> bool {
+    fn body_isolated_with(&self, body: &[NodeId], locals: &HashSet<String>) -> bool {
+        body.iter().all(|&id| self.stmt_isolated(id, locals))
+    }
+
+    fn collect_body_lets(&self, id: NodeId, locals: &mut HashSet<String>) {
         match self.prog.get(id) {
-            Node::Let { init, .. } => self.expr_isolated(*init),
-            Node::ExprStmt(e) => self.expr_isolated(*e),
-            Node::If { cond, then_body, else_body } => {
-                self.expr_isolated(*cond)
-                    && self.body_isolated(then_body)
-                    && self.body_isolated(else_body)
+            Node::Let { name, .. } => {
+                locals.insert(name.clone());
             }
-            Node::While { cond, body } => self.expr_isolated(*cond) && self.body_isolated(body),
-            Node::For { iter, body, .. } => self.expr_isolated(*iter) && self.body_isolated(body),
+            Node::If { then_body, else_body, .. } => {
+                for &b in then_body { self.collect_body_lets(b, locals); }
+                for &b in else_body { self.collect_body_lets(b, locals); }
+            }
+            Node::While { body, .. } | Node::For { body, .. } => {
+                for &b in body { self.collect_body_lets(b, locals); }
+            }
+            _ => {}
+        }
+    }
+
+    fn stmt_isolated(&self, id: NodeId, locals: &HashSet<String>) -> bool {
+        match self.prog.get(id) {
+            Node::Let { init, .. } => self.expr_isolated(*init, locals),
+            Node::ExprStmt(e) => self.expr_isolated(*e, locals),
+            Node::If { cond, then_body, else_body } => {
+                self.expr_isolated(*cond, locals)
+                    && self.body_isolated_with(then_body, locals)
+                    && self.body_isolated_with(else_body, locals)
+            }
+            Node::While { cond, body } => {
+                self.expr_isolated(*cond, locals) && self.body_isolated_with(body, locals)
+            }
+            Node::For { iter, body, .. } => {
+                self.expr_isolated(*iter, locals) && self.body_isolated_with(body, locals)
+            }
             _ => false,
         }
     }
 
-    fn expr_isolated(&self, id: NodeId) -> bool {
+    fn expr_isolated(&self, id: NodeId, locals: &HashSet<String>) -> bool {
         match self.prog.get(id) {
             Node::Int(_) | Node::Bool(_) | Node::Str(_) | Node::Var(_) => true,
-            Node::Unary { expr, .. } => self.expr_isolated(*expr),
-            Node::Binary { lhs, rhs, .. } => self.expr_isolated(*lhs) && self.expr_isolated(*rhs),
-            Node::Range { start, end } => self.expr_isolated(*start) && self.expr_isolated(*end),
-            Node::Try { expr } => self.expr_isolated(*expr),
-            Node::List(items) => items.iter().all(|&i| self.expr_isolated(i)),
-            Node::Map(pairs) => pairs.iter().all(|&(k, v)| self.expr_isolated(k) && self.expr_isolated(v)),
-            Node::Index { target, index } => self.expr_isolated(*target) && self.expr_isolated(*index),
+            Node::Unary { expr, .. } => self.expr_isolated(*expr, locals),
+            Node::Binary { lhs, rhs, .. } => self.expr_isolated(*lhs, locals) && self.expr_isolated(*rhs, locals),
+            Node::Range { start, end } => self.expr_isolated(*start, locals) && self.expr_isolated(*end, locals),
+            Node::Try { expr } => self.expr_isolated(*expr, locals),
+            Node::List(items) => items.iter().all(|&i| self.expr_isolated(i, locals)),
+            Node::Map(pairs) => pairs.iter().all(|&(k, v)| self.expr_isolated(k, locals) && self.expr_isolated(v, locals)),
+            Node::Index { target, index } => self.expr_isolated(*target, locals) && self.expr_isolated(*index, locals),
             Node::Call { callee, args } => {
-                self.is_safe_builtin(callee) && args.iter().all(|&a| self.expr_isolated(a))
+                let ok_callee = self.is_safe_builtin(callee)
+                    || (self.is_local_container_mutator(callee) && args.first().map(|&a| {
+                        matches!(self.prog.get(a), Node::Var(n) if locals.contains(n))
+                    }).unwrap_or(false));
+                ok_callee && args.iter().all(|&a| self.expr_isolated(a, locals))
             }
             _ => false,
         }
+    }
+
+    /// 只修改循环体内局部容器的内建（push/pop/set/del）可安全地留在区域内。
+    fn is_local_container_mutator(&self, callee: &str) -> bool {
+        let resolved = resolve_callee(callee, &self.uses);
+        let canonical = crate::stdlib::canonical_name(&resolved);
+        matches!(
+            canonical,
+            "std::core::push" | "std::core::pop" | "std::core::set" | "std::core::del"
+        )
     }
 
     /// 纯内建白名单：无副作用、不会把值存进外层容器。

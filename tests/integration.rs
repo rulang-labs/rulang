@@ -2487,3 +2487,24 @@ fn main() {
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
 }
+
+#[test]
+fn 循环体内局部容器不阻止区域化() {
+    let src = temp_file("region_local_container.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    for i in 0..5 {
+        let tmp = [];
+        push(tmp, i);
+        println(str(len(tmp)));
+    }
+}
+"#);
+    let (ok, out, err) = run_cli(&["ir", src.to_str().unwrap(), "--json"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("REGION_ENTER"), "loop with local container push should be region wrapped");
+    let (ok, out2, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert!(out2.contains("1"), "{}", out2);
+}
