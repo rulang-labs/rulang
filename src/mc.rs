@@ -86,6 +86,7 @@ pub trait MachineCode {
     /// Linux syscall 号：write / exit（随 CPU 架构变化，交叉编译时也必须正确）
     const LINUX_SYS_WRITE: i32;
     const LINUX_SYS_EXIT: i32;
+    const LINUX_SYS_READ: i32;
     /// Linux / Darwin gettimeofday syscall 号
     const LINUX_SYS_GETTIMEOFDAY: i32;
     const LINUX_SYS_GETRANDOM: i32;

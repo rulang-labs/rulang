@@ -1681,3 +1681,95 @@ fn main() {
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生CorePanicConcat与IOExit() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_core_io.ru", r#"
+use std::io;
+use std::bytes;
+
+fn main() {
+    let a = bytes::from_str("ru");
+    let b = bytes::from_str("lang");
+    println(bytes::to_str(concat(a, b)));
+    exit(7);
+    println("unreachable");
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_core_io");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert_eq!(native.status.code(), Some(7));
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "rulang\n");
+
+    let panic_src = temp_file("native_core_panic.ru", r#"
+use std::io;
+
+fn main() {
+    panic("boom");
+}
+"#);
+    let panic_out = root().join(".ruc").join("test").join("native_core_panic");
+    assert!(run_cli(&["build", "--native", panic_src.to_str().unwrap(), "-o", panic_out.to_str().unwrap()]).0);
+    fs::set_permissions(&panic_out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&panic_out).output().unwrap();
+    assert!(!native.status.success());
+    assert!(String::from_utf8_lossy(&native.stderr).contains("boom"));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生StrChars() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_str_chars.ru", r#"
+use std::io;
+use std::str;
+
+fn main() {
+    let chars = str::chars("a你😀");
+    println(str(len(chars)));
+    println(str::join(chars, "|"));
+    println(str(len(str::chars(""))));
+}
+"#);
+    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(vm_ok, "{}", vm_err);
+    let out = root().join(".ruc").join("test").join("native_str_chars");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生IOInput() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_io_input.ru", r#"
+use std::io;
+
+fn main() {
+    let first = input("first>");
+    let second = input();
+    println("[" + first + "|" + second + "]");
+}
+"#);
+    let out = root().join(".ruc").join("test").join("native_io_input");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut child = Command::new(&out)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn().unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"hello\r\nworld\n").unwrap();
+    child.stdin.take();
+    let native = child.wait_with_output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "first>[hello|world]\n");
+}

@@ -19,7 +19,7 @@ const TEXT_VSIZE: usize = 0xF000; // 60 KB 虚拟代码空间
 const TEXT_RAW: usize = HEADER_SIZE;
 
 /// kernel32.dll 导出函数（顺序固定，IAT 偏移在构造期即可确定）。
-pub const IMPORTS: [&str; 8] = ["GetStdHandle", "WriteFile", "ExitProcess", "GetSystemTimeAsFileTime", "Sleep", "GetCurrentDirectoryA", "GetEnvironmentVariableA", "GetEnvironmentStringsA"];
+pub const IMPORTS: [&str; 9] = ["GetStdHandle", "WriteFile", "ExitProcess", "GetSystemTimeAsFileTime", "Sleep", "GetCurrentDirectoryA", "GetEnvironmentVariableA", "GetEnvironmentStringsA", "ReadFile"];
 pub const BCRYPT_IMPORTS: [&str; 1] = ["BCryptGenRandom"];
 pub const IAT_GET_STD_HANDLE: usize = 0;
 pub const IAT_WRITE_FILE: usize = 1;
@@ -29,6 +29,7 @@ pub const IAT_SLEEP: usize = 4;
 pub const IAT_GET_CURRENT_DIRECTORY_A: usize = 5;
 pub const IAT_GET_ENVIRONMENT_VARIABLE_A: usize = 6;
 pub const IAT_GET_ENVIRONMENT_STRINGS_A: usize = 7;
+pub const IAT_READ_FILE: usize = 8;
 pub const IAT_BCRYPT_GEN_RANDOM: usize = IMPORTS.len();
 
 const DESC_OFF: usize = 0;

@@ -555,6 +555,7 @@ fn x64_cc(cc: Cond) -> u8 {
 impl MachineCode for Asm {
     const LINUX_SYS_WRITE: i32 = 1;
     const LINUX_SYS_EXIT: i32 = 60;
+    const LINUX_SYS_READ: i32 = 0;
     const LINUX_SYS_GETTIMEOFDAY: i32 = 96;
     const LINUX_SYS_GETRANDOM: i32 = 318;
     const DARWIN_SYS_GETTIMEOFDAY: i32 = 116;

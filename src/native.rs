@@ -55,9 +55,9 @@ fn key_tag(ty: Ty) -> Result<u64, String> {
 
 #[derive(Clone, Copy)]
 enum Builtin {
-    Print { newline: bool }, ToStr, ToBool, ToInt, StrLen, StrStartsWith, StrEndsWith, StrContains, StrFind, StrTrim, StrOrd, StrChr, StrSlice, StrCase { upper: bool }, StrJoin, StrSplit, StrReplace,
+    Print { newline: bool }, ToStr, ToBool, ToInt, StrLen, StrStartsWith, StrEndsWith, StrContains, StrFind, StrTrim, StrOrd, StrChr, StrSlice, StrCase { upper: bool }, StrJoin, StrSplit, StrReplace, StrChars,
     BytesFromStr, BytesToStr, BytesGet, BytesSet, BytesPush, BytesSlice, BytesConcat,
-    ListPush, ListPop, Has, Get, Set, Keys, Del, JsonParse, JsonStringify, NowMs, NowSec, SleepMs, FormatUtc, Cwd, EnvGet, EnvSet, EnvAll, FnV1a, Sha256, HexEncode, HexDecode, Base64Encode, Base64Decode, RandInt, RandBytes, RandShuffle, RandPick, TestingSeed,
+    ListPush, ListPop, Has, Get, Set, Keys, Del, JsonParse, JsonStringify, NowMs, NowSec, SleepMs, FormatUtc, Cwd, EnvGet, EnvSet, EnvAll, FnV1a, Sha256, HexEncode, HexDecode, Base64Encode, Base64Decode, RandInt, RandBytes, RandShuffle, RandPick, TestingSeed, IoExit, IoInput, CorePanic,
     OptionSome, OptionNone, OptionIsSome, OptionIsNone, OptionUnwrap, OptionUnwrapOr,
     ResultOk, ResultErr, ResultIsOk, ResultIsErr, ResultUnwrap, ResultUnwrapOr, ResultUnwrapErr,
     MmioRead8, MmioWrite8, MmioRead16, MmioWrite16, MmioRead32, MmioWrite32,
@@ -72,6 +72,8 @@ fn builtin(name: &str) -> Option<Builtin> {
     match crate::stdlib::canonical_name(name) {
         "std::io::print" => Some(Builtin::Print { newline: false }),
         "std::io::println" => Some(Builtin::Print { newline: true }),
+        "std::io::input" => Some(Builtin::IoInput),
+        "std::io::exit" => Some(Builtin::IoExit),
         "std::core::to_str" => Some(Builtin::ToStr),
         "std::core::to_bool" => Some(Builtin::ToBool),
         "std::core::to_int" => Some(Builtin::ToInt),
@@ -89,6 +91,7 @@ fn builtin(name: &str) -> Option<Builtin> {
         "std::str::join" => Some(Builtin::StrJoin),
         "std::str::split" => Some(Builtin::StrSplit),
         "std::str::replace" => Some(Builtin::StrReplace),
+        "std::str::chars" => Some(Builtin::StrChars),
         "std::bytes::from_str" => Some(Builtin::BytesFromStr),
         "std::bytes::to_str" => Some(Builtin::BytesToStr),
         "std::bytes::get" => Some(Builtin::BytesGet),
@@ -103,6 +106,8 @@ fn builtin(name: &str) -> Option<Builtin> {
         "std::core::set" => Some(Builtin::Set),
         "std::core::keys" => Some(Builtin::Keys),
         "std::core::del" => Some(Builtin::Del),
+        "std::core::concat" => Some(Builtin::BytesConcat),
+        "std::core::panic" => Some(Builtin::CorePanic),
         "std::json::parse" => Some(Builtin::JsonParse),
         "std::json::stringify" => Some(Builtin::JsonStringify),
         "std::time::now_ms" => Some(Builtin::NowMs),
@@ -494,6 +499,24 @@ fn analyze_fn(
                 } else if let Some(b) = builtin(name) {
                     match b {
                         Builtin::Print { .. } => { st.push(Ty::Unit); }
+                        Builtin::IoInput => {
+                            if argc > 1 {
+                                return Err("input expects no argument or one prompt".to_string());
+                            }
+                            st.push(Ty::Str);
+                        }
+                        Builtin::IoExit => {
+                            if argc > 1 || (argc == 1 && args[0] != Ty::I64) {
+                                return Err("exit expects no argument or one int".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::CorePanic => {
+                            if argc != 1 {
+                                return Err("panic expects one argument".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
                         Builtin::ToStr => {
                             if argc != 1 { return Err("str() expects 1 argument".to_string()); }
                             st.push(Ty::Str);
@@ -588,6 +611,12 @@ fn analyze_fn(
                                 return Err("replace expects three strings".to_string());
                             }
                             st.push(Ty::Str);
+                        }
+                        Builtin::StrChars => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("chars expects one string".to_string());
+                            }
+                            st.push(Ty::StrList);
                         }
                         Builtin::BytesFromStr => {
                             if argc != 1 || args[0] != Ty::Str {
@@ -1311,6 +1340,42 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 }
                                 a.store_base(FP, ss(sp - argc), RET);
                             }
+                            Builtin::IoInput => {
+                                if argc > 1 { return Err("input expects no argument or one prompt".to_string()); }
+                                if argc == 1 {
+                                    a.mov_imm64(A0, st[sp - 1].tag());
+                                    a.load_base(A1, FP, ss(sp - 1));
+                                    a.mov_imm64(A2, 0);
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.print as i64 - base as i64);
+                                }
+                                let p = a.call();
+                                a.patch_branch(p, self.l.io_input as i64 - base as i64);
+                                a.store_base(FP, ss(sp - argc), RET);
+                            }
+                            Builtin::IoExit => {
+                                if argc > 1 { return Err("exit() expects no argument or one int".to_string()); }
+                                if argc == 0 {
+                                    a.clear_r(A0);
+                                } else {
+                                    a.load_base(A0, FP, ss(sp - 1));
+                                }
+                                self.abi.emit_exit(&mut a, base, &self.img, &self.rt);
+                            }
+                            Builtin::CorePanic => {
+                                if argc != 1 { return Err("panic() expects 1 argument".to_string()); }
+                                a.mov_imm64(A0, st[sp - 1].tag());
+                                a.load_base(A1, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.to_str as i64 - base as i64);
+                                a.mov_rr(T7, RET);
+                                lea_data(&mut a, base, &self.img, T0, self.rt.str_ptrs_off);
+                                a.load_indexed(A0, T0, T7, 3);
+                                lea_data(&mut a, base, &self.img, T0, self.rt.str_lens_off);
+                                a.load_indexed(A1, T0, T7, 3);
+                                let p = a.call();
+                                a.patch_branch(p, self.l.panic_fn as i64 - base as i64);
+                            }
                             Builtin::ToStr => {
                                 if argc != 1 { return Err("str() expects 1 argument".to_string()); }
                                 a.mov_imm64(A0, st[sp - 1].tag());
@@ -1491,6 +1556,13 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 let p2 = a.call();
                                 a.patch_branch(p2, self.l.str_join as i64 - base as i64);
                                 a.store_base(FP, ss(sp - 3), RET);
+                            }
+                            Builtin::StrChars => {
+                                if argc != 1 { return Err("chars expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.str_chars as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
                             }
                             Builtin::BytesFromStr => {
                                 if argc != 1 { return Err("bytes_of expects 1 argument".to_string()); }

@@ -253,6 +253,8 @@ pub struct RuntimeLayout {
     pub sha_k_off: usize,
     pub rand_state_off: usize,
     pub rand_testing_off: usize,
+    pub input_buf_off: usize,
+    pub input_len_off: usize,
     pub msg_overflow: (usize, i64),
     pub msg_div0: (usize, i64),
     pub msg_depth: (usize, i64),
@@ -281,6 +283,7 @@ pub struct RuntimeLabels {
     pub str_to_int: usize,
     pub str_join: usize,
     pub str_split: usize,
+    pub str_chars: usize,
     pub opt_make: usize,
     pub opt_tag: usize,
     pub opt_value: usize,
@@ -339,6 +342,7 @@ pub struct RuntimeLabels {
     pub base64_encode: usize,
     pub base64_decode: usize,
     pub os_random: usize,
+    pub os_read: usize,
     pub testing_seed: usize,
     pub rand_fill: usize,
     pub rand_next: usize,
@@ -346,6 +350,7 @@ pub struct RuntimeLabels {
     pub rand_bytes: usize,
     pub rand_shuffle: usize,
     pub rand_pick: usize,
+    pub io_input: usize,
     pub str_len: usize,
     pub print: usize,
     pub enter: usize,
@@ -422,6 +427,8 @@ impl RuntimeLayout {
         let sha_k_off = img.add_data(&k_bytes);
         let rand_state_off = img.add_data(&[0u8; 32]);
         let rand_testing_off = img.add_u64_slot();
+        let input_buf_off = img.add_data(&[0u8; 4096]);
+        let input_len_off = img.add_u64_slot();
 
         // 静态字符串直接指向 .data，不占 arena；指针与长度在构造期填好。
         let mut nl_off = 0;
@@ -460,6 +467,8 @@ impl RuntimeLayout {
             sha_k_off,
             rand_state_off,
             rand_testing_off,
+            input_buf_off,
+            input_len_off,
             msg_overflow, msg_div0, msg_depth, msg_str_cap, msg_arena_cap, msg_assert, msg_invalid,
         })
     }
@@ -479,7 +488,7 @@ enum RtLabel {
     ListGet, ListSet, ListLen, RangeMake,
     JsonMake, JsonSkipWs, JsonParseValue, JsonParseString, JsonParseNumber,
     JsonParseArray, JsonParseObject, JsonDisplay, JsonPutByte, JsonPutCp,
-    JsonStringify, JsonQuote, JsonCat, JsonPutCtrl, NowMs, OsRandom, RandFill, RandNext, RandInt,
+    JsonStringify, JsonQuote, JsonCat, JsonPutCtrl, NowMs, OsRandom, OsRead, RandFill, RandNext, RandInt,
 }
 
 impl RtLabel {
@@ -515,6 +524,7 @@ impl RtLabel {
             RtLabel::JsonParseObject => l.json_parse_object,
             RtLabel::JsonDisplay => l.json_display,
             RtLabel::OsRandom => l.os_random,
+            RtLabel::OsRead => l.os_read,
             RtLabel::RandFill => l.rand_fill,
             RtLabel::RandNext => l.rand_next,
             RtLabel::RandInt => l.rand_int,
@@ -1415,6 +1425,76 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.load_sp(A0, 40);
     rcall!(RtLabel::ListPush);
     a.load_sp(RET, 40);
+    a.add_sp(64);
+    a.ret();
+
+    // ---- rt_str_chars(A0=id) -> RET 字符串列表 id ----
+    l.str_chars = base + a.pos();
+    a.sub_sp(64);
+    a.store_sp(0, A0);
+    a.mov_rr(A0, SP);
+    a.mov_imm64(A1, 0);
+    rcall!(RtLabel::StrNew);
+    a.store_sp(8, RET);
+    a.load_sp(T1, 0);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T4, T0, T1, 3);
+    a.store_sp(16, T4);
+    lea_data(&mut a, base, img, T0, rt.str_lens_off);
+    a.load_indexed(T2, T0, T1, 3);
+    a.store_sp(24, T2);
+    a.clear_r(T3);
+    a.store_sp(32, T3);
+    let chars_loop = a.pos();
+    a.load_sp(T3, 32);
+    a.load_sp(T2, 24);
+    a.cmp_rr(T3, T2);
+    let chars_done = a.jcc(Cond::Uge);
+    a.load_sp(T4, 16);
+    a.mov_rr(T5, T4);
+    a.add_rr(T5, T3);
+    a.load_u8(T6, T5, 0);
+    a.mov_imm32(T7, 1);
+    a.cmp_imm(T6, 0x80);
+    let chars_ge2 = a.jcc(Cond::Uge);
+    let chars_step1 = a.jmp();
+    let chars_ge2_pos = a.pos();
+    a.patch_branch(chars_ge2, chars_ge2_pos as i64);
+    a.mov_imm32(T7, 2);
+    a.cmp_imm(T6, 0xE0);
+    let chars_ge3 = a.jcc(Cond::Uge);
+    let chars_step2 = a.jmp();
+    let chars_ge3_pos = a.pos();
+    a.patch_branch(chars_ge3, chars_ge3_pos as i64);
+    a.mov_imm32(T7, 3);
+    a.cmp_imm(T6, 0xF0);
+    let chars_ge4 = a.jcc(Cond::Uge);
+    let chars_step3 = a.jmp();
+    let chars_ge4_pos = a.pos();
+    a.patch_branch(chars_ge4, chars_ge4_pos as i64);
+    a.mov_imm32(T7, 4);
+    let chars_step_ready = a.pos();
+    a.patch_branch(chars_step1, chars_step_ready as i64);
+    a.patch_branch(chars_step2, chars_step_ready as i64);
+    a.patch_branch(chars_step3, chars_step_ready as i64);
+    a.store_sp(40, T7);
+    a.load_sp(A0, 0);
+    a.load_sp(A1, 32);
+    a.mov_rr(A2, A1);
+    a.add_rr(A2, T7);
+    rcall!(RtLabel::BytesSlice);
+    a.mov_rr(A1, RET);
+    a.load_sp(A0, 8);
+    rcall!(RtLabel::ListPush);
+    a.load_sp(T3, 32);
+    a.load_sp(T7, 40);
+    a.add_rr(T3, T7);
+    a.store_sp(32, T3);
+    let chars_back = a.jmp();
+    a.patch_branch(chars_back, chars_loop as i64);
+    let chars_end = a.pos();
+    a.patch_branch(chars_done, chars_end as i64);
+    a.load_sp(RET, 8);
     a.add_sp(64);
     a.ret();
 
@@ -4796,6 +4876,10 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     l.os_random = base + a.pos();
     abi.emit_random_bytes(&mut a, base, img, rt);
 
+    // ---- rt_os_read(A0=ptr, A1=len) -> RET（读取字节数） ----
+    l.os_read = base + a.pos();
+    abi.emit_read_stdin(&mut a, base, img, rt);
+
     // ---- rt_testing_seed(A0=seed)：仅测试模式使用的可复现随机数 ----
     l.testing_seed = base + a.pos();
     a.mov_rr(T3, A0);
@@ -5066,6 +5150,62 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.patch_branch(too_short, short_end as i64);
     a.clear_r(RET);
     a.add_sp(64);
+    a.ret();
+
+    // ---- rt_io_input() -> RET 标准输入字符串 id ----
+    l.io_input = base + a.pos();
+    lea_data(&mut a, base, img, T0, rt.input_len_off);
+    a.clear_r(T1);
+    a.store_base(T0, 0, T1);
+    let input_loop = a.pos();
+    lea_data(&mut a, base, img, T0, rt.input_len_off);
+    a.load_base(T2, T0, 0);
+    a.cmp_imm(T2, 4095);
+    let input_full = a.jcc(Cond::Ge);
+    lea_data(&mut a, base, img, T0, rt.input_buf_off);
+    a.mov_rr(A0, T0);
+    a.add_rr(A0, T2);
+    a.mov_imm32(A1, 1);
+    rcall!(RtLabel::OsRead);
+    a.cmp_imm(RET, 0);
+    let input_eof = a.jcc(Cond::Le);
+    lea_data(&mut a, base, img, T0, rt.input_len_off);
+    a.load_base(T2, T0, 0);
+    lea_data(&mut a, base, img, T4, rt.input_buf_off);
+    a.add_rr(T4, T2);
+    a.load_u8(T5, T4, 0);
+    a.cmp_imm(T5, b'\n' as i32);
+    let input_newline = a.jcc(Cond::Eq);
+    a.inc_r(T2);
+    a.store_base(T0, 0, T2);
+    let input_back = a.jmp();
+    a.patch_branch(input_back, input_loop as i64);
+    let input_after = a.pos();
+    a.patch_branch(input_full, input_after as i64);
+    a.patch_branch(input_eof, input_after as i64);
+    a.patch_branch(input_newline, input_after as i64);
+    let trim_loop = a.pos();
+    lea_data(&mut a, base, img, T0, rt.input_len_off);
+    a.load_base(T2, T0, 0);
+    a.test_rr(T2, T2);
+    let trim_done = a.jcc(Cond::Le);
+    lea_data(&mut a, base, img, T4, rt.input_buf_off);
+    a.add_rr(T4, T2);
+    a.dec_r(T4);
+    a.load_u8(T5, T4, 0);
+    a.cmp_imm(T5, b'\r' as i32);
+    let trim_keep = a.jcc(Cond::Ne);
+    a.dec_r(T2);
+    a.store_base(T0, 0, T2);
+    let trim_back = a.jmp();
+    a.patch_branch(trim_back, trim_loop as i64);
+    let trim_end = a.pos();
+    a.patch_branch(trim_done, trim_end as i64);
+    a.patch_branch(trim_keep, trim_end as i64);
+    lea_data(&mut a, base, img, A0, rt.input_buf_off);
+    lea_data(&mut a, base, img, T0, rt.input_len_off);
+    a.load_base(A1, T0, 0);
+    rcall!(RtLabel::StrNew);
     a.ret();
 
     // ---- rt_str_len(A0=id) -> RET（UTF-8 字符数） ----

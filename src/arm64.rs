@@ -237,6 +237,7 @@ impl Arm64Asm {
 impl MachineCode for Arm64Asm {
     const LINUX_SYS_WRITE: i32 = 64;
     const LINUX_SYS_EXIT: i32 = 93;
+    const LINUX_SYS_READ: i32 = 63;
     const LINUX_SYS_GETTIMEOFDAY: i32 = 169;
     const LINUX_SYS_GETRANDOM: i32 = 278;
     const DARWIN_SYS_GETTIMEOFDAY: i32 = 116;

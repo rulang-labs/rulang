@@ -189,6 +189,10 @@ pub trait TargetAbi {
     fn emit_write<I: Image, M: MachineCode>(
         &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
     );
+    /// `rt_read_stdin`：`A0=buffer, A1=capacity`，返回读取字节数，失败返回 <= 0
+    fn emit_read_stdin<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
     /// `rt_panic` 末尾以状态码 1 退出
     fn emit_exit_panic<I: Image, M: MachineCode>(
         &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
@@ -199,6 +203,10 @@ pub trait TargetAbi {
     );
     /// `rt_os_random`：`A0=缓冲区, A1=长度`，返回 0 表示成功，非 0 表示熵源不可用
     fn emit_random_bytes<I: Image, M: MachineCode>(
+        &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
+    );
+    /// `std::io::exit`：`A0=退出码`，不返回
+    fn emit_exit<I: Image, M: MachineCode>(
         &self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout,
     );
     /// `rt_sleep_ms`：`A0=毫秒`，休眠后返回
@@ -268,9 +276,45 @@ impl TargetAbi for Win64Abi {
         a.ret();
     }
 
+    fn emit_read_stdin<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+        use crate::pe::{IAT_GET_STD_HANDLE, IAT_READ_FILE};
+        let shadow = self.shadow_space::<M>();
+        let frame = shadow as i32 + 40;
+        a.sub_sp(frame);
+        a.store_sp((shadow + 8) as i32, A0);
+        a.store_sp((shadow + 16) as i32, A1);
+        a.mov_imm32(ARG0, -10);
+        call_indirect(a, base, img, img.iat_offset(IAT_GET_STD_HANDLE));
+        a.store_sp((shadow + 32) as i32, RET);
+        a.load_sp(ARG1, (shadow + 8) as i32);
+        a.load_sp(ARG2, (shadow + 16) as i32);
+        lea_data(a, base, img, T1, rt.written_off);
+        a.mov_rr(ARG3, T1);
+        if M::SLOT_SIZE == 8 {
+            a.clear_r(T0);
+            a.store_sp(shadow as i32, T0);
+        } else {
+            a.clear_r(ARG4);
+        }
+        a.load_sp(ARG0, (shadow + 32) as i32);
+        call_indirect(a, base, img, img.iat_offset(IAT_READ_FILE));
+        lea_data(a, base, img, T0, rt.written_off);
+        a.load_base(RET, T0, 0);
+        a.add_sp(frame);
+        a.ret();
+    }
+
     fn emit_exit_panic<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
         use crate::pe::IAT_EXIT_PROCESS;
         a.mov_imm32(A0, 1);
+        call_indirect(a, base, img, img.iat_offset(IAT_EXIT_PROCESS));
+    }
+
+    fn emit_exit<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, _rt: &RuntimeLayout) {
+        use crate::pe::IAT_EXIT_PROCESS;
+        let shadow = self.shadow_space::<M>();
+        a.sub_sp(shadow as i32);
+        a.mov_rr(ARG0, A0);
         call_indirect(a, base, img, img.iat_offset(IAT_EXIT_PROCESS));
     }
 
@@ -401,8 +445,24 @@ impl TargetAbi for SysVLinuxAbi {
         a.ret();
     }
 
+    fn emit_read_stdin<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.clear_r(SYSV_ARG0);
+        a.mov_rr(SYSV_ARG1, A0);
+        a.mov_rr(SYSV_ARG2, A1);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_READ);
+        a.syscall();
+        a.syscall_return();
+        a.ret();
+    }
+
     fn emit_exit_panic<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
         a.mov_imm32(SYSV_ARG0, 1);
+        a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_EXIT);
+        a.syscall();
+    }
+
+    fn emit_exit<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(SYSV_ARG0, A0);
         a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_EXIT);
         a.syscall();
     }
@@ -548,7 +608,18 @@ impl TargetAbi for BareMetalAarch64Abi {
         a.ret();
     }
 
+    fn emit_read_stdin<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.clear_r(RET);
+        a.ret();
+    }
+
     fn emit_exit_panic<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        let here = a.pos();
+        let p = a.jmp();
+        a.patch_branch(p, here as i64);
+    }
+
+    fn emit_exit<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
         let here = a.pos();
         let p = a.jmp();
         a.patch_branch(p, here as i64);
@@ -622,8 +693,24 @@ impl TargetAbi for DarwinAbi {
         a.ret();
     }
 
+    fn emit_read_stdin<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.clear_r(SYSV_ARG0);
+        a.mov_rr(SYSV_ARG1, A0);
+        a.mov_rr(SYSV_ARG2, A1);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, 3);
+        a.syscall();
+        a.syscall_return();
+        a.ret();
+    }
+
     fn emit_exit_panic<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
         a.mov_imm32(SYSV_ARG0, 1);
+        a.mov_imm32(DARWIN_SYSCALL_NUM, M::DARWIN_SYS_EXIT);
+        a.syscall();
+    }
+
+    fn emit_exit<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
+        a.mov_rr(SYSV_ARG0, A0);
         a.mov_imm32(DARWIN_SYSCALL_NUM, M::DARWIN_SYS_EXIT);
         a.syscall();
     }
