@@ -35,8 +35,8 @@ pub const LAYOUT_X86_64: ElfLayout = ElfLayout {
     machine: 62,       // EM_X86_64
     align: 0x1000,
     text_rva: 0x1000,
-    data_rva: 0x10000,
-    text_vsize: 0xE000,
+    data_rva: 0x200000,
+    text_vsize: 0x1F0000,
     et_exec: false,
     image_base: 0,
 };
