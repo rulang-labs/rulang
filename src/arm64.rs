@@ -210,10 +210,20 @@ impl Arm64Asm {
         // 负数若高 16 位全 1，可用 MOVN 精简
         if (imm >> 48) == 0xFFFF {
             let inv = !imm;
-            for hw in 0..3 {
+            let mut done = false;
+            for hw in 0..4 {
                 let v = ((inv >> (16 * hw)) & 0xFFFF) as u16;
-                if v != 0 { self.movn(p, v, hw); }
+                if v == 0 { continue; }
+                if !done {
+                    self.movn(p, v, hw);
+                    done = true;
+                } else {
+                    // MOVN 只写入低 16 位并翻转其余位，后续非 0 块用 MOVK 显式写回反转后的值
+                    self.movk(p, (!v) & 0xFFFF, hw);
+                }
             }
+            // 例如 imm = -1 时 inv 全 0，仍需一条 MOVN 才能产出全 1
+            if !done { self.movn(p, 0, 0); }
             return;
         }
         let mut first = true;
@@ -639,6 +649,18 @@ mod tests {
         // B.EQ +2 指令（跳过 1 条 NOP，目标偏移 8 字节）
         assert_eq!(w[0], 0x54000040);
         assert_eq!(w[1], 0xD503201F);
+    }
+
+    #[test]
+    fn mov_imm64_negative_all_ones_emits_movn() {
+        // -1 不能静默不发射指令，否则寄存器保留旧值（曾导致 rt_str_cmp 符号翻转）
+        let mut a = Arm64Asm::new();
+        a.mov_imm64(crate::mc::RET, u64::MAX);
+        assert_eq!(words(&a), vec![0x92800007]);
+        // 多块负数：首个非 0 块用 MOVN，其余块用 MOVK 写回
+        let mut b = Arm64Asm::new();
+        b.mov_imm64(crate::mc::RET, 0xFFFF_FFFF_0000_1234);
+        assert_eq!(words(&b), vec![0x929DB967, 0xF2A00007]);
     }
 
     #[test]
