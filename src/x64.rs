@@ -56,6 +56,11 @@ impl Asm {
         0x48 | (((reg >> 3) & 1) << 2) | ((rm >> 3) & 1)
     }
 
+    fn rex(reg: u8, rm: u8) -> u8 {
+        let rex = 0x40 | (((reg >> 3) & 1) << 2) | ((rm >> 3) & 1);
+        if rex == 0x40 { 0 } else { rex }
+    }
+
     /// ModRM：mod=11（寄存器-寄存器）。
     fn modrm_rr(reg: u8, rm: u8) -> u8 {
         0xC0 | ((reg & 7) << 3) | (rm & 7)
@@ -70,6 +75,18 @@ impl Asm {
         // rsp / r12 的 modrm.rm=100 表示需要 SIB 字节
         if (base & 7) == 4 {
             self.buf.push(0x24); // scale=1, index=none, base=rsp/r12
+        }
+        self.buf.extend_from_slice(&disp32.to_le_bytes());
+    }
+
+    fn emit_mem32(&mut self, opcode: u8, reg: u8, base: u8, disp32: i32) {
+        let rex = Self::rex(reg, base);
+        if rex != 0 { self.buf.push(rex); }
+        self.buf.push(opcode);
+        let modrm = 0x80 | ((reg & 7) << 3) | (base & 7);
+        self.buf.push(modrm);
+        if (base & 7) == 4 {
+            self.buf.push(0x24);
         }
         self.buf.extend_from_slice(&disp32.to_le_bytes());
     }
@@ -547,6 +564,12 @@ impl MachineCode for Asm {
     }
     fn store_base(&mut self, base: u8, disp: i32, src: u8) {
         Asm::mov_mem_r(self, phys(base), disp, phys(src));
+    }
+    fn load_u32(&mut self, dst: u8, base: u8, disp: i32) {
+        self.emit_mem32(0x8B, phys(dst), phys(base), disp);
+    }
+    fn store_u32(&mut self, base: u8, disp: i32, src: u8) {
+        self.emit_mem32(0x89, phys(src), phys(base), disp);
     }
     fn load_sp(&mut self, dst: u8, disp: i32) { Asm::load_rsp(self, phys(dst), disp as i8); }
     fn store_sp(&mut self, disp: i32, src: u8) { Asm::store_rsp(self, phys(src), disp as i8); }

@@ -290,6 +290,14 @@ impl MachineCode for Arm64Asm {
 
     fn load_base(&mut self, dst: u8, base: u8, disp: i32) { self.load_base_phys(phys(dst), phys(base), disp); }
     fn store_base(&mut self, base: u8, disp: i32, src: u8) { self.store_base_phys(phys(base), disp, phys(src)); }
+    fn load_u32(&mut self, dst: u8, base: u8, disp: i32) {
+        let imm = ((disp >> 2) & 0xFFF) as u32;
+        self.emit(0xB9400000 | (imm << 10) | ((phys(base) as u32) << 5) | phys(dst) as u32);
+    }
+    fn store_u32(&mut self, base: u8, disp: i32, src: u8) {
+        let imm = ((disp >> 2) & 0xFFF) as u32;
+        self.emit(0xB9000000 | (imm << 10) | ((phys(base) as u32) << 5) | phys(src) as u32);
+    }
 
     fn load_indexed(&mut self, dst: u8, base: u8, index: u8, _scale: u8) {
         // `index` 是元素序号，LDR (register) 的 S=1 已按 8 字节缩放，无需再次左移

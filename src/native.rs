@@ -39,7 +39,7 @@ impl Ty {
 }
 
 #[derive(Clone, Copy)]
-enum Builtin { Print { newline: bool }, ToStr, StrLen }
+enum Builtin { Print { newline: bool }, ToStr, StrLen, MmioRead32, MmioWrite32 }
 
 fn builtin(name: &str) -> Option<Builtin> {
     // 与 VM 共用同一张别名映射，保证短名（str/len/println）与全名等价。
@@ -48,6 +48,8 @@ fn builtin(name: &str) -> Option<Builtin> {
         "std::io::println" => Some(Builtin::Print { newline: true }),
         "std::core::to_str" => Some(Builtin::ToStr),
         "std::str::len" => Some(Builtin::StrLen),
+        "std::mmio::read32" => Some(Builtin::MmioRead32),
+        "std::mmio::write32" => Some(Builtin::MmioWrite32),
         _ => None,
     }
 }
@@ -265,6 +267,18 @@ fn analyze_fn(
                                 return Err("native AOT backend len() supports only str".to_string());
                             }
                             st.push(Ty::I64);
+                        }
+                        Builtin::MmioRead32 => {
+                            if argc != 1 || args[0] != Ty::I64 {
+                                return Err("mmio::read32 expects one int address".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::MmioWrite32 => {
+                            if argc != 2 || args[0] != Ty::I64 || args[1] != Ty::I64 {
+                                return Err("mmio::write32 expects an int address and an int value".to_string());
+                            }
+                            st.push(Ty::Unit);
                         }
                     }
                 } else {
@@ -559,6 +573,20 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 a.load_base(A0, FP, ss(sp - 1));
                                 let p = a.call(); a.patch_branch(p, self.l.str_len as i64 - base as i64);
                                 a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::MmioRead32 => {
+                                if argc != 1 { return Err("mmio::read32 expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.load_u32(RET, A0, 0);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::MmioWrite32 => {
+                                if argc != 2 { return Err("mmio::write32 expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.store_u32(A0, 0, A1);
+                                a.mov_imm32(RET, 0);
+                                a.store_base(FP, ss(sp - 2), RET);
                             }
                         }
                     }

@@ -19,7 +19,7 @@ const KNOWN_TYPES: &[&str] = &["int", "bool", "str", "bytes", "list", "map", "un
 const KNOWN_EFFECTS: &[&str] = &[
     "std::io", "std::fs", "std::str", "std::bytes", "std::math", "std::rand",
     "std::hash", "std::encoding", "std::json", "std::time", "std::env",
-    "std::net", "std::task", "std::assert",
+    "std::net", "std::task", "std::assert", "std::mmio",
 ];
 
 /// Validate a program and return English diagnostics (empty means success).
@@ -329,7 +329,7 @@ fn infer_type(
                     | "std::json::stringify" | "std::time::format_utc" => Some("str".to_string()),
                     "std::core::to_int" | "std::str::len" | "std::str::find" | "std::str::ord"
                     | "std::time::now_ms" | "std::time::now_sec" | "std::math::sqrt"
-                    | "std::task::chan" => Some("int".to_string()),
+                    | "std::task::chan" | "std::mmio::read32" => Some("int".to_string()),
                     "std::core::to_bool" | "std::str::contains" | "std::fs::exists" => Some("bool".to_string()),
                     _ => Some("any".to_string()),
                 };

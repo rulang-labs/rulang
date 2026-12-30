@@ -65,6 +65,8 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::task::chan", 0, 0), ("std::task::send", 2, 2), ("std::task::recv", 1, 1),
     // std::assert
     ("std::assert::eq", 2, 2), ("std::assert::that", 1, 1), ("std::assert::fail", 1, 1),
+    // std::mmio
+    ("std::mmio::read32", 1, 1), ("std::mmio::write32", 2, 2),
     // 通用容器操作（放在 std::str 名字空间下亦可直接短用）
     ("std::core::type_of", 1, 1), ("std::core::to_str", 1, 1),
     ("std::core::to_int", 1, 1), ("std::core::to_bool", 1, 1),
@@ -111,6 +113,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("get", "std::core::get"), ("set", "std::core::set"),
     ("keys", "std::core::keys"), ("has", "std::core::has"), ("del", "std::core::del"),
     ("concat", "std::core::concat"),
+    ("mmio_read32", "std::mmio::read32"), ("mmio_write32", "std::mmio::write32"),
 ];
 
 pub fn builtin_arities() -> HashMap<String, (usize, usize)> {
@@ -627,6 +630,8 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         },
         "std::core::concat" => call_builtin(vm, "std::bytes::concat", a),
         "std::core::panic" => Err(format!("program triggered panic: {}", a[0].to_display())),
+        "std::mmio::read32" | "std::mmio::write32" =>
+            Err("std::mmio is only available on bare-metal targets".to_string()),
         _ => Err(format!("unregistered builtin `{}`", name)),
     }
 }

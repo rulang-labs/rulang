@@ -115,6 +115,9 @@ pub trait MachineCode {
     /// `[base + disp]` 读写（base 为抽象寄存器，disp 通常为较小的 8 位偏移）
     fn load_base(&mut self, dst: u8, base: u8, disp: i32);
     fn store_base(&mut self, base: u8, disp: i32, src: u8);
+    /// 32 位读写（MMIO 寄存器常用宽度）。
+    fn load_u32(&mut self, dst: u8, base: u8, disp: i32);
+    fn store_u32(&mut self, base: u8, disp: i32, src: u8);
     /// `[FP + disp]` 与 `[SP + disp]` 读写
     fn load_fp(&mut self, dst: u8, disp: i32) { self.load_base(dst, FP, disp); }
     fn store_fp(&mut self, disp: i32, src: u8) { self.store_base(FP, disp, src); }

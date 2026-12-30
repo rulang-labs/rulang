@@ -532,7 +532,7 @@ fn known_effect(e: str) -> bool {
     return e == "std::io" || e == "std::fs" || e == "std::str" || e == "std::bytes"
         || e == "std::math" || e == "std::rand" || e == "std::hash" || e == "std::encoding"
         || e == "std::json" || e == "std::time" || e == "std::env" || e == "std::net"
-        || e == "std::task" || e == "std::assert";
+        || e == "std::task" || e == "std::assert" || e == "std::mmio";
 }
 
 fn type_compatible(declared: str, actual: str) -> bool {
@@ -616,6 +616,7 @@ fn init_builtins() -> map {
         ["std::task::spawn", 2, 2], ["std::task::join", 1, 1], ["std::task::wait_all", 0, 0],
         ["std::task::chan", 0, 0], ["std::task::send", 2, 2], ["std::task::recv", 1, 1],
         ["std::assert::eq", 2, 2], ["std::assert::that", 1, 1], ["std::assert::fail", 1, 1],
+        ["std::mmio::read32", 1, 1], ["std::mmio::write32", 2, 2],
         ["std::core::type_of", 1, 1], ["std::core::to_str", 1, 1],
         ["std::core::to_int", 1, 1], ["std::core::to_bool", 1, 1],
         ["std::core::push", 2, 2], ["std::core::pop", 1, 1],
@@ -664,7 +665,8 @@ fn init_builtins() -> map {
         ["push", "std::core::push"], ["pop", "std::core::pop"],
         ["get", "std::core::get"], ["set", "std::core::set"],
         ["keys", "std::core::keys"], ["has", "std::core::has"], ["del", "std::core::del"],
-        ["concat", "std::core::concat"]
+        ["concat", "std::core::concat"],
+        ["mmio_read32", "std::mmio::read32"], ["mmio_write32", "std::mmio::write32"]
     ];
     for al in aliases {
         let full = get(al, 1);
@@ -688,7 +690,7 @@ fn builtin_ret_type(name: str) -> str {
     if name == "std::core::to_int" || name == "std::str::len" || name == "std::str::find"
         || name == "std::str::ord" || name == "std::time::now_ms"
         || name == "std::time::now_sec" || name == "std::math::sqrt"
-        || name == "std::task::chan" {
+        || name == "std::task::chan" || name == "std::mmio::read32" {
         return "int";
     }
     if name == "std::core::to_bool" || name == "std::str::contains"
