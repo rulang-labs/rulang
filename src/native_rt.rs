@@ -256,6 +256,7 @@ pub struct RuntimeLayout {
     pub arena_static_off: usize,
     /// 小整数 json cell 缓存表（`JSON_INT_CACHE` 个 id）。
     pub json_int_cache_off: usize,
+    pub json_str_cache_off: usize,
     pub num_buf_end_off: usize,
     pub written_off: usize,
     pub nl_off: usize,
@@ -356,6 +357,7 @@ pub struct RuntimeLabels {
     pub json_display: usize,
     pub json_make: usize,
     pub json_int: usize,
+    pub json_str: usize,
     pub json_convert: usize,
     pub json_from_list: usize,
     pub json_from_map: usize,
@@ -529,6 +531,7 @@ impl RuntimeLayout {
         let arena_off = img.add_u64_slot();
         let arena_static_off = img.add_data(&vec![0u8; 64 * 1024]);
         let json_int_cache_off = img.add_data(&vec![0u8; JSON_INT_CACHE * 8]);
+        let json_str_cache_off = img.add_data(&vec![0u8; (MAX_STR as usize) * 8]);
         let num_buf_end_off = img.add_data(&[0u8; 32]) + 32;
         let written_off = img.add_u64_slot();
         let mut k_bytes = Vec::new();
@@ -593,7 +596,7 @@ impl RuntimeLayout {
 
         Ok(Self {
             globals_off, str_ptrs_off, str_lens_off, arena_off, arena_static_off,
-            json_int_cache_off,
+            json_int_cache_off, json_str_cache_off,
             num_buf_end_off, written_off, nl_off, space_off,
             static_str_count: total_count, const_str_ids, list_ids,
             sha_k_off,
@@ -635,7 +638,7 @@ enum RtLabel {
     Write, PanicFn, ToStr, I64ToStr, StrNew, Cat, StrFind, BytesLen, BytesDisplay, Utf8SpaceLen, BytesSlice, ListPush,
     StrEq, StrCmp, StrChars, MapFind, MapNew, MapGet, MapSet, MapLen, MapKeys,
     ListGet, ListSet, ListLen, ListDisplay, RangeMake, MapDisplay,
-    JsonMake, JsonInt, JsonFromList, JsonFromMap, JsonSkipWs, JsonParseValue, JsonParseString, JsonParseNumber,
+    JsonMake, JsonInt, JsonStr, JsonFromList, JsonFromMap, JsonSkipWs, JsonParseValue, JsonParseString, JsonParseNumber,
     JsonIndexDyn, JsonIndex, JsonKeys, JsonHas, JsonDel, JsonPush, JsonSetDyn, JsonSet,
     JsonParseArray, JsonParseObject, JsonDisplay, JsonPutByte, JsonPutCp,
     JsonStringify, JsonQuote, JsonCat, JsonPutCtrl, NowMs, OsRandom, OsRead, OsFsExists, OsFsMkdir, OsFsRemove, OsFsReadFile, OsFsWriteFile, OsFsListDir, FsPath, RandFill, RandNext, RandInt, TaskWaitAll,
@@ -674,6 +677,7 @@ impl RtLabel {
             RtLabel::RangeMake => l.range_make,
             RtLabel::JsonMake => l.json_make,
             RtLabel::JsonInt => l.json_int,
+            RtLabel::JsonStr => l.json_str,
             RtLabel::JsonFromList => l.json_from_list,
             RtLabel::JsonFromMap => l.json_from_map,
             RtLabel::JsonIndexDyn => l.json_index_dyn,
@@ -3554,6 +3558,28 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.add_sp(16);
     a.ret();
 
+    // ---- rt_json_str(A0=str_id) -> RET=json_id（复用同一 str 的 json cell） ----
+    l.json_str = base + a.pos();
+    a.sub_sp(16);
+    a.store_sp(0, A0);
+    lea_data(&mut a, base, img, T0, rt.json_str_cache_off);
+    a.load_indexed(T1, T0, A0, 3);
+    a.test_rr(T1, T1);
+    let js_new = a.jcc(Cond::Eq);
+    a.mov_rr(RET, T1);
+    a.add_sp(16);
+    a.ret();
+    let js_new_pos = a.pos();
+    a.patch_branch(js_new, js_new_pos as i64);
+    a.mov_imm32(A0, 3);
+    a.load_sp(A1, 0);
+    rcall!(RtLabel::JsonMake);
+    a.load_sp(T2, 0);
+    lea_data(&mut a, base, img, T0, rt.json_str_cache_off);
+    a.store_indexed(T0, T2, 3, RET);
+    a.add_sp(16);
+    a.ret();
+
     // ---- rt_json_convert(A0=tag, A1=value) -> RET=json_id ----
     l.json_convert = base + a.pos();
     a.sub_sp(16);
@@ -3600,9 +3626,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     let jc_str_pos = a.pos();
     a.patch_branch(jc_str, jc_str_pos as i64);
-    a.mov_imm32(A0, 3);
-    a.load_sp(A1, 0);
-    rcall!(RtLabel::JsonMake);
+    a.load_sp(A0, 0);
+    rcall!(RtLabel::JsonStr);
     a.add_sp(16);
     a.ret();
 
@@ -3709,9 +3734,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.patch_branch(jl_not_str, jl_not_str_pos as i64);
     a.load_sp(A0, 40);
     rcall!(RtLabel::BytesDisplay);
-    a.mov_rr(A1, RET);
-    a.mov_imm32(A0, 3);
-    rcall!(RtLabel::JsonMake);
+    a.mov_rr(A0, RET);
+    rcall!(RtLabel::JsonStr);
     a.store_sp(48, RET);
     let jl_ready_pos = a.pos();
     a.patch_branch(jl_int_done, jl_ready_pos as i64);
@@ -4387,9 +4411,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let pv_str_pos = a.pos();
     a.patch_branch(pv_str, pv_str_pos as i64);
     rcall!(RtLabel::JsonParseString);
-    a.mov_rr(A1, RET);
-    a.mov_imm32(A0, 3);
-    rcall!(RtLabel::JsonMake);
+    a.mov_rr(A0, RET);
+    rcall!(RtLabel::JsonStr);
     a.ret();
     let pv_true_pos = a.pos();
     a.patch_branch(pv_true, pv_true_pos as i64);
