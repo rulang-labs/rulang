@@ -57,7 +57,7 @@ fn key_tag(ty: Ty) -> Result<u64, String> {
 enum Builtin {
     Print { newline: bool }, ToStr, ToBool, ToInt, StrLen, StrStartsWith, StrEndsWith, StrContains, StrFind, StrTrim, StrOrd, StrChr, StrSlice, StrCase { upper: bool }, StrJoin, StrSplit, StrReplace,
     BytesFromStr, BytesToStr, BytesGet, BytesSet, BytesPush, BytesSlice, BytesConcat,
-    ListPush, ListPop, Has, Get, Set, Keys, Del, JsonParse, JsonStringify, NowMs, NowSec, SleepMs, FormatUtc, Cwd, EnvGet, EnvSet, EnvAll, FnV1a, Sha256, HexEncode, HexDecode, Base64Encode, Base64Decode, RandInt, RandBytes, TestingSeed,
+    ListPush, ListPop, Has, Get, Set, Keys, Del, JsonParse, JsonStringify, NowMs, NowSec, SleepMs, FormatUtc, Cwd, EnvGet, EnvSet, EnvAll, FnV1a, Sha256, HexEncode, HexDecode, Base64Encode, Base64Decode, RandInt, RandBytes, RandShuffle, RandPick, TestingSeed,
     OptionSome, OptionNone, OptionIsSome, OptionIsNone, OptionUnwrap, OptionUnwrapOr,
     ResultOk, ResultErr, ResultIsOk, ResultIsErr, ResultUnwrap, ResultUnwrapOr, ResultUnwrapErr,
     MmioRead8, MmioWrite8, MmioRead16, MmioWrite16, MmioRead32, MmioWrite32,
@@ -121,6 +121,8 @@ fn builtin(name: &str) -> Option<Builtin> {
         "std::encoding::base64_decode" => Some(Builtin::Base64Decode),
         "std::rand::int" => Some(Builtin::RandInt),
         "std::rand::bytes" => Some(Builtin::RandBytes),
+        "std::rand::shuffle" => Some(Builtin::RandShuffle),
+        "std::rand::pick" => Some(Builtin::RandPick),
         "std::testing::seed" => Some(Builtin::TestingSeed),
         "std::option::some" => Some(Builtin::OptionSome),
         "std::option::none" => Some(Builtin::OptionNone),
@@ -840,6 +842,24 @@ fn analyze_fn(
                                 return Err("rand::bytes expects one int".to_string());
                             }
                             st.push(Ty::Bytes);
+                        }
+                        Builtin::RandShuffle => {
+                            if argc != 1 || !matches!(args[0], Ty::List | Ty::StrList | Ty::BytesList) {
+                                return Err("rand::shuffle expects one list".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::RandPick => {
+                            if argc != 1 || !matches!(args[0], Ty::List | Ty::StrList | Ty::BytesList) {
+                                return Err("rand::pick expects one list".to_string());
+                            }
+                            let elem = match args[0] {
+                                Ty::List => Ty::I64,
+                                Ty::StrList => Ty::Str,
+                                Ty::BytesList => Ty::Bytes,
+                                _ => unreachable!(),
+                            };
+                            st.push(elem);
                         }
                         Builtin::TestingSeed => {
                             if argc != 1 || args[0] != Ty::I64 {
@@ -1742,6 +1762,21 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 a.load_base(A0, FP, ss(sp - 1));
                                 let p = a.call();
                                 a.patch_branch(p, self.l.rand_bytes as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::RandShuffle => {
+                                if argc != 1 { return Err("rand::shuffle expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.rand_shuffle as i64 - base as i64);
+                                a.clear_r(RET);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::RandPick => {
+                                if argc != 1 { return Err("rand::pick expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.rand_pick as i64 - base as i64);
                                 a.store_base(FP, ss(sp - 1), RET);
                             }
                             Builtin::TestingSeed => {

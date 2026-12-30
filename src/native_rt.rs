@@ -344,6 +344,8 @@ pub struct RuntimeLabels {
     pub rand_next: usize,
     pub rand_int: usize,
     pub rand_bytes: usize,
+    pub rand_shuffle: usize,
+    pub rand_pick: usize,
     pub str_len: usize,
     pub print: usize,
     pub enter: usize,
@@ -474,10 +476,10 @@ fn add_msg<I: Image>(img: &mut I, s: &str) -> (usize, i64) {
 enum RtLabel {
     Write, PanicFn, ToStr, I64ToStr, StrNew, Cat, StrFind, BytesSlice, ListPush,
     StrEq, StrCmp, MapFind, MapNew, MapGet, MapSet, MapLen, MapKeys,
-    ListGet, ListLen, RangeMake,
+    ListGet, ListSet, ListLen, RangeMake,
     JsonMake, JsonSkipWs, JsonParseValue, JsonParseString, JsonParseNumber,
     JsonParseArray, JsonParseObject, JsonDisplay, JsonPutByte, JsonPutCp,
-    JsonStringify, JsonQuote, JsonCat, JsonPutCtrl, NowMs, OsRandom, RandFill, RandNext,
+    JsonStringify, JsonQuote, JsonCat, JsonPutCtrl, NowMs, OsRandom, RandFill, RandNext, RandInt,
 }
 
 impl RtLabel {
@@ -501,6 +503,7 @@ impl RtLabel {
             RtLabel::MapLen => l.map_len,
             RtLabel::MapKeys => l.map_keys,
             RtLabel::ListGet => l.list_get,
+            RtLabel::ListSet => l.list_set,
             RtLabel::ListLen => l.list_len,
             RtLabel::RangeMake => l.range_make,
             RtLabel::JsonMake => l.json_make,
@@ -514,6 +517,7 @@ impl RtLabel {
             RtLabel::OsRandom => l.os_random,
             RtLabel::RandFill => l.rand_fill,
             RtLabel::RandNext => l.rand_next,
+            RtLabel::RandInt => l.rand_int,
             RtLabel::JsonPutByte => l.json_put_byte,
             RtLabel::JsonPutCp => l.json_put_cp,
             RtLabel::NowMs => l.now_ms,
@@ -4996,6 +5000,72 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     rcall!(RtLabel::RandFill);
     a.load_sp(RET, 8);
     a.add_sp(32);
+    a.ret();
+
+    // ---- rt_rand_pick(A0=list_id) -> RET=随机元素 ----
+    l.rand_pick = base + a.pos();
+    a.sub_sp(32);
+    a.store_sp(0, A0);
+    rcall!(RtLabel::ListLen);
+    a.test_rr(RET, RET);
+    let empty = a.jcc(Cond::Eq);
+    a.patch_branch(empty, l.panic_invalid as i64 - base as i64);
+    a.clear_r(A0);
+    a.mov_rr(A1, RET);
+    rcall!(RtLabel::RandInt);
+    a.mov_rr(A1, RET);
+    a.load_sp(A0, 0);
+    rcall!(RtLabel::ListGet);
+    a.add_sp(32);
+    a.ret();
+
+    // ---- rt_rand_shuffle(A0=list_id) -> RET=0（原地 Fisher-Yates） ----
+    l.rand_shuffle = base + a.pos();
+    a.sub_sp(64);
+    a.store_sp(0, A0);
+    rcall!(RtLabel::ListLen);
+    a.store_sp(8, RET);
+    a.cmp_imm(RET, 1);
+    let too_short = a.jcc(Cond::Le);
+    a.load_sp(T0, 8);
+    a.dec_r(T0);
+    a.store_sp(8, T0);
+    let shuffle_loop = a.pos();
+    a.load_sp(T0, 8);
+    a.test_rr(T0, T0);
+    let shuffle_done = a.jcc(Cond::Le);
+    a.clear_r(A0);
+    a.mov_rr(A1, T0);
+    a.inc_r(A1);
+    rcall!(RtLabel::RandInt);
+    a.store_sp(16, RET);
+    a.load_sp(A0, 0);
+    a.load_sp(A1, 8);
+    rcall!(RtLabel::ListGet);
+    a.store_sp(24, RET);
+    a.load_sp(A0, 0);
+    a.load_sp(A1, 16);
+    rcall!(RtLabel::ListGet);
+    a.store_sp(32, RET);
+    a.load_sp(A0, 0);
+    a.load_sp(A1, 8);
+    a.load_sp(A2, 32);
+    rcall!(RtLabel::ListSet);
+    a.load_sp(A0, 0);
+    a.load_sp(A1, 16);
+    a.load_sp(A2, 24);
+    rcall!(RtLabel::ListSet);
+    a.load_sp(T0, 8);
+    a.dec_r(T0);
+    a.store_sp(8, T0);
+    let shuffle_back = a.jmp();
+    a.patch_branch(shuffle_back, shuffle_loop as i64);
+    let shuffle_end = a.pos();
+    a.patch_branch(shuffle_done, shuffle_end as i64);
+    let short_end = a.pos();
+    a.patch_branch(too_short, short_end as i64);
+    a.clear_r(RET);
+    a.add_sp(64);
     a.ret();
 
     // ---- rt_str_len(A0=id) -> RET（UTF-8 字符数） ----

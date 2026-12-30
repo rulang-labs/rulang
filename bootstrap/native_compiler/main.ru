@@ -865,7 +865,7 @@ fn expect_ident_as(st: map, expected: str) -> str {
 fn parse_type_name(st: map) -> str {
     if at_op(st, "[") {
         bump(st);
-        let elem = parse_type_name(st);
+        let elem = expect_ident_as(st, "type name");
         expect_op(st, ";");
         if kind(st) != 2 {
             fail_at(st, get(st, "pos"), "expected array length, found " + token_desc(st));

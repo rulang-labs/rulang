@@ -523,7 +523,7 @@ fn 原生AOT静态诊断() {
     assert!(ok, "maps, ranges and json should build natively: {}", err);
 
     let unsupported = temp_file("native_unsupported.ru",
-        "use std::rand;\nfn main() { let xs = [1, 2, 3]; rand::shuffle(xs); println(str(len(xs))); }");
+        "use std::net;\nfn main() { println(net::http_get(\"http://example.invalid\")); }");
     let exe = unsupported.with_extension("exe");
     let (ok, _, err) = run_cli(&["build", "--native", unsupported.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
     assert!(!ok);
@@ -1644,6 +1644,37 @@ fn main() {
     let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
     assert!(vm_ok, "{}", vm_err);
     let out = root().join(".ruc").join("test").join("native_testing_seed");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生RandShuffle与Pick() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_rand_shuffle_pick.ru", r#"
+use std::io;
+use std::rand;
+use std::testing;
+
+fn main() {
+    testing::seed(2026);
+    let xs = [1, 2, 3, 4, 5, 6];
+    shuffle(xs);
+    println(str(xs[0]) + "," + str(xs[1]) + "," + str(xs[2]) + "," + str(xs[3]) + "," + str(xs[4]) + "," + str(xs[5]));
+    println(str(rand::pick(xs)));
+    let words = ["甲", "乙", "丙", "丁"];
+    rand::shuffle(words);
+    println(words[0] + words[1] + words[2] + words[3]);
+    println(rand::pick(words));
+}
+"#);
+    let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(vm_ok, "{}", vm_err);
+    let out = root().join(".ruc").join("test").join("native_rand_shuffle_pick");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
     fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
     let native = Command::new(&out).output().unwrap();
