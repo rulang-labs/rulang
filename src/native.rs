@@ -1760,19 +1760,19 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                 OP_ADD => {
                     let b = st[sp - 1];
                     let a_ty = st[sp - 2];
-                    if a_ty == Ty::Json || b == Ty::Json {
+                    if a_ty == Ty::Str || b == Ty::Str {
+                        a.mov_imm64(A0, a_ty.tag());
+                        a.load_base(A1, FP, ss(sp - 2));
+                        a.mov_imm64(A2, b.tag());
+                        a.load_base(A3, FP, ss(sp - 1));
+                        let p = a.call(); a.patch_branch(p, self.l.cat as i64 - base as i64);
+                    } else if a_ty == Ty::Json || b == Ty::Json {
                         coerce_slot_json(&mut a, base, &self.l, &ss, sp - 2, a_ty);
                         coerce_slot_json(&mut a, base, &self.l, &ss, sp - 1, b);
                         a.load_base(A0, FP, ss(sp - 2));
                         a.load_base(A1, FP, ss(sp - 1));
                         let p = a.call();
                         a.patch_branch(p, self.l.json_add as i64 - base as i64);
-                    } else if a_ty == Ty::Str || b == Ty::Str {
-                        a.mov_imm64(A0, a_ty.tag());
-                        a.load_base(A1, FP, ss(sp - 2));
-                        a.mov_imm64(A2, b.tag());
-                        a.load_base(A3, FP, ss(sp - 1));
-                        let p = a.call(); a.patch_branch(p, self.l.cat as i64 - base as i64);
                     } else {
                         a.load_base(RET, FP, ss(sp - 2));
                         a.load_base(A0, FP, ss(sp - 1));
@@ -1926,6 +1926,8 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                             if want == Some(Ty::Json) && st[sp - argc + i] != Ty::Json {
                                 coerce_slot_json(&mut a, base, &self.l, &ss, sp - argc + i, st[sp - argc + i]);
                             }
+                        }
+                        for i in 0..argc {
                             a.load_base(arg_regs[i], FP, ss(sp - argc + i));
                         }
                         let shadow = self.abi.shadow_space::<M>();
@@ -2344,6 +2346,7 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                             }
                             Builtin::BytesFromStr => {
                                 if argc != 1 { return Err("bytes_of expects 1 argument".to_string()); }
+                                coerce_json_str(&mut a, base, &self.l, &ss, sp - 1, st[sp - 1]);
                                 a.load_base(A0, FP, ss(sp - 1));
                                 let p = a.call();
                                 a.patch_branch(p, self.l.copy_str as i64 - base as i64);
@@ -2351,6 +2354,7 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                             }
                             Builtin::BytesToStr => {
                                 if argc != 1 { return Err("text_of expects 1 argument".to_string()); }
+                                coerce_json_str(&mut a, base, &self.l, &ss, sp - 1, st[sp - 1]);
                                 a.load_base(A0, FP, ss(sp - 1));
                                 let p = a.call();
                                 a.patch_branch(p, self.l.bytes_to_str as i64 - base as i64);
@@ -2409,14 +2413,22 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                             }
                             Builtin::ListPush => {
                                 if argc != 2 { return Err("push expects 2 arguments".to_string()); }
-                                if st[sp - 2] == Ty::Bytes {
-                                    coerce_json_int(&mut a, base, &self.l, &ss, sp - 1, st[sp - 1]);
+                                if st[sp - 2] == Ty::Json {
+                                    coerce_slot_json(&mut a, base, &self.l, &ss, sp - 1, st[sp - 1]);
+                                    a.load_base(A0, FP, ss(sp - 2));
+                                    a.load_base(A1, FP, ss(sp - 1));
+                                    let p = a.call();
+                                    a.patch_branch(p, self.l.json_push as i64 - base as i64);
+                                } else {
+                                    if st[sp - 2] == Ty::Bytes {
+                                        coerce_json_int(&mut a, base, &self.l, &ss, sp - 1, st[sp - 1]);
+                                    }
+                                    a.load_base(A0, FP, ss(sp - 2));
+                                    a.load_base(A1, FP, ss(sp - 1));
+                                    let p = a.call();
+                                    let target = if st[sp - 2] == Ty::Bytes { self.l.bytes_push } else { self.l.list_push };
+                                    a.patch_branch(p, target as i64 - base as i64);
                                 }
-                                a.load_base(A0, FP, ss(sp - 2));
-                                a.load_base(A1, FP, ss(sp - 1));
-                                let p = a.call();
-                                let target = if st[sp - 2] == Ty::Bytes { self.l.bytes_push } else { self.l.list_push };
-                                a.patch_branch(p, target as i64 - base as i64);
                                 a.store_base(FP, ss(sp - 2), RET);
                             }
                             Builtin::ListPop => {
@@ -3342,6 +3354,9 @@ fn coerce_slot_json<M: MachineCode>(
 ) {
     if ty == Ty::Json || ty == Ty::Unknown {
         return;
+    }
+    if std::env::var_os("RU_DBG_COERCE").is_some() {
+        eprintln!("coerce idx={} ty={:?}", idx, ty);
     }
     a.mov_imm64(A0, ty.tag());
     a.load_base(A1, FP, ss(idx));

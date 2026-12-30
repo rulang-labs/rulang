@@ -368,6 +368,7 @@ pub struct RuntimeLabels {
     pub json_keys: usize,
     pub json_has: usize,
     pub json_del: usize,
+    pub json_push: usize,
     pub json_skip_ws: usize,
     pub json_parse_value: usize,
     pub json_parse_string: usize,
@@ -624,7 +625,7 @@ enum RtLabel {
     StrEq, StrCmp, StrChars, MapFind, MapNew, MapGet, MapSet, MapLen, MapKeys,
     ListGet, ListSet, ListLen, ListDisplay, RangeMake, MapDisplay,
     JsonMake, JsonFromList, JsonFromMap, JsonSkipWs, JsonParseValue, JsonParseString, JsonParseNumber,
-    JsonIndexDyn, JsonIndex, JsonKeys, JsonHas, JsonDel,
+    JsonIndexDyn, JsonIndex, JsonKeys, JsonHas, JsonDel, JsonPush,
     JsonParseArray, JsonParseObject, JsonDisplay, JsonPutByte, JsonPutCp,
     JsonStringify, JsonQuote, JsonCat, JsonPutCtrl, NowMs, OsRandom, OsRead, OsFsExists, OsFsMkdir, OsFsRemove, OsFsReadFile, OsFsWriteFile, OsFsListDir, FsPath, RandFill, RandNext, RandInt, TaskWaitAll,
     StrLen, StrToInt,
@@ -668,6 +669,7 @@ impl RtLabel {
             RtLabel::JsonKeys => l.json_keys,
             RtLabel::JsonHas => l.json_has,
             RtLabel::JsonDel => l.json_del,
+            RtLabel::JsonPush => l.json_push,
             RtLabel::JsonSkipWs => l.json_skip_ws,
             RtLabel::JsonParseValue => l.json_parse_value,
             RtLabel::JsonParseString => l.json_parse_string,
@@ -3501,10 +3503,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
 
     let jc_bytes_pos = a.pos();
     a.patch_branch(jc_bytes, jc_bytes_pos as i64);
-    a.load_sp(A0, 0);
-    rcall!(RtLabel::BytesDisplay);
-    a.mov_rr(A1, RET);
-    a.mov_imm32(A0, 3);
+    a.mov_imm32(A0, 6);
+    a.load_sp(A1, 0);
     rcall!(RtLabel::JsonMake);
     a.add_sp(16);
     a.ret();
@@ -4510,6 +4510,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let ji_arr = a.jcc(Cond::Eq);
     a.cmp_imm(T2, 5);
     let ji_obj = a.jcc(Cond::Eq);
+    a.cmp_imm(T2, 6);
+    let ji_bytes = a.jcc(Cond::Eq);
     let ji_bad = a.jmp();
     a.patch_branch(ji_bad, l.panic_invalid as i64 - base as i64);
     let ji_arr_pos = a.pos();
@@ -4536,6 +4538,16 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.patch_branch(ji_miss, ji_miss_pos as i64);
     a.clear_r(A0);
     a.clear_r(A1);
+    rcall!(RtLabel::JsonMake);
+    a.ret();
+    let ji_bytes_pos = a.pos();
+    a.patch_branch(ji_bytes, ji_bytes_pos as i64);
+    a.mov_rr(A0, T3);
+    a.mov_rr(A1, A2);
+    let p = a.call();
+    a.patch_branch(p, l.bytes_get as i64 - base as i64);
+    a.mov_rr(A1, RET);
+    a.mov_imm32(A0, 2);
     rcall!(RtLabel::JsonMake);
     a.ret();
 
@@ -4613,6 +4625,48 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.patch_branch(p, l.map_del as i64 - base as i64);
     a.ret();
 
+    // ---- rt_json_push(A0=json_id, A1=value_json_id) -> RET=json_id ----
+    l.json_push = base + a.pos();
+    a.sub_sp(32);
+    a.store_sp(0, A0);
+    a.store_sp(8, A1);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T1, T0, A0, 3);
+    a.load_base(T2, T1, 0);
+    a.store_sp(16, T1);
+    a.cmp_imm(T2, 4);
+    let jp_arr = a.jcc(Cond::Eq);
+    a.cmp_imm(T2, 6);
+    let jp_bytes = a.jcc(Cond::Eq);
+    let jp_bad = a.jmp();
+    a.patch_branch(jp_bad, l.panic_invalid as i64 - base as i64);
+    let jp_arr_pos = a.pos();
+    a.patch_branch(jp_arr, jp_arr_pos as i64);
+    a.load_base(T3, T1, 8);
+    a.mov_rr(A0, T3);
+    a.load_sp(A1, 8);
+    let p = a.call();
+    a.patch_branch(p, l.list_push as i64 - base as i64);
+    a.load_sp(RET, 0);
+    a.add_sp(32);
+    a.ret();
+    let jp_bytes_pos = a.pos();
+    a.patch_branch(jp_bytes, jp_bytes_pos as i64);
+    a.load_sp(T4, 16);
+    a.load_base(T3, T4, 8);
+    a.store_sp(24, T3);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_sp(T5, 8);
+    a.load_indexed(T6, T0, T5, 3);
+    a.load_base(T7, T6, 8);
+    a.load_sp(A0, 24);
+    a.mov_rr(A1, T7);
+    let p = a.call();
+    a.patch_branch(p, l.bytes_push as i64 - base as i64);
+    a.load_sp(RET, 0);
+    a.add_sp(32);
+    a.ret();
+
     // ---- rt_json_len(A0=json_id) -> RET=count ----
     l.json_len = base + a.pos();
     a.mov_rr(T7, A0);
@@ -4624,6 +4678,10 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let jl_arr = a.jcc(Cond::Eq);
     a.cmp_imm(T2, 5);
     let jl_obj = a.jcc(Cond::Eq);
+    a.cmp_imm(T2, 6);
+    let jl_bytes = a.jcc(Cond::Eq);
+    a.cmp_imm(T2, 3);
+    let jl_str = a.jcc(Cond::Eq);
     let jl_bad = a.jmp();
     a.patch_branch(jl_bad, l.panic_invalid as i64 - base as i64);
     let jl_arr_pos = a.pos();
@@ -4635,6 +4693,16 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.patch_branch(jl_obj, jl_obj_pos as i64);
     a.mov_rr(A0, T3);
     rcall!(RtLabel::MapLen);
+    a.ret();
+    let jl_bytes_pos = a.pos();
+    a.patch_branch(jl_bytes, jl_bytes_pos as i64);
+    a.mov_rr(A0, T3);
+    rcall!(RtLabel::BytesLen);
+    a.ret();
+    let jl_str_pos = a.pos();
+    a.patch_branch(jl_str, jl_str_pos as i64);
+    a.mov_rr(A0, T3);
+    rcall!(RtLabel::StrLen);
     a.ret();
 
     // ---- rt_json_display(A0=json_id) -> RET=str_id ----
@@ -4652,6 +4720,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let jd_int = a.jcc(Cond::Eq);
     a.cmp_imm(T2, 3);
     let jd_str = a.jcc(Cond::Eq);
+    a.cmp_imm(T2, 6);
+    let jd_bytes = a.jcc(Cond::Eq);
     let jd_bad = a.jmp();
     a.patch_branch(jd_bad, l.panic_invalid as i64 - base as i64);
     let jd_null_pos = a.pos();
@@ -4677,6 +4747,11 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.patch_branch(jd_str, jd_str_pos as i64);
     a.mov_rr(RET, T3);
     a.ret();
+    let jd_bytes_pos = a.pos();
+    a.patch_branch(jd_bytes, jd_bytes_pos as i64);
+    a.mov_rr(A0, T3);
+    rcall!(RtLabel::BytesDisplay);
+    a.ret();
 
     // ---- rt_json_truthy(A0=json_id) -> RET 0/1 ----
     l.json_truthy = base + a.pos();
@@ -4695,6 +4770,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let jt_str = a.jcc(Cond::Eq);
     a.cmp_imm(T2, 4);
     let jt_arr = a.jcc(Cond::Eq);
+    a.cmp_imm(T2, 6);
+    let jt_bytes = a.jcc(Cond::Eq);
     a.mov_rr(A0, T3);
     rcall!(RtLabel::MapLen);
     a.test_rr(RET, RET);
@@ -4724,6 +4801,13 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.patch_branch(jt_arr, jt_arr_pos as i64);
     a.mov_rr(A0, T3);
     rcall!(RtLabel::ListLen);
+    a.test_rr(RET, RET);
+    a.setcc(Cond::Ne, RET);
+    a.ret();
+    let jt_bytes_pos = a.pos();
+    a.patch_branch(jt_bytes, jt_bytes_pos as i64);
+    a.mov_rr(A0, T3);
+    rcall!(RtLabel::BytesLen);
     a.test_rr(RET, RET);
     a.setcc(Cond::Ne, RET);
     a.ret();
@@ -4793,14 +4877,8 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.patch_branch(jadd_str_b, jadd_str_pos as i64);
     a.mov_imm32(A0, 14);
     a.load_sp(A1, 0);
-    rcall!(RtLabel::ToStr);
-    a.store_sp(16, RET);
-    a.mov_imm32(A0, 14);
-    a.load_sp(A1, 8);
-    rcall!(RtLabel::ToStr);
-    a.mov_rr(T3, RET);
-    a.load_sp(A0, 16);
-    a.mov_rr(A1, T3);
+    a.mov_imm32(A2, 14);
+    a.load_sp(A3, 8);
     rcall!(RtLabel::Cat);
     a.mov_rr(A1, RET);
     a.mov_imm32(A0, 3);
