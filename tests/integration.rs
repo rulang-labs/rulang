@@ -2456,3 +2456,34 @@ fn main() {
     assert!(ok, "{}", err);
     assert!(vm_out.contains("line 9"), "{}", vm_out);
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生返回值槽与逃逸循环体() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = temp_file("native_return_slot.ru", r#"
+use std::io;
+fn greet(n: int) -> str { return "hi " + str(n); }
+fn main() {
+    needs { std::io }
+    var i = 0;
+    while i < 5 {
+        println(greet(i));
+        i = i + 1;
+    }
+    var acc = "";
+    for k in 0..3 {
+        acc = acc + "x";
+    }
+    println(acc + " " + greet(9));
+}
+"#);
+    let (vm_ok, vm_out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(vm_ok, "{}", err);
+    let out = root().join(".ruc").join("test").join("native_return_slot");
+    assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&out).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
+}

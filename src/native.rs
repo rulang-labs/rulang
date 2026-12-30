@@ -195,6 +195,68 @@ fn builtin(name: &str) -> Option<Builtin> {
     }
 }
 
+/// P1-4a：返回 str/bytes 且可用于「调用者返回值槽」的函数（保守逃逸分析）。
+fn native_region_safe(bc: &Bytecode, f: &Func) -> bool {
+    for ins in &f.code {
+        match ins.op {
+            OP_GSTORE | OP_INDEX_SET => return false,
+            OP_CALL => {
+                let name = match bc.consts.get(ins.b as usize) {
+                    Some(Const::Str(s)) => s.as_str(),
+                    _ => return false,
+                };
+                if bc.funcs.iter().any(|x| x.name == name) { return false; }
+                match builtin(name) {
+                    Some(b) if native_safe_builtin(b) => {}
+                    _ => return false,
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn native_safe_builtin(b: Builtin) -> bool {
+    matches!(b,
+        Builtin::Print { .. } | Builtin::ToStr | Builtin::ToBool | Builtin::ToInt
+        | Builtin::StrLen | Builtin::StrStartsWith | Builtin::StrEndsWith | Builtin::StrContains
+        | Builtin::StrFind | Builtin::StrTrim | Builtin::StrOrd | Builtin::StrChr | Builtin::StrSlice
+        | Builtin::StrCase { .. } | Builtin::StrJoin | Builtin::StrSplit | Builtin::StrReplace
+        | Builtin::StrChars
+        | Builtin::BytesFromStr | Builtin::BytesToStr | Builtin::BytesGet | Builtin::BytesSlice
+        | Builtin::BytesConcat
+        | Builtin::JsonParse | Builtin::JsonStringify
+        | Builtin::FnV1a | Builtin::Sha256 | Builtin::HexEncode | Builtin::HexDecode
+        | Builtin::Base64Encode | Builtin::Base64Decode
+        | Builtin::Abs | Builtin::Min | Builtin::Max | Builtin::Clamp | Builtin::Gcd
+        | Builtin::Pow | Builtin::Sqrt
+        | Builtin::TypeOf | Builtin::Clone | Builtin::ToIntWidth { .. }
+        | Builtin::Get | Builtin::Has | Builtin::Keys
+        | Builtin::NowMs | Builtin::NowSec | Builtin::SleepMs | Builtin::FormatUtc
+        | Builtin::Cwd | Builtin::EnvGet | Builtin::EnvAll | Builtin::IoArgs
+        | Builtin::AssertThat | Builtin::AssertEq | Builtin::AssertFail
+    )
+}
+
+fn program_uses_tasks(bc: &Bytecode) -> bool {
+    for f in &bc.funcs {
+        for ins in &f.code {
+            if ins.op != OP_CALL { continue; }
+            if let Some(Const::Str(s)) = bc.consts.get(ins.b as usize) {
+                if let Some(b) = builtin(s) {
+                    match b {
+                        Builtin::TaskSpawn | Builtin::TaskJoin | Builtin::TaskWaitAll
+                        | Builtin::TaskChan | Builtin::TaskSend | Builtin::TaskRecv => return true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 pub struct FuncTypes {
     pub param_types: Vec<Ty>,
     pub ret_type: Ty,
@@ -1672,6 +1734,8 @@ struct Gen<I: Image, A: TargetAbi, M: MachineCode> {
     globals: Vec<usize>,
     /// 每个用户函数的参数类型（用于调用点装箱动态实参）
     func_param_types: Vec<Vec<Ty>>,
+    tasks_used: bool,
+    fn_slot_str: Vec<bool>,
 }
 
 impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
@@ -1930,6 +1994,11 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                     };
                     let argc = ins.c as usize;
                     if let Some(ti) = bc.funcs.iter().position(|x| x.name == name) {
+                        if self.fn_slot_str[ti] {
+                            // 调用者预留返回值槽：把当前 (used, count) 压入区域栈作为 mark。
+                            let p = a.call();
+                            a.patch_branch(p, self.l.region_enter as i64 - base as i64);
+                        }
                         let reg_n = self.abi.reg_arg_count();
                         if argc > reg_n {
                             return Err(format!("native backend does not support function `{}` with {} arguments (register limit {})", name, argc, reg_n));
@@ -3160,6 +3229,13 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                             return Err("native backend return value type does not match static analysis".to_string());
                         }
                     }
+                    if fi < self.fn_slot_str.len() && self.fn_slot_str[fi] {
+                        // 直接写入调用者预留的返回值槽（promote_str 复制到 mark 并弹栈）。
+                        a.load_base(A0, FP, ss(sp - 1));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.promote_str as i64 - base as i64);
+                        a.store_base(FP, ss(sp - 1), RET);
+                    }
                     a.load_base(RET, FP, ss(sp - 1));
                     let p = a.call(); a.patch_branch(p, self.l.leave as i64 - base as i64);
                     a.leave_frame(frame_size);
@@ -3530,6 +3606,10 @@ fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
     let l = emit_runtime::<I, A, M>(&mut img, &rt, &abi);
     let entries = vec![0usize; bc.funcs.len()];
     let func_param_types: Vec<Vec<Ty>> = analysis.funcs.iter().map(|f| f.param_types.clone()).collect();
+    let tasks_used = program_uses_tasks(bc);
+    let fn_slot_str: Vec<bool> = analysis.funcs.iter().zip(bc.funcs.iter())
+        .map(|(ft, f)| !tasks_used && matches!(ft.ret_type, Ty::Str | Ty::Bytes) && native_region_safe(bc, f))
+        .collect();
     let mut g = Gen::<I, A, M> {
         img, abi, rt, l, _mc: PhantomData, entries,
         call_fixups: Vec::new(),
@@ -3538,6 +3618,8 @@ fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
         list_cursor: 0,
         globals: analysis.globals.clone(),
         func_param_types,
+        tasks_used,
+        fn_slot_str,
     };
     for fi in 0..bc.funcs.len() {
         g.emit_fn(bc, fi, &analysis.funcs[fi])?;

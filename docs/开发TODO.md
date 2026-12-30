@@ -55,9 +55,10 @@
 - [ ] **P1-3 原生区域栈**：`native_rt` 的 arena 改为区域栈（`mark/restore`，`OFF_COUNT` 同步回滚）；`OP_REGION_ENTER/EXIT/DROP` 发射机器码。
   - 已完成：`OFF_REGION_SP` + `region_used/region_count` 数组 + `rt_region_enter/exit`；`OP_REGION_*` 机器码；`OP_DROP` 语义（arena 回滚）；单测 `native::p1_region_tests`。
   - 已完成：codegen 与 Stage 1 同步对自包含循环体发射 REGION_ENTER/EXIT（P1-4c）。
-- [ ] **P1-4 逃逸分析 / 返回值槽**：返回值由调用者提供槽位；赋给外层变量/外层容器时提升到目标区域，无法证明则诊断“不能逃逸”。
-  - 已完成：保守逃逸分析 v0（`body_isolated`：无赋值/无 return/break/continue/调用仅纯内建）→ 循环体区域化。
-  - 待做：返回值槽、逃逸提升（完整版）。
+- [x] **P1-4 逃逸分析 / 返回值槽**：返回值由调用者提供槽位；赋给外层变量/外层容器时提升到目标区域，无法证明则诊断“不能逃逸”。
+  - 已完成：保守逃逸分析 v0（`body_isolated`）→ 循环体区域化。
+  - 已完成：原生后端调用者预留返回值槽（调用 str/bytes 返回函数前 `region_enter`，被调方 `promote_str` 复制到 mark）= P1-4a；测试 `原生返回值槽与逃逸循环体`。
+  - 待做：更细的逃逸提升（外层容器场景）。
 - [x] **P1-5 所有权检查器（基础）**：move 后使用报错（`sema.rs`）、显式 `clone()` 内建、`task::send` 移动；新增测试 `所有权移动检查与显式克隆`。
   - 待做：借用检查（语言暂无借用语法）、drop 插入。
 - [ ] **P1-6 内存回归测试**：循环分配有界、容器递归 drop、返回值不泄漏、长跑 `ruc serve` 内存不增长。

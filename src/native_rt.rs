@@ -475,6 +475,8 @@ pub struct RuntimeLabels {
     /// P1：区域栈进入 / 退出。
     pub region_enter: usize,
     pub region_exit: usize,
+    /// P1-4a：调用者预留的返回值槽（str/bytes 直接写入区域 mark 处）。
+    pub promote_str: usize,
     /// rt_start 中 `call main` 的分支占位位置（img.text 内），由外层回填。
     pub main_call_patch: usize,
     /// rt_start 中 `call $init` 的分支占位位置，由外层回填。
@@ -882,6 +884,44 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     lea_data(&mut a, base, img, T2, rt.region_count_off);
     a.load_indexed(T3, T2, T0, 3);
     a.store_base(T1, OFF_COUNT as i32, T3);
+    a.store_base(T1, OFF_REGION_SP as i32, T0);
+    a.ret();
+
+    // ---- rt_promote_str(A0=id)：把返回值复制进调用者预留的返回值槽（区域 mark 处）并弹栈 ----
+    l.promote_str = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    lea_data(&mut a, base, img, T1, rt.globals_off);
+    a.load_base(T0, T1, OFF_REGION_SP as i32);
+    a.test_rr(T0, T0);
+    let promote_under = a.jcc(Cond::Eq);
+    a.patch_branch(promote_under, l.panic_invalid as i64 - base as i64);
+    a.mov_imm32(T4, 1);
+    a.sub_rr(T0, T4);
+    lea_data(&mut a, base, img, T2, rt.region_used_off);
+    a.load_indexed(T3, T2, T0, 3);
+    lea_data(&mut a, base, img, T2, rt.region_count_off);
+    a.load_indexed(T5, T2, T0, 3);
+    lea_data(&mut a, base, img, T2, rt.str_ptrs_off);
+    a.load_indexed(T6, T2, A0, 3);
+    lea_data(&mut a, base, img, T2, rt.str_lens_off);
+    a.load_indexed(T8, T2, A0, 3);
+    lea_data(&mut a, base, img, T2, rt.arena_off);
+    a.load_base(T7, T2, 0);
+    a.add_rr(T7, T3);
+    a.copy_bytes(T7, T6, T8);
+    lea_data(&mut a, base, img, T2, rt.str_ptrs_off);
+    a.store_indexed(T2, T5, 3, T7);
+    lea_data(&mut a, base, img, T2, rt.str_lens_off);
+    a.store_indexed(T2, T5, 3, T8);
+    lea_data(&mut a, base, img, T2, rt.str_caps_off);
+    a.clear_r(T4);
+    a.store_indexed(T2, T5, 3, T4);
+    a.mov_rr(RET, T5);
+    a.mov_imm32(T4, 1);
+    a.add_rr(T5, T4);
+    a.add_rr(T3, T8);
+    a.store_base(T1, OFF_USED as i32, T3);
+    a.store_base(T1, OFF_COUNT as i32, T5);
     a.store_base(T1, OFF_REGION_SP as i32, T0);
     a.ret();
 
