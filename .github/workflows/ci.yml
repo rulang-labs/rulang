@@ -77,7 +77,10 @@ jobs:
         run: cargo build --offline
 
       - name: Build AArch64 bare-metal UART example
-        run: ./target/debug/ruc build --native --target aarch64-unknown-none examples/embedded_uart.ru -o .ruc/embedded_uart.elf
+        shell: bash
+        run: |
+          mkdir -p .ruc
+          ./target/debug/ruc build --native --target aarch64-unknown-none examples/embedded_uart.ru -o .ruc/embedded_uart.elf
 
       - name: Run bare-metal ELF in QEMU
         shell: bash
