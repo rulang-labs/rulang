@@ -1617,6 +1617,13 @@ fn analyze_fn(
                     ret_ty = ret_sigs[fi];
                 }
             }
+            OP_DROP => {
+                let _ = pop(&mut st, "DROP")?;
+                push_state(next, st);
+            }
+            OP_REGION_ENTER | OP_REGION_EXIT => {
+                push_state(next, st);
+            }
             _ => return Err(format!("unknown opcode {}", ins.op)),
         }
     }
@@ -3335,6 +3342,15 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                         a.store_base(FP, ss(sp - 3), RET);
                     }
                 }
+                OP_DROP => {}
+                OP_REGION_ENTER => {
+                    let p = a.call();
+                    a.patch_branch(p, self.l.region_enter as i64 - base as i64);
+                }
+                OP_REGION_EXIT => {
+                    let p = a.call();
+                    a.patch_branch(p, self.l.region_exit as i64 - base as i64);
+                }
                 _ => return Err(format!("native backend does not implement opcode {}", Instr::mnemonic(ins.op))),
             }
             self.pc_offsets.insert((f.name.clone(), pc), pc_off);
@@ -3549,5 +3565,101 @@ pub fn compile_target(bc: &Bytecode, target: Target) -> Result<Vec<u8>, String> 
             compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi, crate::native_rt::MAX_STR),
         Target::Aarch64None =>
             compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi, crate::native_rt::MAX_STR_BARE),
+    }
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod p1_region_tests {
+    use super::*;
+    use crate::bc::{Bytecode, Const, Func};
+    use crate::opcode::*;
+
+    fn run_native(bc: &Bytecode) -> std::process::Output {
+        let bytes = compile_target(bc, Target::Linux).expect("native compile");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("ruc_p1_region_{}_{}.bin", std::process::id(), nanos));
+        std::fs::write(&path, &bytes).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new(&path).output().unwrap();
+        let _ = std::fs::remove_file(&path);
+        out
+    }
+
+    fn main_bc(consts: Vec<Const>, code: Vec<Instr>, local_count: u16) -> Bytecode {
+        Bytecode {
+            consts,
+            funcs: vec![Func {
+                name: "main".to_string(),
+                name_const_idx: 0,
+                param_count: 0,
+                local_count,
+                code,
+                effects: Vec::new(),
+            }],
+            entry: 0,
+        }
+    }
+
+    #[test]
+    fn native_region_enter_exit_balanced() {
+        let bc = main_bc(
+            vec![Const::Str("main".to_string())],
+            vec![
+                Instr::new(OP_REGION_ENTER, 0, 0, 0),
+                Instr::new(OP_REGION_EXIT, 0, 0, 0),
+                Instr::new(OP_PUSH_UNIT, 0, 0, 0),
+                Instr::new(OP_RET, 0, 0, 0),
+            ],
+            0,
+        );
+        let out = run_native(&bc);
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn native_region_exit_without_enter_fails() {
+        let bc = main_bc(
+            vec![Const::Str("main".to_string())],
+            vec![
+                Instr::new(OP_REGION_EXIT, 0, 0, 0),
+                Instr::new(OP_PUSH_UNIT, 0, 0, 0),
+                Instr::new(OP_RET, 0, 0, 0),
+            ],
+            0,
+        );
+        let out = run_native(&bc);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("runtime error"));
+    }
+
+    #[test]
+    fn native_region_exit_rolls_back_allocations() {
+        // 在区域内拼接出字符串；退出区域后材质区已回滚，再用该 id 会被守卫拒绝。
+        let bc = main_bc(
+            vec![
+                Const::Str("main".to_string()),
+                Const::Str("ab".to_string()),
+                Const::Str("cd".to_string()),
+            ],
+            vec![
+                Instr::new(OP_PUSH_CONST, 0, 1, 0),
+                Instr::new(OP_PUSH_CONST, 0, 2, 0),
+                Instr::new(OP_REGION_ENTER, 0, 0, 0),
+                Instr::new(OP_ADD, 0, 0, 0),
+                Instr::new(OP_STORE, 0, 0, 0),
+                Instr::new(OP_REGION_EXIT, 0, 0, 0),
+                Instr::new(OP_LOAD, 0, 0, 0),
+                Instr::new(OP_LEN, 0, 0, 0),
+                Instr::new(OP_POP, 0, 0, 0),
+                Instr::new(OP_PUSH_UNIT, 0, 0, 0),
+                Instr::new(OP_RET, 0, 0, 0),
+            ],
+            1,
+        );
+        let out = run_native(&bc);
+        assert!(!out.status.success(), "stale id after region exit must be rejected");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("runtime error"));
     }
 }

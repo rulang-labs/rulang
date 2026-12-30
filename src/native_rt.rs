@@ -46,6 +46,10 @@ pub const OFF_TASK_ENTRY_OFFSET: i16 = 128;
 pub const OFF_ARENA_CAP: i16 = 136;
 /// 字符串表实际槽位数，由 `RuntimeLayout::new` 按目标写入。
 pub const OFF_STR_LIMIT: i16 = 144;
+/// P1：区域栈当前深度（`region_used` / `region_count` 索引）。
+pub const OFF_REGION_SP: i16 = 152;
+/// P1：区域栈最大深度（作用域嵌套上限）。
+pub const REGION_DEPTH: i64 = 4096;
 
 /// 预置字符串 ID。
 pub const STR_TRUE: i64 = 0;
@@ -308,6 +312,9 @@ pub struct RuntimeLayout {
     pub msg_invalid: (usize, i64),
     pub msg_task_missing: (usize, i64),
     pub msg_task_joined: (usize, i64),
+    /// P1：区域栈（used / count 两张并行数组，按深度索引）。
+    pub region_used_off: usize,
+    pub region_count_off: usize,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -465,6 +472,9 @@ pub struct RuntimeLabels {
     pub task_chan: usize,
     pub task_send: usize,
     pub task_recv: usize,
+    /// P1：区域栈进入 / 退出。
+    pub region_enter: usize,
+    pub region_exit: usize,
     /// rt_start 中 `call main` 的分支占位位置（img.text 内），由外层回填。
     pub main_call_patch: usize,
     /// rt_start 中 `call $init` 的分支占位位置，由外层回填。
@@ -534,7 +544,7 @@ impl RuntimeLayout {
 
         let str_table = str_limit as usize;
         let globals_off = img.add_u64_slot();
-        for _ in 0..18 { img.add_u64_slot(); }
+        for _ in 0..19 { img.add_u64_slot(); }
         // 静态字符串已占用 ID 0..N，运行时新建字符串必须从 N 起编号，避免覆盖静态表项。
         let count_off = globals_off + OFF_COUNT as usize;
         img.data_mut()[count_off..count_off + 8].copy_from_slice(&(total_count as u64).to_le_bytes());
@@ -564,6 +574,8 @@ impl RuntimeLayout {
         let fs_path_off = img.add_data(&[0u8; 4096]);
         let file_buf_off = img.add_data(&[0u8; 32768]);
         let dir_buf_off = img.add_data(&[0u8; 4096]);
+        let region_used_off = img.add_data(&vec![0u8; (REGION_DEPTH as usize) * 8]);
+        let region_count_off = img.add_data(&vec![0u8; (REGION_DEPTH as usize) * 8]);
         let user_globals_off = img.align_data(8);
         if global_count > 0 {
             let bytes = img.add_data(&vec![0u8; global_count * 8]);
@@ -640,6 +652,8 @@ impl RuntimeLayout {
             msg_overflow, msg_div0, msg_depth, msg_str_cap, msg_arena_cap, msg_assert, msg_invalid,
             msg_task_missing,
             msg_task_joined,
+            region_used_off,
+            region_count_off,
         })
     }
 }
@@ -834,6 +848,41 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     l.leave = base + a.pos();
     lea_data(&mut a, base, img, T1, rt.globals_off);
     a.dec_mem_disp8(T1, OFF_DEPTH);
+    a.ret();
+
+    // ---- rt_region_enter / rt_region_exit：区域栈（(used, count) mark/restore） ----
+    l.region_enter = base + a.pos();
+    lea_data(&mut a, base, img, T1, rt.globals_off);
+    a.load_base(T0, T1, OFF_REGION_SP as i32);
+    a.cmp_imm(T0, REGION_DEPTH as i32);
+    let region_full = a.jcc(Cond::Uge);
+    a.patch_branch(region_full, l.panic_invalid as i64 - base as i64);
+    lea_data(&mut a, base, img, T2, rt.region_used_off);
+    a.load_base(T3, T1, OFF_USED as i32);
+    a.store_indexed(T2, T0, 3, T3);
+    lea_data(&mut a, base, img, T2, rt.region_count_off);
+    a.load_base(T3, T1, OFF_COUNT as i32);
+    a.store_indexed(T2, T0, 3, T3);
+    a.mov_imm32(T4, 1);
+    a.add_rr(T0, T4);
+    a.store_base(T1, OFF_REGION_SP as i32, T0);
+    a.ret();
+
+    l.region_exit = base + a.pos();
+    lea_data(&mut a, base, img, T1, rt.globals_off);
+    a.load_base(T0, T1, OFF_REGION_SP as i32);
+    a.test_rr(T0, T0);
+    let region_under = a.jcc(Cond::Eq);
+    a.patch_branch(region_under, l.panic_invalid as i64 - base as i64);
+    a.mov_imm32(T4, 1);
+    a.sub_rr(T0, T4);
+    lea_data(&mut a, base, img, T2, rt.region_used_off);
+    a.load_indexed(T3, T2, T0, 3);
+    a.store_base(T1, OFF_USED as i32, T3);
+    lea_data(&mut a, base, img, T2, rt.region_count_off);
+    a.load_indexed(T3, T2, T0, 3);
+    a.store_base(T1, OFF_COUNT as i32, T3);
+    a.store_base(T1, OFF_REGION_SP as i32, T0);
     a.ret();
 
     // ---- rt_to_str(A0=tag, A1=val) -> RET=str_id ----

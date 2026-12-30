@@ -1923,7 +1923,8 @@ fn opcode_name(op: int) -> str {
         "EQ", "NE", "LT", "LE", "GT", "GE", "NOT",
         "INDEX", "INDEX_SET", "LEN",
         "JMP", "JMP_FALSE", "JMP_TRUE", "CALL", "RET",
-        "MAKE_LIST", "MAKE_MAP", "PUSH_TRUE", "PUSH_FALSE", "PUSH_UNIT", "RANGE"
+        "MAKE_LIST", "MAKE_MAP", "PUSH_TRUE", "PUSH_FALSE", "PUSH_UNIT", "RANGE",
+        "TRY", "DROP", "REGION_ENTER", "REGION_EXIT"
     ];
     if op >= 0 && op < len(names) { return get(names, op); }
     return "UNKNOWN";

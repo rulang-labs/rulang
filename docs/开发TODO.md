@@ -13,7 +13,7 @@
 - [x] **P0-2** 原生运行时查表前统一补 `id < count` 检查。（`guard_id` + 88 处入口守卫）
 - [x] **P0-3** `.rubc` 加载器完整校验（不信任输入文件）。（`Bytecode::validate` + 拒绝测试）
 - [x] **P0-4** 随机程序差分 fuzz 骨架（VM ↔ 原生）。（16 个随机程序差分测试）
-- [x] **P1-2** 待做：`OP_DROP` / `OP_REGION_ENTER` / `OP_REGION_EXIT` 在 Stage 0 与 Stage 1 同步登记。
+- [x] **P1-1** `OP_DROP` / `OP_REGION_ENTER` / `OP_REGION_EXIT` 在 Stage 0 与 Stage 1 同步登记（已完成）。
 
 ---
 
@@ -47,10 +47,13 @@
 ## P1 内存模型一步到位（核心）
 
 - [x] **P1-0 规范定稿**：`docs/系统语言与内存模型.md`。
-- [ ] **P1-1 IR 预留**：`src/opcode.rs` 新增 `OP_DROP=36`、`OP_REGION_ENTER=37`、`OP_REGION_EXIT=38`；`bootstrap/stage1/main.ru` 同步；更新 `OP_MAX` 与名称表、文档。
+- [x] **P1-1 IR 预留**：`src/opcode.rs` 新增 `OP_DROP=36`、`OP_REGION_ENTER=37`、`OP_REGION_EXIT=38`；`bootstrap/stage1/main.ru` 同步；更新 `OP_MAX` 与名称表、文档。
 - [ ] **P1-2 VM 区域栈 + drop**：VM 值改为所有权语义（去掉 `Rc<RefCell>` 共享别名）；块/循环/函数调用压 mark，退出回滚；`OP_DROP` 递归释放容器。
-  - 验收：循环内 `used` 有界；move 后使用报错；VM 与原生输出一致。
+  - 已完成：`region_stack` + `REGION_ENTER/EXIT` + `OP_DROP` 基础（`src/vm.rs`，单测 `p1_region_tests`）。
+  - 待做：去掉 `Rc<RefCell>` 别名共享的所有权语义、`?`/Option/Result 所有权。
 - [ ] **P1-3 原生区域栈**：`native_rt` 的 arena 改为区域栈（`mark/restore`，`OFF_COUNT` 同步回滚）；`OP_REGION_ENTER/EXIT/DROP` 发射机器码。
+  - 已完成：`OFF_REGION_SP` + `region_used/region_count` 数组 + `rt_region_enter/exit`；`OP_REGION_*` 机器码；`OP_DROP` 语义（arena 回滚）；单测 `native::p1_region_tests`。
+  - 待做：codegen 发射区域指令（依赖 P1-4 逃逸分析）。
 - [ ] **P1-4 逃逸分析 / 返回值槽**：返回值由调用者提供槽位；赋给外层变量/外层容器时提升到目标区域，无法证明则诊断“不能逃逸”。
 - [ ] **P1-5 所有权检查器**：move 后使用、可变别名、借用逃逸、drop 插入；`?`/Option/Result 与通道所有权转移。
 - [ ] **P1-6 内存回归测试**：循环分配有界、容器递归 drop、返回值不泄漏、长跑 `ruc serve` 内存不增长。

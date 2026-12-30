@@ -55,6 +55,8 @@ pub struct Vm {
     pub fuel_limit: u64,
     /// 消息通道注册表：与子任务共享（结构化并发下的值快照传递）
     pub channels: Arc<Mutex<ChannelTable>>,
+    /// P1：区域栈（记录每个作用域进入时的操作数栈深度 mark）。
+    pub region_stack: Vec<usize>,
 }
 
 impl Vm {
@@ -73,6 +75,7 @@ impl Vm {
             fuel: None,
             fuel_limit: 0,
             channels: Arc::new(Mutex::new(ChannelTable { next_id: 1, map: BTreeMap::new() })),
+            region_stack: Vec::new(),
         }
     }
 
@@ -260,6 +263,30 @@ impl Vm {
                     return Ok(ret);
                 }
                 self.stack.push(ret);
+                continue;
+            }
+
+            // 区域栈与 drop（P1 基础）：VM 值由 Rc 托管，回滚只需截断操作数栈。
+            if ins.op == OP_REGION_ENTER {
+                self.frames.last_mut().unwrap().pc += 1;
+                self.region_stack.push(self.stack.len());
+                continue;
+            }
+            if ins.op == OP_REGION_EXIT {
+                self.frames.last_mut().unwrap().pc += 1;
+                let mark = self.region_stack.pop()
+                    .ok_or_else(|| "region stack underflow".to_string())?;
+                if self.stack.len() < mark {
+                    return Err("region exit stack underflow".to_string());
+                }
+                self.stack.truncate(mark);
+                continue;
+            }
+            if ins.op == OP_DROP {
+                self.frames.last_mut().unwrap().pc += 1;
+                if self.stack.pop().is_none() {
+                    return Err("VM operand stack underflow on DROP".to_string());
+                }
                 continue;
             }
 
@@ -538,5 +565,68 @@ pub fn index_set(target: &Value, idx: &Value, val: &Value) -> Result<(), String>
         }
         Value::Str(_) => Err("strings are immutable and cannot be assigned by index (use bytes)".to_string()),
         _ => Err(format!("`{}` does not support indexed assignment", target.type_name())),
+    }
+}
+
+#[cfg(test)]
+mod p1_region_tests {
+    use super::*;
+    use crate::bc::{Const, Func};
+    use crate::opcode::*;
+
+    fn simple_bc(code: Vec<Instr>) -> Bytecode {
+        Bytecode {
+            consts: vec![Const::Int(1), Const::Str("main".to_string())],
+            funcs: vec![Func {
+                name: "main".to_string(),
+                name_const_idx: 1,
+                param_count: 0,
+                local_count: 0,
+                code,
+                effects: Vec::new(),
+            }],
+            entry: 0,
+        }
+    }
+
+    #[test]
+    fn region_stack_balanced_program_ok() {
+        let bc = simple_bc(vec![
+            Instr::new(OP_REGION_ENTER, 0, 0, 0),
+            Instr::new(OP_PUSH_CONST, 0, 0, 0),
+            Instr::new(OP_DROP, 0, 0, 0),
+            Instr::new(OP_REGION_EXIT, 0, 0, 0),
+            Instr::new(OP_PUSH_UNIT, 0, 0, 0),
+            Instr::new(OP_RET, 0, 0, 0),
+        ]);
+        let mut vm = Vm::new(vec![]);
+        assert!(vm.run(&bc).is_ok());
+        assert!(vm.region_stack.is_empty());
+    }
+
+    #[test]
+    fn region_exit_without_enter_errors() {
+        let bc = simple_bc(vec![
+            Instr::new(OP_REGION_EXIT, 0, 0, 0),
+            Instr::new(OP_PUSH_UNIT, 0, 0, 0),
+            Instr::new(OP_RET, 0, 0, 0),
+        ]);
+        let mut vm = Vm::new(vec![]);
+        let err = vm.run(&bc).unwrap_err();
+        assert!(err.contains("region stack underflow"), "{}", err);
+    }
+
+    #[test]
+    fn region_exit_truncates_operand_stack() {
+        let bc = simple_bc(vec![
+            Instr::new(OP_REGION_ENTER, 0, 0, 0),
+            Instr::new(OP_PUSH_CONST, 0, 0, 0),
+            Instr::new(OP_PUSH_CONST, 0, 0, 0),
+            Instr::new(OP_REGION_EXIT, 0, 0, 0),
+            Instr::new(OP_PUSH_UNIT, 0, 0, 0),
+            Instr::new(OP_RET, 0, 0, 0),
+        ]);
+        let mut vm = Vm::new(vec![]);
+        assert!(vm.run(&bc).is_ok());
     }
 }

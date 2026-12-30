@@ -45,9 +45,15 @@ pub const OP_PUSH_FALSE: u8 = 32;
 pub const OP_PUSH_UNIT: u8 = 33;
 pub const OP_RANGE: u8 = 34;       // 弹出 end、start，压入生成区间的 list
 pub const OP_TRY: u8 = 35;         // 弹出 option/result，成功时压入载荷，失败时提前返回原值
+/// P1：弹出栈顶值并执行析构（容器递归释放；arena 后端由区域回滚回收）。
+pub const OP_DROP: u8 = 36;
+/// P1：进入一个区域（压入 used/count mark）。
+pub const OP_REGION_ENTER: u8 = 37;
+/// P1：退出当前区域（恢复到 mark，批量释放该作用域分配的值）。
+pub const OP_REGION_EXIT: u8 = 38;
 
 /// 最大操作码编号，用于校验。
-pub const OP_MAX: u8 = 35;
+pub const OP_MAX: u8 = 38;
 
 /// 一条 16 字节定长指令。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -126,6 +132,9 @@ impl Instr {
             OP_PUSH_UNIT => "PUSH_UNIT",
             OP_RANGE => "RANGE",
             OP_TRY => "TRY",
+            OP_DROP => "DROP",
+            OP_REGION_ENTER => "REGION_ENTER",
+            OP_REGION_EXIT => "REGION_EXIT",
             _ => "UNKNOWN",
         }
     }
