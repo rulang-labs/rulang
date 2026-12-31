@@ -847,7 +847,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if name == "bool" || name == "std::core::to_bool" {
                 if c != 1 { panic("bool expects one argument"); }
                 let kind = take_type(stack, "any");
-                if kind != "int" && kind != "bool" { panic("native bool supports only int and bool"); }
+                if kind != "int" && kind != "bool" && kind != "str" { panic("native bool supports int, bool and str"); }
                 push(stack, "bool");
             } else if name == "print" || name == "std::io::print" || name == "println" || name == "std::io::println" {
                 if c != 1 { panic("native print/println expect one argument"); }
@@ -1440,8 +1440,15 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     if kind == "str" { add_relocation(relocations, emit_branch(code, [232]), -52); }
                     push(code, 80);
                 } else if name == "bool" || name == "std::core::to_bool" {
-                    // 非零即真：pop rax; test eax,eax; setne al; movzx eax,al; push rax
-                    emit_bytes(code, [88, 72, 133, 192, 15, 149, 192, 15, 182, 192, 80]);
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    let kind = get(type_stack, len(type_stack) - 1);
+                    if kind == "str" {
+                        // 字符串非空为真：pop rax; mov rax,[rax]（len）; test; setne al; movzx; push
+                        emit_bytes(code, [88, 72, 139, 0, 72, 133, 192, 15, 149, 192, 15, 182, 192, 80]);
+                    } else {
+                        // 非零即真：pop rax; test eax,eax; setne al; movzx eax,al; push rax
+                        emit_bytes(code, [88, 72, 133, 192, 15, 149, 192, 15, 182, 192, 80]);
+                    }
                 } else if name == "chars" || name == "std::str::chars" {
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -40);

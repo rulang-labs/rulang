@@ -116,6 +116,7 @@
   - 已完成：native_compiler 前端同步所有权 move 检查（`let y = x` / `y = x` / `free(x)` / `task::send` 后使用报 `use of moved value`）与 P2 FFI 前端（`extern "C"` 声明、`unsafe { ... }` 块、`*T` 指针类型、`#[repr(C)]`、`null_ptr`/`cstr`/`malloc`/`free` 内建、unsafe 外调用 extern 报错）；重建原生种子；测试 `原生编译器所有权与FFI前端`。
   - 已完成：`native_x64` 后端补齐 `std::time::format_utc`、`std::env::get/set/all/cwd`、`std::mmio` 与 `std::core::null_ptr/cstr/malloc/free`、`std::testing::seed`（Python seed 编译并在 Debian WSL 运行验证）；Stage 1 同步这些内建名与别名。
   - 已完成（部分）：native_x64 补齐 `std::core::to_bool`/`bool(...)` 内建（非零即真，`setne` 实现，测试 `自托管整数后端支持to_bool`）。
+  - 已完成（部分）：native_x64 的 `bool(...)` 扩展到 `str`（按长度非空判定）；测试 `自托管整数后端支持to_bool` 覆盖 `""`/`"x"`。
   - 已完成（部分）：native_x64 补齐 `std::str::upper`/`lower`（ASCII 大小写转换 helper，测试 `自托管整数后端支持upper_lower`）。
   - 待做：native_x64 其余 std 同步（`sha256`、`json` 等）；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。

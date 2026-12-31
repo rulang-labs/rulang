@@ -123,7 +123,7 @@ fn 自托管整数后端支持to_bool() {
     let src = dir.join("input.ru");
     let bc = dir.join("input.rubc");
     let elf = dir.join("out.elf");
-    fs::write(&src, "use std::io;\nfn main() {\n    needs { std::io }\n    println(str(bool(5)));\n    println(str(bool(0)));\n    println(str(bool(true)));\n}\n").unwrap();
+    fs::write(&src, "use std::io;\nfn main() {\n    needs { std::io }\n    println(str(bool(5)));\n    println(str(bool(0)));\n    println(str(bool(true)));\n    println(str(bool(\"\")));\n    println(str(bool(\"x\")));\n}\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -139,7 +139,7 @@ fn 自托管整数后端支持to_bool() {
             .args(["run-bc", bc.to_str().unwrap()]).output().unwrap();
         assert!(native.status.success());
         assert_eq!(native.stdout, reference.stdout);
-        assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "true\nfalse\ntrue");
+        assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "true\nfalse\ntrue\nfalse\ntrue");
     }
 }
 
