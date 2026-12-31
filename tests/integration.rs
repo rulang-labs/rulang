@@ -4112,3 +4112,25 @@ fn main() {
     let lines: Vec<&str> = out.lines().filter(|l| !l.contains("compiled")).collect();
     assert_eq!(lines, vec!["10", "15", "true", "20", "7"], "{}", out);
 }
+
+#[test]
+fn 中断属性语法接受() {
+    let src = temp_file("interrupt_attr.ru", r#"
+use std::io;
+
+#[interrupt]
+fn timer_irq() {
+    needs { std::io }
+    println("irq");
+}
+
+fn main() {
+    needs { std::io }
+    println("ok");
+}
+"#);
+    let (ok, out, err) = run_cli(&["check", src.to_str().unwrap()]);
+    assert!(ok, "interrupt attribute should be accepted: {}{}", out, err);
+    let (ok, _, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+}

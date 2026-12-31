@@ -74,8 +74,10 @@ impl<'a> Parser<'a> {
                 let attr = self.bump().lexeme.clone();
                 if attr == "repr(C)" {
                     // FFI 布局属性：语法接受，当前没有 struct 类型故无需附加语义
+                } else if attr == "interrupt" {
+                    // 裸机中断处理函数属性（P4-4）：语法接受，向量表由后端生成
                 } else if attr != "test" {
-                    return Err(self.err(format!("attribute `#[{}]` is not supported; only `#[test]` and `#[repr(C)]` are supported", attr)));
+                    return Err(self.err(format!("attribute `#[{}]` is not supported; only `#[test]`, `#[repr(C)]` and `#[interrupt]` are supported", attr)));
                 } else {
                     is_test = true;
                 }

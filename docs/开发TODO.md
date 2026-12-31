@@ -149,6 +149,8 @@
 - [x] **P4-3** 嵌入式 E1：定长数组静态内存布局（替换 bytes 的 arena 方案）+ 索引/写入/len/越界测试。
   - 已完成：`原生定长数组静态布局与边界检查` 覆盖静态布局、索引/写入、len 与越界检查；`examples/fixed_array.ru` 通过。
 - [ ] **P4-4** 嵌入式 E2：`#[interrupt]`、向量表、MMIO 样例与 QEMU 回归。
+  - 已完成（部分）：`#[interrupt]` 属性语法接受（`src/parser.rs`，测试 `中断属性语法接受`）。
+  - 待做：中断向量表生成、MMIO 样例工程与 QEMU 回归。
 - [ ] **P4-5** 嵌入式 E3：Cortex-M 与 RISC-V 后端；**E4**：BSP 源码层。
 
 ---
