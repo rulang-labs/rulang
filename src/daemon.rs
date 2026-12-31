@@ -43,9 +43,71 @@ pub fn fingerprint(bytes: &[u8]) -> u64 {
     h
 }
 
+/// 内存 VFS 上限：常驻服务长跑时不能无限增长（磁盘缓存另有 32MB 修剪）。
+const VFS_MAX_ENTRIES: usize = 64;
+const VFS_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+struct VfsEntry {
+    stamp: u64,
+    src: String,
+    last_used: u64,
+}
+
+/// 带上限的内存 VFS：超出条目数或总字节数时按最久未使用淘汰。
+struct Vfs {
+    entries: HashMap<String, VfsEntry>,
+    total_bytes: usize,
+    clock: u64,
+}
+
+impl Vfs {
+    fn new() -> Self {
+        Self { entries: HashMap::new(), total_bytes: 0, clock: 0 }
+    }
+
+    fn len(&self) -> usize { self.entries.len() }
+
+    /// 指纹未变则命中（并刷新 LRU 时钟）；指纹变化则丢弃旧条目。
+    fn touch(&mut self, key: &str, stamp: u64) -> Option<String> {
+        if let Some(e) = self.entries.get_mut(key) {
+            if e.stamp == stamp {
+                self.clock += 1;
+                e.last_used = self.clock;
+                return Some(e.src.clone());
+            }
+            self.total_bytes -= e.src.len();
+            self.entries.remove(key);
+        }
+        None
+    }
+
+    fn insert(&mut self, key: String, stamp: u64, src: String) {
+        self.clock += 1;
+        self.total_bytes += src.len();
+        self.entries.insert(key, VfsEntry { stamp, src, last_used: self.clock });
+        self.evict();
+    }
+
+    fn evict(&mut self) {
+        while self.entries.len() > VFS_MAX_ENTRIES || self.total_bytes > VFS_MAX_BYTES {
+            let oldest = self.entries.iter()
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => {
+                    if let Some(e) = self.entries.remove(&k) {
+                        self.total_bytes -= e.src.len();
+                    }
+                }
+                None => break,
+            }
+        }
+    }
+}
+
 pub struct Daemon {
-    /// 内存 VFS：路径 → (指纹, 源码)
-    vfs: Mutex<HashMap<String, (u64, String)>>,
+    /// 内存 VFS：路径 → (指纹, 源码)，带上限的 LRU。
+    vfs: Mutex<Vfs>,
     cache_dir: PathBuf,
     hits: AtomicU64,
     misses: AtomicU64,
@@ -56,7 +118,7 @@ impl Daemon {
         let cache_dir = PathBuf::from(".ruc").join("cache");
         fs::create_dir_all(&cache_dir).ok();
         Self {
-            vfs: Mutex::new(HashMap::new()),
+            vfs: Mutex::new(Vfs::new()),
             cache_dir,
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
@@ -64,7 +126,8 @@ impl Daemon {
     }
 
     pub fn stats(&self) -> (u64, u64, usize) {
-        (self.hits.load(Ordering::Relaxed), self.misses.load(Ordering::Relaxed), self.vfs.lock().unwrap().len())
+        (self.hits.load(Ordering::Relaxed), self.misses.load(Ordering::Relaxed),
+         self.vfs.lock().unwrap().len())
     }
 
     /// VFS 读文件：内容指纹未变则直接复用内存源码，零磁盘读取。
@@ -75,13 +138,11 @@ impl Daemon {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_nanos() as u64).unwrap_or(0);
         let mut vfs = self.vfs.lock().unwrap();
-        if let Some((old_stamp, src)) = vfs.get(&key) {
-            if *old_stamp == stamp {
-                return Ok(src.clone());
-            }
+        if let Some(src) = vfs.touch(&key, stamp) {
+            return Ok(src);
         }
         let src = fs::read_to_string(path).map_err(|e| format!("failed to read `{}`: {}", key, e))?;
-        vfs.insert(key, (stamp, src.clone()));
+        vfs.insert(key, stamp, src.clone());
         Ok(src)
     }
 
@@ -236,4 +297,65 @@ pub struct BatchReport {
     pub cache_hits: u64,
     pub elapsed_ms: u64,
     pub threads: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ruc_daemon_{}_{}", name, std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn vfs_entries_are_bounded() {
+        let daemon = Daemon::new();
+        let dir = temp_dir("entries");
+        for i in 0..(VFS_MAX_ENTRIES * 3) {
+            let p = dir.join(format!("f{}.ru", i));
+            fs::write(&p, "fn main() {}\n").unwrap();
+            daemon.load(&p).unwrap();
+        }
+        let (_, _, vfs_len) = daemon.stats();
+        assert!(vfs_len <= VFS_MAX_ENTRIES, "vfs entries must stay bounded, got {}", vfs_len);
+        assert!(vfs_len > 0, "vfs should still hold recent entries");
+        for i in 0..(VFS_MAX_ENTRIES * 3) {
+            let _ = fs::remove_file(dir.join(format!("f{}.ru", i)));
+        }
+        let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn vfs_bytes_are_bounded() {
+        let daemon = Daemon::new();
+        let dir = temp_dir("bytes");
+        let payload = "x".repeat(200 * 1024);
+        for i in 0..40 {
+            let p = dir.join(format!("big{}.ru", i));
+            fs::write(&p, &payload).unwrap();
+            daemon.load(&p).unwrap();
+        }
+        let total = daemon.vfs.lock().unwrap().total_bytes;
+        assert!(total <= VFS_MAX_BYTES, "vfs bytes must stay bounded, got {}", total);
+        for i in 0..40 {
+            let _ = fs::remove_file(dir.join(format!("big{}.ru", i)));
+        }
+        let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn vfs_reload_same_file_is_a_hit() {
+        let daemon = Daemon::new();
+        let dir = temp_dir("hit");
+        let p = dir.join("same.ru");
+        fs::write(&p, "fn main() {}\n").unwrap();
+        daemon.load(&p).unwrap();
+        daemon.load(&p).unwrap();
+        let (_, _, vfs_len) = daemon.stats();
+        assert_eq!(vfs_len, 1, "reloading the same file must not create duplicate entries");
+        let _ = fs::remove_file(&p);
+        let _ = fs::remove_dir(&dir);
+    }
 }

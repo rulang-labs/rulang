@@ -66,7 +66,8 @@
 - [ ] **P1-6 内存回归测试**：循环分配有界、容器递归 drop、返回值不泄漏、长跑 `ruc serve` 内存不增长。
   - 已完成：`循环体区域化与逃逸分析`（断言生成 REGION_ENTER/EXIT）。
   - 已完成：`std::testing::arena_used()` 内省（原生返回 arena 已用字节数，VM 返回 0）+ 测试 `循环内存有界测量`（区域化循环 delta=0，外层累积对照组 delta>0）。
-  - 待做：容器递归 drop、返回值不泄漏、长跑 `ruc serve` 内存不增长。
+  - 已完成：长跑 `ruc serve` 内存不增长——内存 VFS 改为带上限的 LRU（64 条目 / 4 MiB，按最久未使用淘汰），单测 `vfs_entries_are_bounded` / `vfs_bytes_are_bounded` / `vfs_reload_same_file_is_a_hit`。
+  - 待做：容器递归 drop、返回值不泄漏。
 - [ ] **P1-7 去掉占位实现**：删除只增不减 arena 语义（保留 mmap 区域），更新文档与测试。
 
 ---
