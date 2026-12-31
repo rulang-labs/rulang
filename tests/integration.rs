@@ -4316,3 +4316,16 @@ fn cpu特性级别选项() {
     assert!(ok);
     assert!(out2.contains("x86-64-v3"), "{}", out2);
 }
+
+#[test]
+fn 规格与目标JSON包含cpu级别() {
+    let (ok, out, err) = run_cli(&["spec", "--json"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("\"cpu_levels\""), "spec json should list cpu levels");
+    assert!(out.contains("x86-64-v3"), "spec json should contain x86-64-v3");
+    let (ok, out2, err) = run_cli(&["targets", "--json"]);
+    assert!(ok, "{}", err);
+    assert!(out2.trim_start().starts_with('{'), "targets --json should print JSON: {}", out2);
+    assert!(out2.contains("\"cpu_levels\""), "{}", out2);
+    assert!(out2.contains("\"host\""), "{}", out2);
+}

@@ -617,7 +617,26 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_targets(_args: &[String]) -> Result<(), String> {
+fn cmd_targets(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--json") {
+        let host = native::Target::host();
+        let mut t = Vec::new();
+        for info in native::TARGETS {
+            t.push(format!(
+                "{{\"name\":\"{}\",\"arch\":\"{}\",\"format\":\"{}\",\"os\":\"{}\"}}",
+                info.name, info.arch, info.format, info.os));
+        }
+        let mut c = Vec::new();
+        for l in cpu::LEVELS {
+            let feats: Vec<String> = l.features.iter().map(|f| format!("\"{}\"", f)).collect();
+            c.push(format!(
+                "{{\"name\":\"{}\",\"arch\":\"{}\",\"features\":[{}]}}",
+                l.name, l.arch, feats.join(",")));
+        }
+        println!("{{\"host\":\"{}\",\"targets\":[{}],\"cpu_levels\":[{}]}}",
+            host.name(), t.join(","), c.join(","));
+        return Ok(());
+    }
     let host = native::Target::host();
     println!("native targets (host: {})", host.name());
     println!();

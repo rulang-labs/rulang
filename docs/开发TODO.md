@@ -143,6 +143,7 @@
 
 - [ ] **P4-1** 其余五平台（windows/macos × x86-64/arm64、linux arm64）纯 rulang 后端 + 固定种子。
   - 已完成（部分）：`--cpu <level>` 目标 CPU 特性级别（`src/cpu.rs`：x86-64/x86-64-v2/x86-64-v3、armv8-a/armv8.2-a），`ruc targets` 列出；测试 `cpu特性级别选项`。
+  - 已完成（部分）：`ruc spec --json` 与 `ruc targets --json` 输出 `cpu_levels`（测试 `规格与目标JSON包含cpu级别`）；
   - 已完成（部分）：x64 编码器 peephole——小立即数用 7 字节 `mov r64, imm32`（符号扩展）替代 10 字节 movabs（`src/x64.rs`，单测 `small_immediate_uses_imm32_form`）。
 - [x] **P4-2** WASM：`wasm32-wasi` 目标，syscall 映射 WASI import，CI 用 wasmtime 执行。
   - 已完成 WASM-1：`src/wasm.rs` 最小 wasm 模块生成器（模块头、type/import/function/memory/export/code/data 段），`ruc build --native --target wasm32-wasi` 产出 `hello world` 模块（经 `wasi_snapshot_preview1.fd_write`）；`TargetInfo.pointer_bits: 32`；测试 `wasm最小模块可生成`。

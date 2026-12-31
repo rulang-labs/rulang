@@ -67,6 +67,14 @@ pub fn json() -> String {
             if i + 1 == crate::native::TARGETS.len() { "" } else { "," }));
     }
     s.push_str("  ],\n");
+    s.push_str("  \"cpu_levels\": [\n");
+    for (i, l) in crate::cpu::LEVELS.iter().enumerate() {
+        s.push_str(&format!(
+            "    {{\"name\": {}, \"arch\": {}, \"features\": {}}}{}\n",
+            json_escape(l.name), json_escape(l.arch), json_str_list(l.features),
+            if i + 1 == crate::cpu::LEVELS.len() { "" } else { "," }));
+    }
+    s.push_str("  ],\n");
     s.push_str("  \"diagnostics\": [\n");
     for (i, info) in crate::diag::DIAGNOSTICS.iter().enumerate() {
         s.push_str(&format!(
