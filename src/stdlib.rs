@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::env as std_env;
 use std::fs as std_fs;
 use std::io::{self, Read, Write};
@@ -173,10 +174,9 @@ pub fn builtin_arities() -> HashMap<String, (usize, usize)> {
 
 /// 把短别名还原为 `std::<模块>::<函数>` 规范名。
 pub fn canonical_name(name: &str) -> &str {
-    for (short, full) in ALIASES {
-        if *short == name { return full; }
-    }
-    name
+    static ALIAS_MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    let map = ALIAS_MAP.get_or_init(|| ALIASES.iter().copied().collect());
+    map.get(name).copied().unwrap_or(name)
 }
 
 fn width_checked_int(v: &Value, lo: i64, hi: i64) -> Result<Value, String> {
@@ -191,7 +191,11 @@ fn width_checked_int(v: &Value, lo: i64, hi: i64) -> Result<Value, String> {
 pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, String> {
     let name = canonical_name(name);
     // 参数个数防御性校验（正常已由 sema 检查）
-    if let Some(&(_, min, max)) = BUILTIN_SPECS.iter().find(|(n, _, _)| *n == name) {
+    static SPEC_MAP: OnceLock<HashMap<&'static str, (usize, usize)>> = OnceLock::new();
+    let specs = SPEC_MAP.get_or_init(|| {
+        BUILTIN_SPECS.iter().map(|(n, min, max)| (*n, (*min, *max))).collect()
+    });
+    if let Some(&(min, max)) = specs.get(name) {
         if args.len() < min || args.len() > max {
             return Err(format!("builtin `{}` argument count mismatch", name));
         }

@@ -1,6 +1,6 @@
 //! 栈式虚拟机：执行 16B 定长 IR，调用内置标准库宿主函数。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -57,6 +57,8 @@ pub struct Vm {
     pub channels: Arc<Mutex<ChannelTable>>,
     /// P1：区域栈（记录每个作用域进入时的操作数栈深度 mark）。
     pub region_stack: Vec<usize>,
+    /// 函数名 → 函数表下标缓存，避免每次 CALL 线性扫描函数表。
+    func_index: HashMap<String, usize>,
 }
 
 impl Vm {
@@ -76,6 +78,7 @@ impl Vm {
             fuel_limit: 0,
             channels: Arc::new(Mutex::new(ChannelTable { next_id: 1, map: BTreeMap::new() })),
             region_stack: Vec::new(),
+            func_index: HashMap::new(),
         }
     }
 
@@ -139,7 +142,9 @@ impl Vm {
     /// 执行字节码：先运行全局初始化 `$init`，再运行入口函数。
     pub fn run(&mut self, bc: &Bytecode) -> Result<Value, String> {
         self.bc_snapshot = Some(bc.clone());
-        if let Some(idx) = bc.funcs.iter().position(|f| f.name == "$init") {
+        self.func_index = bc.funcs.iter().enumerate()
+            .map(|(i, f)| (f.name.clone(), i)).collect();
+        if let Some(idx) = self.func_index.get("$init").copied() {
             self.enter_func_with(bc, idx, Vec::new())?;
             self.run_loop(bc)?;
         }
@@ -192,7 +197,9 @@ impl Vm {
 
     /// 在指定函数中启动执行（供子任务使用）。
     pub fn call_function(&mut self, bc: &Bytecode, name: &str, args: Vec<Value>) -> Result<Value, String> {
-        let idx = bc.funcs.iter().position(|f| f.name == name)
+        self.func_index = bc.funcs.iter().enumerate()
+            .map(|(i, f)| (f.name.clone(), i)).collect();
+        let idx = self.func_index.get(name).copied()
             .ok_or_else(|| format!("undefined function `{}`", name))?;
         self.enter_func_with(bc, idx, args)?;
         self.run_loop(bc)
@@ -224,7 +231,7 @@ impl Vm {
             if ins.op == OP_CALL {
                 self.frames.last_mut().unwrap().pc += 1;
                 let name = match bc.consts.get(ins.b as usize) {
-                    Some(Const::Str(s)) => s.clone(),
+                    Some(Const::Str(s)) => s.as_str(),
                     _ => return Err("CALL operand is not a function name constant".to_string()),
                 };
                 let argc = ins.c as usize;
@@ -232,15 +239,17 @@ impl Vm {
                     return Err("CALL argument stack underflow".to_string());
                 }
                 let args = self.stack.split_off(self.stack.len() - argc);
-                if let Some(idx) = bc.funcs.iter().position(|f| f.name == name) {
+                if let Some(&idx) = self.func_index.get(name) {
                     let depth = self.stack.len();
                     self.enter_func_with(bc, idx, args)?;
                     self.frames.last_mut().unwrap().stack_depth = depth;
                 } else {
-                    let cap = stdlib::canonical_name(&name)
-                        .split("::").take(2).collect::<Vec<_>>().join("::");
-                    self.authorize(&cap, &bc.funcs[fi].effects)?;
-                    let v = stdlib::call_builtin(self, &name, args).map_err(|e| {
+                    if self.allowed_caps.is_some() {
+                        let cap = stdlib::canonical_name(name)
+                            .split("::").take(2).collect::<Vec<_>>().join("::");
+                        self.authorize(&cap, &bc.funcs[fi].effects)?;
+                    }
+                    let v = stdlib::call_builtin(self, name, args).map_err(|e| {
                         let chain: Vec<String> = self.frames.iter()
                             .map(|f| bc.funcs[f.func_idx].name.clone()).collect();
                         format!("call chain `{}` (calling `{}`): {}", chain.join(" -> "), name, e)
