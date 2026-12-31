@@ -15,6 +15,7 @@
 mod arm64;
 mod ast;
 mod bc;
+mod bindgen;
 mod codegen;
 mod daemon;
 mod diag;
@@ -66,6 +67,7 @@ fn usage() {
     println!("  ruc remote <file.ru> [--port 7878]                                  request remote compilation");
     println!("  ruc bench <directory> [--threads 8]                                 benchmark parallel compilation");
     println!("  ruc new <project-name>                                              create a project");
+    println!("  ruc bindgen <header.h> [-o out.ru]                                   generate extern C bindings");
     println!("  ruc self-host [--native]                                            verify compiler fixed point");
 }
 
@@ -95,6 +97,7 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<(), String> {
         "remote" => cmd_remote(args),
         "bench" => cmd_bench(args),
         "new" => cmd_new(args),
+        "bindgen" => cmd_bindgen(args),
         "self-host" => cmd_self_host(args),
         "targets" => cmd_targets(args),
         "spec" => cmd_spec(args),
@@ -527,6 +530,36 @@ fn cmd_doc(args: &[String]) -> Result<(), String> {
         let title = Path::new(file).file_name().map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| file.to_string());
         print!("{}", doc::to_markdown(&title, &items));
+    }
+    Ok(())
+}
+
+fn cmd_bindgen(args: &[String]) -> Result<(), String> {
+    let mut header = None;
+    let mut out_path = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--output" => {
+                i += 1;
+                out_path = Some(args.get(i).ok_or("-o requires a path")?.clone());
+            }
+            a if a.starts_with('-') => return Err(format!("unknown bindgen option `{}`", a)),
+            a => {
+                if header.is_some() { return Err("bindgen accepts one header file".to_string()); }
+                header = Some(a.to_string());
+            }
+        }
+        i += 1;
+    }
+    let header = header.ok_or("usage: ruc bindgen <header.h> [-o out.ru]")?;
+    let text = fs::read_to_string(&header).map_err(|e| format!("failed to read `{}`: {}", header, e))?;
+    let generated = bindgen::generate(&text);
+    if let Some(out) = out_path {
+        fs::write(&out, generated).map_err(|e| format!("failed to write `{}`: {}", out, e))?;
+        println!("generated {}", out);
+    } else {
+        print!("{}", generated);
     }
     Ok(())
 }

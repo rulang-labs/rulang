@@ -703,6 +703,32 @@ fn main() {
 }
 
 #[test]
+fn c头文件bindgen() {
+    let header = temp_file("sample.h", r#"
+/* sample */
+#include <stddef.h>
+int abs(int x);
+size_t strlen(const char *s);
+void puts(const char *s);
+bool is_ready(void);
+void *malloc(size_t n);
+void free(void *p);
+typedef struct { int a; } Foo;
+"#);
+    let out = root().join(".ruc").join("test").join("bindings.ru");
+    let (ok, _, err) = run_cli(&["bindgen", header.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let text = fs::read_to_string(&out).unwrap();
+    assert!(text.contains("fn abs(x: int) -> int;"), "{}", text);
+    assert!(text.contains("fn strlen(s: str) -> int;"), "{}", text);
+    assert!(text.contains("fn puts(s: str) -> unit;"), "{}", text);
+    assert!(text.contains("fn malloc(n: int) -> *unit;"), "{}", text);
+    assert!(!text.contains("typedef"), "{}", text);
+    let (ok, _, err) = run_cli(&["check", out.to_str().unwrap()]);
+    assert!(ok, "generated bindings should check: {}", err);
+}
+
+#[test]
 fn null_ptr内建() {
     let src = temp_file("null_ptr.ru", r#"
 use std::io;

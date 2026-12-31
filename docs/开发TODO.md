@@ -86,7 +86,8 @@
   - 说明：第三方包不能声明 FFI 的约束将在包管理器（P5）落地后统一执行。
 - [ ] **P2-3 原生代码生成**：C ABI 调用约定（x86-64 SysV/Win64、AArch64 AAPCS）；外部函数调用（PLT/GOT 或导入表）。
 - [ ] **P2-4 链接**：Linux ELF 动态链接（先做 x86-64）、静态 `.a`；Windows PE 导入表；macOS dyld。
-- [ ] **P2-5 bindgen**：C 头文件 → rulang `extern` 源码（开发期工具，生成物纯 rulang）。
+- [x] **P2-5 bindgen**：C 头文件 → rulang `extern` 源码（开发期工具，生成物纯 rulang）。
+  - 已完成 `ruc bindgen <header.h> [-o out.ru]`：解析函数原型，支持 int/long/short/size_t→int、char*→str、void*→*unit、void→unit、bool→bool；跳过宏、typedef、结构体与内联函数。测试 `c头文件bindgen`。
 - [x] **P2-6 安全封装**：raw/safe 双层；C 内存 `owned`/`borrowed` 规则；`cstr` 转换。
   - 已完成：`str` → C 串转换（`rt_cstr`，extern 调用的 str 参数自动转换）。
   - 已完成：显式 `cstr(str) -> *unit` 内建（VM 返回原串，原生返回 NUL 结尾 C 串指针）；测试 `cstr显式转换`、`extern指针参数与cstr转换`。
