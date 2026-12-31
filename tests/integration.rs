@@ -897,6 +897,29 @@ fn main() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器所有权与FFI前端() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+
+    let moved = temp_file("nc_moved.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    let xs = [1, 2];\n    let ys = xs;\n    println(str(len(xs)));\n}\n");
+    let out = Command::new(&seed).current_dir(root()).args(["check", moved.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success(), "native compiler should reject use of moved value");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("use of moved value"), "{}", text);
+
+    let outside = temp_file("nc_extern_outside.ru", "extern \"C\" {\n    fn abs(x: int) -> int;\n}\nfn main() {\n    let x = abs(-1);\n}\n");
+    let out = Command::new(&seed).current_dir(root()).args(["check", outside.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success(), "native compiler should reject extern call outside unsafe");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("unsafe"), "{}", text);
+
+    let inside = temp_file("nc_extern_inside.ru", "extern \"C\" {\n    fn abs(x: int) -> int;\n}\nfn main() {\n    unsafe {\n        let x = abs(-1);\n    }\n}\n");
+    let out = Command::new(&seed).current_dir(root()).args(["check", inside.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
 fn 目标平台矩阵() {
     let (ok, out, err) = run_cli(&["targets"]);
     assert!(ok, "ruc targets 失败：{}", err);

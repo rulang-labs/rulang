@@ -529,6 +529,7 @@ fn is_array_type(t: str) -> bool {
 }
 
 fn known_type(t: str) -> bool {
+    if starts_with(t, "*") { return known_type(slice(t, 1, len(t))); }
     if is_array_type(t) {
         let parts = split(slice(t, 1, len(t) - 1), ";");
         if len(parts) != 2 { return false; }
@@ -725,7 +726,9 @@ fn init_builtins() -> map {
         ["std::result::ok", 1, 1], ["std::result::err", 1, 1],
         ["std::result::is_ok", 1, 1], ["std::result::is_err", 1, 1],
         ["std::result::unwrap", 1, 1], ["std::result::unwrap_or", 2, 2],
-        ["std::result::unwrap_err", 1, 1]
+        ["std::result::unwrap_err", 1, 1],
+        ["std::core::null_ptr", 0, 0], ["std::core::cstr", 1, 1],
+        ["std::core::malloc", 1, 1], ["std::core::free", 1, 1]
     ];
     for sp in specs {
         set(m, get(sp, 0), {"min": get(sp, 1), "max": get(sp, 2)});
@@ -776,7 +779,9 @@ fn init_builtins() -> map {
         ["mmio_read16", "std::mmio::read16"], ["mmio_write16", "std::mmio::write16"],
         ["i8", "std::core::to_i8"], ["i16", "std::core::to_i16"], ["i32", "std::core::to_i32"],
         ["u8", "std::core::to_u8"], ["u16", "std::core::to_u16"], ["u32", "std::core::to_u32"],
-        ["i64", "std::core::to_i64"], ["u64", "std::core::to_u64"]
+        ["i64", "std::core::to_i64"], ["u64", "std::core::to_u64"],
+        ["null_ptr", "std::core::null_ptr"], ["cstr", "std::core::cstr"],
+        ["malloc", "std::core::malloc"], ["free", "std::core::free"]
     ];
     for al in aliases {
         let full = get(al, 1);
@@ -880,6 +885,11 @@ fn expect_ident_as(st: map, expected: str) -> str {
 }
 
 fn parse_type_name(st: map) -> str {
+    var prefix = "";
+    while at_op(st, "*") {
+        bump(st);
+        prefix = prefix + "*";
+    }
     if at_op(st, "[") {
         bump(st);
         let elem = expect_ident_as(st, "type name");
@@ -890,9 +900,9 @@ fn parse_type_name(st: map) -> str {
         }
         let len = get(bump(st), "t");
         expect_op(st, "]");
-        return "[" + elem + ";" + len + "]";
+        return prefix + "[" + elem + ";" + len + "]";
     }
-    return expect_ident_as(st, "type name");
+    return prefix + expect_ident_as(st, "type name");
 }
 
 fn parse_path_name(st: map) -> str {
@@ -1044,6 +1054,10 @@ fn compile_expr(st: map, min_prec: int) -> str {
 }
 
 fn compile_var_load(st: map, name: str, at: int) -> str {
+    let moved = get(st, "moved");
+    if has(moved, name) {
+        add_diag(st, at, "use of moved value `" + name + "` (use clone() to make an independent copy)");
+    }
     let slot = find_local(st, name);
     if slot >= 0 {
         emit(st, 2, slot, 0, 0);
@@ -1058,6 +1072,20 @@ fn compile_var_load(st: map, name: str, at: int) -> str {
         add_diag(st, at, "undefined variable `" + name + "`");
     }
     return ty;
+}
+
+// 拥有所有权的类型（赋值即 move）。与 Stage 0 sema::is_owned_type 对齐。
+fn is_owned_type(t: str) -> bool {
+    if t == "bytes" || t == "list" || t == "map" { return true; }
+    return starts_with(t, "[") && ends_with(t, "]");
+}
+
+// 表达式区间只有一个标识符时返回该名字，否则返回空串。
+fn single_ident(st: map, start: int, end: int) -> str {
+    if end - start != 1 { return ""; }
+    let tk = get(get(st, "toks"), start);
+    if get(tk, "k") != 1 { return ""; }
+    return get(tk, "t");
 }
 
 fn compile_prefix(st: map) -> str {
@@ -1137,6 +1165,9 @@ fn compile_prefix(st: map) -> str {
             }
             expect_op(st, ")");
             let resolved = resolve_callee(st, name);
+            if has(get(st, "extern_funcs"), resolved) && get(st, "unsafe_depth") == 0 {
+                add_diag(st, at, "call to extern function `" + name + "` must be inside an `unsafe` block");
+            }
             let funcs = get(st, "sema_funcs");
             if has(funcs, resolved) {
                 let f = get(funcs, resolved);
@@ -1224,6 +1255,10 @@ fn compile_var_decl(st: map, mutable: bool, is_init_global: bool, at: int) -> un
         if lit_start >= 0 {
             check_literal_width(st, lit_start, get(st, "pos"), ty, at);
             check_literal_array(st, lit_start, get(st, "pos"), ty, at);
+        }
+        let src_name = single_ident(st, lit_start, get(st, "pos"));
+        if src_name != "" && src_name != name && is_owned_type(tlookup(st, src_name)) {
+            set(get(st, "moved"), src_name, true);
         }
     } else {
         if !mutable { fail_at(st, at, "`let " + name + "` requires an initializer"); }
@@ -1411,6 +1446,19 @@ fn compile_stmt(st: map) -> unit {
         compile_var_decl(st, true, false, at);
     } else if k == 1 && t == "needs" {
         skip_needs(st);
+    } else if k == 1 && t == "unsafe" {
+        bump(st);
+        expect_op(st, "{");
+        push_scope(st);
+        push_tscope(st);
+        set(st, "unsafe_depth", get(st, "unsafe_depth") + 1);
+        while !at_op(st, "}") && kind(st) != 99 {
+            compile_stmt(st);
+        }
+        set(st, "unsafe_depth", get(st, "unsafe_depth") - 1);
+        pop_tscope(st);
+        pop_scope(st);
+        expect_op(st, "}");
     } else if k == 1 && t == "if" {
         bump(st);
         let cond_at = get(st, "pos");
@@ -1619,6 +1667,11 @@ fn compile_stmt(st: map) -> unit {
                 check_literal_width(st, lit_start, lit_end, tt, at);
                 check_literal_array(st, lit_start, lit_end, tt, at);
             }
+            let src_name = single_ident(st, lit_start, lit_end);
+            if src_name != "" && src_name != name && is_owned_type(tlookup(st, src_name)) {
+                set(get(st, "moved"), src_name, true);
+            }
+            del(get(st, "moved"), name);
             emit(st, 7, 0, 0, 0);
             let g = get(st, "globals");
             let slot = find_local(st, name);
@@ -1650,9 +1703,48 @@ fn compile_stmt(st: map) -> unit {
             emit(st, 6, 0, 0, 0);
         }
     } else {
+        let start_pos = get(st, "pos");
         compile_range(st);
         expect_op(st, ";");
+        mark_call_moves(st, start_pos);
         emit(st, 6, 0, 0, 0);
+    }
+}
+
+// free(x) 与 task::send(ch, x) 会消费 x 的所有权：标记 moved，之后再使用报错。
+fn mark_call_moves(st: map, start: int) {
+    let toks = get(st, "toks");
+    var j = start;
+    var name = "";
+    while j < len(toks) && get(get(toks, j), "k") == 1 {
+        name = get(get(toks, j), "t");
+        if j + 1 < len(toks) && get(get(toks, j + 1), "k") == 34 {
+            j = j + 2;
+        } else {
+            j = j + 1;
+            break;
+        }
+    }
+    if j >= len(toks) || get(get(toks, j), "k") != 25 { return; }
+    if name == "free" {
+        if j + 2 < len(toks) && get(get(toks, j + 1), "k") == 1 && get(get(toks, j + 2), "k") == 26 {
+            set(get(st, "moved"), get(get(toks, j + 1), "t"), true);
+        }
+        return;
+    }
+    if name == "send" {
+        var depth = 0;
+        var k = j + 1;
+        while k < len(toks) {
+            let kk = get(get(toks, k), "k");
+            if kk == 25 { depth = depth + 1; }
+            else if kk == 26 { depth = depth - 1; }
+            else if kk == 31 && depth == 0 { break; }
+            k = k + 1;
+        }
+        if k + 2 < len(toks) && get(get(toks, k + 1), "k") == 1 && get(get(toks, k + 2), "k") == 26 {
+            set(get(st, "moved"), get(get(toks, k + 1), "t"), true);
+        }
     }
 }
 
@@ -1725,12 +1817,13 @@ fn compile_fn(st: map) -> unit {
     set(st, "loops", []);
     set(st, "has_return", false);
     set(st, "cur_ret", "");
+    set(st, "moved", {});
     expect_op(st, "(");
     var params = 0;
     while !at_op(st, ")") {
         let pname = expect_ident_as(st, "parameter name");
         expect_op(st, ":");
-        let pty = expect_ident_as(st, "parameter type");
+        let pty = parse_type_name(st);
         declare_local(st, pname);
         tdeclare(st, pname, pty);
         params = params + 1;
@@ -1788,9 +1881,23 @@ fn scan_top_items(st: map) -> list {
         } else if k == 32 {
             q = q + 1;
         } else if k == 4 {
-            if t != "test" { fail_at(st, q, "attribute `#[" + t + "]` is not supported; only `#[test]` is supported"); }
+            if t != "test" && t != "repr(C)" { fail_at(st, q, "attribute `#[" + t + "]` is not supported; only `#[test]` and `#[repr(C)]` are supported"); }
             pending_test = true;
+            if t == "repr(C)" { pending_test = false; }
             q = q + 1;
+        } else if k == 1 && t == "extern" {
+            let start = q;
+            q = q + 2; // skip `extern` and the ABI string
+            var b = 0;
+            while q < len(toks) {
+                let kk = get(get(toks, q), "k");
+                if kk == 27 { b = b + 1; }
+                else if kk == 28 { b = b - 1; }
+                q = q + 1;
+                if b == 0 && kk == 28 { break; }
+            }
+            push(out, {"kind": "extern", "pos": start});
+            pending_test = false;
         } else if k == 1 && t == "use" {
             let start = q;
             q = q + 1;
@@ -1884,7 +1991,7 @@ fn collect_symbols(st: map, items: list) -> unit {
             while !at_op(st, ")") {
                 let pname = expect_ident_as(st, "parameter name");
                 expect_op(st, ":");
-                let pty = expect_ident_as(st, "parameter type");
+                let pty = parse_type_name(st);
                 if !known_type(pty) {
                     add_diag(st, at, "function `" + name + "` has parameter `" + pname + "` with unknown type `" + pty + "`");
                 }
@@ -1915,6 +2022,44 @@ fn collect_symbols(st: map, items: list) -> unit {
                 ei = ei + 1;
             }
             set(funcs, name, {"params": params, "ret": ret, "params_desc": pdesc, "effects": effs, "is_test": is_test});
+        } else if kind == "extern" {
+            set(st, "pos", get(it, "pos"));
+            let at = get(st, "pos");
+            bump(st); // extern
+            let abi = get(bump(st), "t");
+            if abi != "C" {
+                add_diag(st, at, "unsupported ABI `" + abi + "`; only \"C\" is supported");
+            }
+            expect_op(st, "{");
+            while !at_op(st, "}") && kind(st) != 99 {
+                expect_kw(st, "fn");
+                let name = expect_ident_as(st, "function name");
+                expect_op(st, "(");
+                var params = 0;
+                while !at_op(st, ")") {
+                    let pname = expect_ident_as(st, "parameter name");
+                    expect_op(st, ":");
+                    let pty = parse_type_name(st);
+                    if !known_type(pty) {
+                        add_diag(st, at, "extern function `" + name + "` has parameter `" + pname + "` with unknown type `" + pty + "`");
+                    }
+                    params = params + 1;
+                    if at_op(st, ",") { bump(st); } else { break; }
+                }
+                expect_op(st, ")");
+                var eref = "";
+                if at_op(st, "->") {
+                    bump(st);
+                    eref = parse_type_name(st);
+                    if !known_type(eref) {
+                        add_diag(st, at, "extern function `" + name + "` has unknown return type `" + eref + "`");
+                    }
+                }
+                expect_op(st, ";");
+                set(funcs, name, {"params": params, "ret": eref, "params_desc": [], "effects": [], "is_test": false});
+                set(get(st, "extern_funcs"), name, true);
+            }
+            expect_op(st, "}");
         }
         i = i + 1;
     }
@@ -5530,7 +5675,10 @@ fn make_stage_state(src: str, toks: list) -> map {
         "builtins": init_builtins(),
         "tscopes": [],
         "cur_ret": "",
-        "has_return": false
+        "has_return": false,
+        "moved": {},
+        "extern_funcs": {},
+        "unsafe_depth": 0
     };
 }
 
