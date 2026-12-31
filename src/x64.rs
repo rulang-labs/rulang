@@ -145,6 +145,15 @@ impl Asm {
 
     /// mov r64, imm64：`48 B8+rd imm64`。
     pub fn mov_r_imm64(&mut self, dst: u8, imm: u64) {
+        let signed = imm as i64;
+        if signed >= i32::MIN as i64 && signed <= i32::MAX as i64 {
+            // peephole：小立即数用 7 字节 `mov r64, imm32`（符号扩展）代替 10 字节 movabs。
+            self.buf.push(Self::rex_w(0, dst));
+            self.buf.push(0xC7);
+            self.buf.push(0xC0 | (dst & 7));
+            self.buf.extend_from_slice(&(imm as u32).to_le_bytes());
+            return;
+        }
         self.buf.push(Self::rex_w(0, dst));
         self.buf.push(0xB8 | (dst & 7));
         self.buf.extend_from_slice(&imm.to_le_bytes());
@@ -784,5 +793,22 @@ impl MachineCode for Asm {
         let rel = i32::try_from(delta).expect("native jump distance exceeds +/-2GB");
         assert!(patch + 4 <= buf.len(), "native backpatch position out of bounds");
         buf[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+}
+
+#[cfg(test)]
+mod peephole_tests {
+    use super::*;
+
+    #[test]
+    fn small_immediate_uses_imm32_form() {
+        let mut a = Asm::new();
+        a.mov_r_imm64(0, 5);
+        assert_eq!(a.buf.len(), 7, "small immediate should use 7-byte mov r64, imm32");
+        assert_eq!(a.buf[1], 0xC7);
+        let mut b = Asm::new();
+        b.mov_r_imm64(0, 0x1234_5678_9ABC);
+        assert_eq!(b.buf.len(), 10, "large immediate should stay movabs");
+        assert_eq!(b.buf[1], 0xB8);
     }
 }
