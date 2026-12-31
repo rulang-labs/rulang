@@ -314,7 +314,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let sub = a[1].as_str()?;
             let ok = match &a[0] {
                 Value::List(l) => l.borrow().iter().any(|v| v.value_eq(&a[1])),
-                Value::Map(m) => m.borrow().contains_key(&a[1].as_key()),
+                Value::Map(m) => a[1].with_key(|k| m.borrow().contains_key(k)),
                 _ => s.contains(&sub),
             };
             Ok(Value::Bool(ok))
@@ -674,7 +674,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         },
         "std::core::has" => {
             let ok = match &a[0] {
-                Value::Map(m) => m.borrow().contains_key(&a[1].as_key()),
+                Value::Map(m) => a[1].with_key(|k| m.borrow().contains_key(k)),
                 Value::List(l) => l.borrow().iter().any(|v| v.value_eq(&a[1])),
                 Value::Str(s) => s.contains(&a[1].as_str()?),
                 _ => false,

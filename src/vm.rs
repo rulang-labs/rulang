@@ -553,8 +553,7 @@ pub fn index_get(target: &Value, idx: &Value) -> Result<Value, String> {
             Ok(Value::Int(b[i as usize] as i64))
         }
         Value::Map(m) => {
-            let k = idx.as_key();
-            Ok(m.borrow().get(&k).cloned().unwrap_or(Value::Unit))
+            Ok(idx.with_key(|k| m.borrow().get(k).cloned().unwrap_or(Value::Unit)))
         }
         _ => Err(format!("`{}` does not support indexing", target.type_name())),
     }
@@ -581,7 +580,16 @@ pub fn index_set(target: &Value, idx: &Value, val: &Value) -> Result<(), String>
             Ok(())
         }
         Value::Map(m) => {
-            m.borrow_mut().insert(idx.as_key(), val.clone());
+            if let Value::Str(s) = idx {
+                let mut b = m.borrow_mut();
+                if let Some(old) = b.get_mut(s.as_str()) {
+                    *old = val.clone();
+                } else {
+                    b.insert((**s).clone(), val.clone());
+                }
+            } else {
+                m.borrow_mut().insert(idx.as_key(), val.clone());
+            }
             Ok(())
         }
         Value::Str(_) => Err("strings are immutable and cannot be assigned by index (use bytes)".to_string()),

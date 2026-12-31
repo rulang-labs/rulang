@@ -96,6 +96,14 @@ impl Value {
         }
     }
 
+    /// 以 map 键形式访问值：字符串键直接借用，避免每次查找都分配 String。
+    pub fn with_key<R>(&self, f: impl FnOnce(&str) -> R) -> R {
+        match self {
+            Value::Str(s) => f(s.as_str()),
+            other => f(&other.as_key()),
+        }
+    }
+
     /// 用于 println / str() 的人类可读表示。
     pub fn to_display(&self) -> String {
         match self {
