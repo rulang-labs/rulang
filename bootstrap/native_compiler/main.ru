@@ -3240,6 +3240,17 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 let kind = take_type(stack, "any");
                 if kind != "int" && kind != "str" && kind != "bool" { panic("native int supports only int, str, and bool"); }
                 push(stack, "int");
+            } else if name == "i8" || name == "std::core::to_i8"
+                || name == "i16" || name == "std::core::to_i16"
+                || name == "i32" || name == "std::core::to_i32"
+                || name == "i64" || name == "std::core::to_i64"
+                || name == "u8" || name == "std::core::to_u8"
+                || name == "u16" || name == "std::core::to_u16"
+                || name == "u32" || name == "std::core::to_u32"
+                || name == "u64" || name == "std::core::to_u64" {
+                if c != 1 { panic("width conversion expects one argument"); }
+                take_type(stack, "any");
+                push(stack, "int");
             } else if name == "print" || name == "std::io::print" || name == "println" || name == "std::io::println" {
                 if c != 1 { panic("native print/println expect one argument"); }
                 let kind = take_type(stack, "any");
@@ -3964,6 +3975,37 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     let kind = get(type_stack, len(type_stack) - 1);
                     push(code, 88);
                     if kind == "str" { add_relocation(relocations, emit_branch(code, [232]), -52); }
+                    push(code, 80);
+                } else if name == "i8" || name == "std::core::to_i8" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, -128, 127);
+                    push(code, 80);
+                } else if name == "i16" || name == "std::core::to_i16" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, -32768, 32767);
+                    push(code, 80);
+                } else if name == "i32" || name == "std::core::to_i32" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, -2147483648, 2147483647);
+                    push(code, 80);
+                } else if name == "i64" || name == "std::core::to_i64" {
+                    push(code, 88);
+                    push(code, 80);
+                } else if name == "u8" || name == "std::core::to_u8" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, 0, 255);
+                    push(code, 80);
+                } else if name == "u16" || name == "std::core::to_u16" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, 0, 65535);
+                    push(code, 80);
+                } else if name == "u32" || name == "std::core::to_u32" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, 0, 4294967295);
+                    push(code, 80);
+                } else if name == "u64" || name == "std::core::to_u64" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, 0, 9223372036854775807);
                     push(code, 80);
                 } else if name == "chars" || name == "std::str::chars" {
                     push(code, 88);
@@ -6091,6 +6133,18 @@ fn emit_input(code: bytes, relocations: list) -> unit {
 }
 
 // FNV-1a 64 位哈希，输出固定 16 位小写十六进制字符串。
+// 宽度转换边界检查：rax 必须在 [lo, hi] 内，否则走统一失败出口。
+fn emit_int_width_check(code: bytes, relocations: list, lo: int, hi: int) -> unit {
+    emit_bytes(code, [72, 185]);
+    write_integer(code, lo, 8);
+    emit_bytes(code, [72, 57, 200]);
+    add_relocation(relocations, emit_branch(code, [15, 140]), -2);
+    emit_bytes(code, [72, 185]);
+    write_integer(code, hi, 8);
+    emit_bytes(code, [72, 57, 200]);
+    add_relocation(relocations, emit_branch(code, [15, 143]), -2);
+}
+
 fn emit_fnv1a(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [83, 65, 84, 65, 87, 72, 187]);
     write_integer(code, -3750763034362895579, 8);

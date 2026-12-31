@@ -226,3 +226,31 @@ fn 自托管整数后端支持sha256() {
              248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
     }
 }
+
+#[test]
+fn 自托管整数后端支持宽度转换() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_width");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    let bc = dir.join("input.rubc");
+    let elf = dir.join("out.elf");
+    fs::write(&src, "use std::io;\nfn main() {\n    needs { std::io }\n    println(str(i8(-128)));\n    println(str(u8(255)));\n    println(str(i16(32767)));\n    println(str(u16(65535)));\n    println(str(i32(-2147483648)));\n    println(str(u32(4294967295)));\n    println(str(i64(42)));\n}\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "bootstrap/native_x64/main.ru", "--", bc.to_str().unwrap(), elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&elf, fs::Permissions::from_mode(0o755)).unwrap();
+        let native = Command::new(&elf).output().unwrap();
+        let reference = Command::new(env!("CARGO_BIN_EXE_ruc"))
+            .args(["run-bc", bc.to_str().unwrap()]).output().unwrap();
+        assert!(native.status.success());
+        assert_eq!(native.stdout, reference.stdout);
+        assert_eq!(String::from_utf8_lossy(&native.stdout).trim(),
+            "-128\n255\n32767\n65535\n-2147483648\n4294967295\n42");
+    }
+}

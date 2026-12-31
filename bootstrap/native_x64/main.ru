@@ -848,6 +848,16 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 if c != 1 { panic("i64 expects one argument"); }
                 take_type(stack, "int");
                 push(stack, "int");
+            } else if name == "i8" || name == "std::core::to_i8"
+                || name == "i16" || name == "std::core::to_i16"
+                || name == "i32" || name == "std::core::to_i32"
+                || name == "u8" || name == "std::core::to_u8"
+                || name == "u16" || name == "std::core::to_u16"
+                || name == "u32" || name == "std::core::to_u32"
+                || name == "u64" || name == "std::core::to_u64" {
+                if c != 1 { panic("width conversion expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "int");
             } else if name == "bool" || name == "std::core::to_bool" {
                 if c != 1 { panic("bool expects one argument"); }
                 let kind = take_type(stack, "any");
@@ -1449,6 +1459,34 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     push(code, 80);
                 } else if name == "i64" || name == "std::core::to_i64" {
                     // 恒等：int 就是 i64，无需生成指令（值已在栈上）
+                } else if name == "i8" || name == "std::core::to_i8" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, -128, 127);
+                    push(code, 80);
+                } else if name == "i16" || name == "std::core::to_i16" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, -32768, 32767);
+                    push(code, 80);
+                } else if name == "i32" || name == "std::core::to_i32" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, -2147483648, 2147483647);
+                    push(code, 80);
+                } else if name == "u8" || name == "std::core::to_u8" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, 0, 255);
+                    push(code, 80);
+                } else if name == "u16" || name == "std::core::to_u16" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, 0, 65535);
+                    push(code, 80);
+                } else if name == "u32" || name == "std::core::to_u32" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, 0, 4294967295);
+                    push(code, 80);
+                } else if name == "u64" || name == "std::core::to_u64" {
+                    push(code, 88);
+                    emit_int_width_check(code, relocations, 0, 9223372036854775807);
+                    push(code, 80);
                 } else if name == "bool" || name == "std::core::to_bool" {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
                     let kind = get(type_stack, len(type_stack) - 1);
@@ -3374,6 +3412,18 @@ fn emit_add_imm64(code: bytes, reg: int, value: int) -> unit {
     push(code, 131);
     push(code, 192 + reg % 8);
     push(code, emit_signed_byte(value));
+}
+
+// 宽度转换边界检查：rax 必须在 [lo, hi] 内，否则走统一失败出口。
+fn emit_int_width_check(code: bytes, relocations: list, lo: int, hi: int) -> unit {
+    emit_bytes(code, [72, 185]);
+    write_integer(code, lo, 8);
+    emit_bytes(code, [72, 57, 200]);
+    add_relocation(relocations, emit_branch(code, [15, 140]), -2);
+    emit_bytes(code, [72, 185]);
+    write_integer(code, hi, 8);
+    emit_bytes(code, [72, 57, 200]);
+    add_relocation(relocations, emit_branch(code, [15, 143]), -2);
 }
 
 // SHA-256：入参 rax 指向 [len][data] 字符串，返回 rax 指向 64 位小写十六进制字符串。

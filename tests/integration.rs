@@ -1281,6 +1281,31 @@ fn 原生编译器支持time_format_utc() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器支持宽度转换() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let src = temp_file("nc_width.ru",
+        "use std::io;\nfn main() {\n    needs { std::io }\n    println(str(i8(-128)));\n    println(str(u8(255)));\n    println(str(i16(32767)));\n    println(str(u16(65535)));\n    println(str(i32(-2147483648)));\n    println(str(u32(4294967295)));\n    println(str(i64(42)));\n}\n");
+    let elf = root().join(".ruc").join("test").join("nc_width.elf");
+    let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    make_executable(&elf);
+    let run = Command::new(&elf).current_dir(root()).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout),
+        "-128\n255\n32767\n65535\n-2147483648\n4294967295\n42\n");
+    let bad = temp_file("nc_width_bad.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    println(str(u8(256)));\n}\n");
+    let bad_elf = root().join(".ruc").join("test").join("nc_width_bad.elf");
+    let out = Command::new(&seed).current_dir(root()).args(["build", bad.to_str().unwrap(), "-o", bad_elf.to_str().unwrap()]).output().unwrap();
+    if out.status.success() {
+        make_executable(&bad_elf);
+        let run = Command::new(&bad_elf).current_dir(root()).output().unwrap();
+        assert!(!run.status.success(), "u8(256) 应越界失败");
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生编译器支持sha256() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
