@@ -124,6 +124,7 @@
   - 已完成（部分）：`null_ptr`/`cstr`/`malloc`/`free` 在 native_compiler 后端实现（与 native_x64 一致，bump 分配）；测试 `原生编译器支持指针与C内存内建`；重建原生种子（SHA-256 `0821f741…`）。
   - 已完成（部分）：`std::rand::int`/`std::rand::bytes` 在 native_x64 与 native_compiler 后端实现（Linux getrandom 系统调用，均匀取值与拒绝采样）；测试 `自托管整数后端支持安全随机数`、`原生编译器支持安全随机数`；重建原生种子（SHA-256 `d614b1ce…`）。
   - 已完成（部分）：`std::fs::list_dir` 在 native_x64 与 native_compiler 后端实现（getdents64 枚举，过滤 `.`/`..` 并按字节序排序，与 VM 一致）；测试 `自托管整数后端支持list_dir`；重建原生种子（SHA-256 `e93802bb…`）。
+  - 已完成（部分）：`std::json::parse`/`std::json::stringify` 在 native_x64 与 native_compiler 后端实现（动态 any 盒表示、递归下降解析、转义与 `\uXXXX` UTF-8 编码、键排序输出）；测试 `自托管整数后端支持json`；重建原生种子（SHA-256 `715c8ace…`）。
   - 待做：native_x64 其余 std 同步（`json`、`list_dir`、`net` 等）；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
   - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。

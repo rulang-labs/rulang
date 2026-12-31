@@ -3305,6 +3305,14 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 if c != 1 { panic("list_dir expects one argument"); }
                 take_type(stack, "str");
                 push(stack, "list:str");
+            } else if name == "json_parse" || name == "std::json::parse" {
+                if c != 1 { panic("json::parse expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "any");
+            } else if name == "json_stringify" || name == "std::json::stringify" {
+                if c != 1 { panic("json::stringify expects one argument"); }
+                take_type(stack, "any");
+                push(stack, "str");
             } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
                 if c != 1 { panic("hex_encode expects one argument"); }
                 let kind = take_type(stack, "any");
@@ -4214,6 +4222,21 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 } else if name == "list_dir" || name == "std::fs::list_dir" {
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -86);
+                    push(code, 80);
+                } else if name == "json_parse" || name == "std::json::parse" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -87);
+                    push(code, 80);
+                } else if name == "json_stringify" || name == "std::json::stringify" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    let kind = get(type_stack, len(type_stack) - 1);
+                    push(code, 88);
+                    if kind != "any" {
+                        emit_bytes(code, [72, 199, 193]);
+                        write_integer(code, any_tag_for(kind), 4);
+                        add_relocation(relocations, emit_branch(code, [232]), -72);
+                    }
+                    add_relocation(relocations, emit_branch(code, [232]), -88);
                     push(code, 80);
                 } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
@@ -6849,6 +6872,789 @@ fn emit_list_dir(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [195]);                                 // ret
 }
 
+// 在堆上构造一个常量字符串对象，结果放入 rax。
+fn emit_json_literal_bytes(code: bytes, relocations: list, text: str) -> unit {
+    let n = len(text);
+    let body = bytes_of(text);
+    emit_bytes(code, [77, 141, 93, 8 + n]);                  // lea r11, [r13+8+n]
+    emit_bytes(code, [77, 57, 243]);                         // cmp r11, r14
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [73, 199, 69, 0]);                      // mov qword [r13], n
+    write_integer(code, n, 4);
+    var i = 0;
+    while i < n {
+        emit_bytes(code, [65, 198, 69, 8 + i, get(body, i)]); // [r13+8+i] = byte
+        i = i + 1;
+    }
+    emit_bytes(code, [76, 137, 232]);                        // mov rax, r13
+    emit_bytes(code, [77, 137, 221]);                        // mov r13, r11
+}
+
+// JSON stringify：入参 rax 指向 16 字节 any 盒 [tag][payload]，返回 rax=JSON 文本。
+fn emit_json_stringify(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [83, 65, 84, 65, 87]);                  // push rbx; push r12; push r15
+    let entry_call = emit_branch(code, [232]);               // call json_str
+    emit_bytes(code, [65, 95, 65, 92, 91, 195]);             // pop r15; pop r12; pop rbx; ret
+
+    let json_str = len(code);
+    emit_bytes(code, [72, 139, 8, 72, 139, 80, 8]);          // mov rcx,[rax]; mov rdx,[rax+8]
+    emit_bytes(code, [72, 131, 249, 0]);                     // cmp rcx, 0
+    let j_int = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 1]);
+    let j_bool = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 2]);
+    let j_str = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 4]);
+    let j_list = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 5]);
+    let j_map = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 6]);
+    let j_null = emit_branch(code, [15, 132]);
+    add_relocation(relocations, emit_branch(code, [233]), -2);
+
+    patch_branch(code, j_int, len(code));
+    emit_bytes(code, [72, 137, 208]);                        // mov rax, rdx
+    add_relocation(relocations, emit_branch(code, [232]), -4);   // int_to_str
+    emit_bytes(code, [195]);
+
+    patch_branch(code, j_bool, len(code));
+    emit_bytes(code, [72, 137, 208]);
+    add_relocation(relocations, emit_branch(code, [232]), -8);   // bool_to_str
+    emit_bytes(code, [195]);
+
+    patch_branch(code, j_str, len(code));
+    emit_bytes(code, [72, 137, 208]);
+    let c_quote = emit_branch(code, [232]);
+    emit_bytes(code, [195]);
+
+    patch_branch(code, j_list, len(code));
+    emit_bytes(code, [72, 137, 208]);
+    let c_list = emit_branch(code, [232]);
+    emit_bytes(code, [195]);
+
+    patch_branch(code, j_map, len(code));
+    emit_bytes(code, [72, 137, 208]);
+    let c_map = emit_branch(code, [232]);
+    emit_bytes(code, [195]);
+
+    patch_branch(code, j_null, len(code));
+    emit_json_literal_bytes(code, relocations, "null");
+    emit_bytes(code, [195]);
+
+    // quote_str：入参 rax=字符串对象，返回带引号并转义的字符串对象
+    let quote_str = len(code);
+    emit_bytes(code, [83, 65, 84, 65, 87]);
+    emit_bytes(code, [72, 137, 195]);                        // mov rbx, rax
+    emit_bytes(code, [76, 139, 35]);                         // mov r12, [rbx]
+    emit_bytes(code, [76, 137, 224]);                        // mov rax, r12
+    emit_bytes(code, [72, 107, 192, 6]);                     // imul rax, rax, 6
+    emit_bytes(code, [72, 131, 192, 16]);                    // add rax, 16
+    emit_bytes(code, [77, 137, 235]);                        // mov r11, r13
+    emit_bytes(code, [73, 1, 195]);                          // add r11, rax
+    emit_bytes(code, [77, 57, 243]);                         // cmp r11, r14
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 137, 239]);                        // mov r15, r13
+    emit_bytes(code, [73, 141, 125, 8]);                     // lea rdi, [r13+8]
+    emit_bytes(code, [198, 7, 34]);                          // mov byte [rdi], '"'
+    emit_bytes(code, [72, 255, 199]);                        // inc rdi
+    emit_bytes(code, [72, 141, 115, 8]);                     // lea rsi, [rbx+8]
+    emit_bytes(code, [76, 137, 225]);                        // mov rcx, r12
+
+    let q_loop = len(code);
+    emit_bytes(code, [72, 133, 201]);                        // test rcx, rcx
+    let q_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [15, 182, 6]);                          // movzx eax, byte [rsi]
+    emit_bytes(code, [72, 255, 198]);                        // inc rsi
+    emit_bytes(code, [72, 255, 201]);                        // dec rcx
+    emit_bytes(code, [131, 248, 34]);                        // cmp eax, '"'
+    let e_quot = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 92]);                        // cmp eax, '\\'
+    let e_bs = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 10]);                        // cmp eax, '\n'
+    let e_n = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 13]);
+    let e_r = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 9]);
+    let e_t = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 32]);
+    let e_ctrl = emit_branch(code, [15, 130]);               // jb ctrl
+    emit_bytes(code, [136, 7]);                              // mov [rdi], al
+    emit_bytes(code, [72, 255, 199]);                        // inc rdi
+    let q_back = emit_branch(code, [233]);
+    patch_branch(code, q_back, q_loop);
+
+    patch_branch(code, e_quot, len(code));
+    emit_bytes(code, [176, 34]);                             // mov al, '"'
+    let e1 = emit_branch(code, [233]);
+    patch_branch(code, e_bs, len(code));
+    emit_bytes(code, [176, 92]);
+    let e2 = emit_branch(code, [233]);
+    patch_branch(code, e_n, len(code));
+    emit_bytes(code, [176, 110]);
+    let e3 = emit_branch(code, [233]);
+    patch_branch(code, e_r, len(code));
+    emit_bytes(code, [176, 114]);
+    let e4 = emit_branch(code, [233]);
+    patch_branch(code, e_t, len(code));
+    emit_bytes(code, [176, 116]);
+    let e5 = emit_branch(code, [233]);
+    let q_esc = len(code);
+    patch_branch(code, e1, q_esc);
+    patch_branch(code, e2, q_esc);
+    patch_branch(code, e3, q_esc);
+    patch_branch(code, e4, q_esc);
+    patch_branch(code, e5, q_esc);
+    emit_bytes(code, [198, 7, 92]);                          // mov byte [rdi], '\\'
+    emit_bytes(code, [72, 255, 199]);                        // inc rdi
+    emit_bytes(code, [136, 7]);                              // mov [rdi], al
+    emit_bytes(code, [72, 255, 199]);                        // inc rdi
+    let q_back2 = emit_branch(code, [233]);
+    patch_branch(code, q_back2, q_loop);
+
+    patch_branch(code, e_ctrl, len(code));
+    emit_bytes(code, [199, 7, 92, 117, 48, 48]);             // mov dword [rdi], "\u00"
+    emit_bytes(code, [72, 131, 199, 4]);                     // add rdi, 4
+    emit_bytes(code, [137, 194]);                            // mov edx, eax
+    emit_bytes(code, [193, 234, 4]);                         // shr edx, 4
+    emit_bytes(code, [131, 250, 10]);                        // cmp edx, 10
+    let hi_small = emit_branch(code, [15, 130]);
+    emit_bytes(code, [131, 194, 87]);                        // add edx, 87
+    let hi_put = emit_branch(code, [233]);
+    patch_branch(code, hi_small, len(code));
+    emit_bytes(code, [131, 194, 48]);                        // add edx, 48
+    patch_branch(code, hi_put, len(code));
+    emit_bytes(code, [136, 23]);                             // mov [rdi], dl
+    emit_bytes(code, [72, 255, 199]);
+    emit_bytes(code, [131, 224, 15]);                        // and eax, 15
+    emit_bytes(code, [137, 194]);                            // mov edx, eax
+    emit_bytes(code, [131, 250, 10]);
+    let lo_small = emit_branch(code, [15, 130]);
+    emit_bytes(code, [131, 194, 87]);
+    let lo_put = emit_branch(code, [233]);
+    patch_branch(code, lo_small, len(code));
+    emit_bytes(code, [131, 194, 48]);
+    patch_branch(code, lo_put, len(code));
+    emit_bytes(code, [136, 23]);
+    emit_bytes(code, [72, 255, 199]);
+    let q_back3 = emit_branch(code, [233]);
+    patch_branch(code, q_back3, q_loop);
+
+    patch_branch(code, q_done, len(code));
+    emit_bytes(code, [198, 7, 34]);                          // mov byte [rdi], '"'
+    emit_bytes(code, [72, 255, 199]);                        // inc rdi
+    emit_bytes(code, [72, 137, 248]);                        // mov rax, rdi
+    emit_bytes(code, [76, 41, 248]);                         // sub rax, r15
+    emit_bytes(code, [72, 131, 232, 8]);                     // sub rax, 8
+    emit_bytes(code, [73, 137, 7]);                          // mov [r15], rax
+    emit_bytes(code, [76, 137, 248]);                        // mov rax, r15
+    emit_bytes(code, [73, 137, 253]);                        // mov r13, rdi
+    emit_bytes(code, [65, 95, 65, 92, 91, 195]);
+
+    // str_list：入参 rax=列表指针
+    let str_list = len(code);
+    emit_bytes(code, [83]);                                  // push rbx
+    emit_bytes(code, [72, 131, 236, 32]);                    // sub rsp, 32
+    emit_bytes(code, [72, 137, 195]);                        // mov rbx, rax
+    emit_json_literal_bytes(code, relocations, "[");
+    emit_bytes(code, [72, 137, 4, 36]);                      // mov [rsp], rax
+    emit_bytes(code, [72, 199, 68, 36, 8, 0, 0, 0, 0]);      // mov qword [rsp+8], 0
+    let sl_loop = len(code);
+    emit_bytes(code, [72, 139, 68, 36, 8]);                  // mov rax, [rsp+8]
+    emit_bytes(code, [72, 59, 3]);                           // cmp rax, [rbx]
+    let sl_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [72, 133, 192]);                        // test rax, rax
+    let sl_nocomma = emit_branch(code, [15, 132]);
+    emit_json_literal_bytes(code, relocations, ",");
+    emit_bytes(code, [72, 137, 193]);                        // mov rcx, rax
+    emit_bytes(code, [72, 139, 4, 36]);                      // mov rax, [rsp]
+    add_relocation(relocations, emit_branch(code, [232]), -5);   // concat
+    emit_bytes(code, [72, 137, 4, 36]);
+    patch_branch(code, sl_nocomma, len(code));
+    emit_bytes(code, [72, 139, 68, 36, 8]);                  // mov rax, [rsp+8]
+    emit_bytes(code, [72, 139, 83, 16]);                     // mov rdx, [rbx+16]
+    emit_bytes(code, [72, 139, 4, 194]);                     // mov rax, [rdx+rax*8]
+    let c_str = emit_branch(code, [232]);                    // call json_str
+    emit_bytes(code, [72, 137, 193]);                        // mov rcx, rax
+    emit_bytes(code, [72, 139, 4, 36]);
+    add_relocation(relocations, emit_branch(code, [232]), -5);
+    emit_bytes(code, [72, 137, 4, 36]);
+    emit_bytes(code, [72, 131, 68, 36, 8, 1]);               // add qword [rsp+8], 1
+    let sl_back = emit_branch(code, [233]);
+    patch_branch(code, sl_back, sl_loop);
+    patch_branch(code, sl_done, len(code));
+    emit_json_literal_bytes(code, relocations, "]");
+    emit_bytes(code, [72, 137, 193]);
+    emit_bytes(code, [72, 139, 4, 36]);
+    add_relocation(relocations, emit_branch(code, [232]), -5);
+    emit_bytes(code, [72, 131, 196, 32]);
+    emit_bytes(code, [91, 195]);
+
+    // str_map：入参 rax=映射指针（键与值交替存储）
+    let str_map = len(code);
+    emit_bytes(code, [83]);
+    emit_bytes(code, [72, 131, 236, 32]);
+    emit_bytes(code, [72, 137, 195]);
+    // 按键排序：插入排序，保证与 VM 的确定性键序输出一致
+    emit_bytes(code, [76, 139, 75, 16]);                     // mov r9, [rbx+16] (arr)
+    emit_bytes(code, [76, 139, 19]);                         // mov r10, [rbx]
+    emit_bytes(code, [73, 209, 234]);                        // shr r10, 1
+    emit_bytes(code, [65, 187, 1, 0, 0, 0]);                 // mov r11d, 1
+    let sm_sort_outer = len(code);
+    emit_bytes(code, [77, 57, 211]);                         // cmp r11, r10
+    let sm_sort_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [77, 137, 220]);                        // mov r12, r11
+    let sm_sort_inner = len(code);
+    emit_bytes(code, [77, 133, 228]);                        // test r12, r12
+    let sm_sort_next = emit_branch(code, [15, 132]);
+    emit_bytes(code, [76, 137, 226]);                        // mov rdx, r12
+    emit_bytes(code, [72, 209, 226]);                        // shl rdx, 1
+    emit_bytes(code, [73, 139, 68, 209, 240]);               // mov rax, [r9+rdx*8-16]
+    emit_bytes(code, [73, 139, 12, 209]);                    // mov rcx, [r9+rdx*8]
+    add_relocation(relocations, emit_branch(code, [232]), -7);   // call str_cmp
+    emit_bytes(code, [72, 131, 248, 0]);                     // cmp rax, 0
+    let sm_no_swap = emit_branch(code, [15, 142]);           // jle next
+    emit_bytes(code, [76, 137, 226]);
+    emit_bytes(code, [72, 209, 226]);
+    emit_bytes(code, [73, 139, 68, 209, 240]);
+    emit_bytes(code, [73, 139, 12, 209]);
+    emit_bytes(code, [73, 137, 76, 209, 240]);               // mov [r9+rdx*8-16], rcx
+    emit_bytes(code, [73, 137, 4, 209]);                     // mov [r9+rdx*8], rax
+    emit_bytes(code, [73, 139, 68, 209, 248]);               // mov rax, [r9+rdx*8-8]
+    emit_bytes(code, [73, 139, 76, 209, 8]);                 // mov rcx, [r9+rdx*8+8]
+    emit_bytes(code, [73, 137, 76, 209, 248]);               // mov [r9+rdx*8-8], rcx
+    emit_bytes(code, [73, 137, 68, 209, 8]);                 // mov [r9+rdx*8+8], rax
+    emit_bytes(code, [73, 255, 204]);                        // dec r12
+    let sm_sort_back = emit_branch(code, [233]);
+    patch_branch(code, sm_sort_back, sm_sort_inner);
+    let sm_sort_next_at = len(code);
+    patch_branch(code, sm_sort_next, sm_sort_next_at);
+    patch_branch(code, sm_no_swap, sm_sort_next_at);
+    emit_bytes(code, [73, 255, 195]);                        // inc r11
+    let sm_sort_back2 = emit_branch(code, [233]);
+    patch_branch(code, sm_sort_back2, sm_sort_outer);
+    patch_branch(code, sm_sort_done, len(code));
+    emit_json_literal_bytes(code, relocations, "{");
+    emit_bytes(code, [72, 137, 4, 36]);
+    emit_bytes(code, [72, 199, 68, 36, 8, 0, 0, 0, 0]);
+    let sm_loop = len(code);
+    emit_bytes(code, [72, 139, 68, 36, 8]);                  // mov rax, [rsp+8]
+    emit_bytes(code, [72, 139, 11]);                         // mov rcx, [rbx]
+    emit_bytes(code, [72, 209, 233]);                        // shr rcx, 1
+    emit_bytes(code, [72, 57, 200]);                         // cmp rax, rcx
+    let sm_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [72, 133, 192]);
+    let sm_nocomma = emit_branch(code, [15, 132]);
+    emit_json_literal_bytes(code, relocations, ",");
+    emit_bytes(code, [72, 137, 193]);
+    emit_bytes(code, [72, 139, 4, 36]);
+    add_relocation(relocations, emit_branch(code, [232]), -5);
+    emit_bytes(code, [72, 137, 4, 36]);
+    patch_branch(code, sm_nocomma, len(code));
+    emit_bytes(code, [72, 139, 68, 36, 8]);
+    emit_bytes(code, [72, 1, 192]);                          // add rax, rax
+    emit_bytes(code, [72, 139, 83, 16]);
+    emit_bytes(code, [72, 139, 4, 194]);                     // arr[2i] = key
+    let c_q = emit_branch(code, [232]);                      // call quote_str
+    emit_bytes(code, [72, 137, 193]);
+    emit_bytes(code, [72, 139, 4, 36]);
+    add_relocation(relocations, emit_branch(code, [232]), -5);
+    emit_bytes(code, [72, 137, 4, 36]);
+    emit_json_literal_bytes(code, relocations, ":");
+    emit_bytes(code, [72, 137, 193]);
+    emit_bytes(code, [72, 139, 4, 36]);
+    add_relocation(relocations, emit_branch(code, [232]), -5);
+    emit_bytes(code, [72, 137, 4, 36]);
+    emit_bytes(code, [72, 139, 68, 36, 8]);
+    emit_bytes(code, [72, 1, 192]);
+    emit_bytes(code, [72, 255, 192]);                        // inc rax
+    emit_bytes(code, [72, 139, 83, 16]);
+    emit_bytes(code, [72, 139, 4, 194]);                     // arr[2i+1] = value box
+    let c_val = emit_branch(code, [232]);                    // call json_str
+    emit_bytes(code, [72, 137, 193]);
+    emit_bytes(code, [72, 139, 4, 36]);
+    add_relocation(relocations, emit_branch(code, [232]), -5);
+    emit_bytes(code, [72, 137, 4, 36]);
+    emit_bytes(code, [72, 131, 68, 36, 8, 1]);
+    let sm_back = emit_branch(code, [233]);
+    patch_branch(code, sm_back, sm_loop);
+    patch_branch(code, sm_done, len(code));
+    emit_json_literal_bytes(code, relocations, "}");
+    emit_bytes(code, [72, 137, 193]);
+    emit_bytes(code, [72, 139, 4, 36]);
+    add_relocation(relocations, emit_branch(code, [232]), -5);
+    emit_bytes(code, [72, 131, 196, 32]);
+    emit_bytes(code, [91, 195]);
+
+    patch_branch(code, entry_call, json_str);
+    patch_branch(code, c_quote, quote_str);
+    patch_branch(code, c_list, str_list);
+    patch_branch(code, c_map, str_map);
+    patch_branch(code, c_str, json_str);
+    patch_branch(code, c_q, quote_str);
+    patch_branch(code, c_val, json_str);
+}
+
+// JSON parse：入参 rax=字符串对象，返回 rax=16 字节 any 盒。
+fn emit_json_parse(code: bytes, relocations: list) -> unit {
+    let pending = [];
+    emit_bytes(code, [83, 65, 84, 65, 87]);                  // push rbx; push r12; push r15
+    emit_bytes(code, [72, 137, 195]);                        // mov rbx, rax
+    emit_bytes(code, [72, 131, 195, 8]);                     // add rbx, 8
+    emit_bytes(code, [76, 139, 32]);                         // mov r12, [rax]
+    emit_bytes(code, [73, 1, 220]);                          // add r12, rbx
+    push(pending, [emit_branch(code, [232]), 2]);            // call parse_value
+    push(pending, [emit_branch(code, [232]), 1]);            // call skip_ws
+    emit_bytes(code, [76, 57, 227]);                         // cmp rbx, r12
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [65, 95, 65, 92, 91, 195]);             // pop r15; pop r12; pop rbx; ret
+
+    // skip_ws
+    let skip_ws = len(code);
+    emit_bytes(code, [76, 57, 227]);
+    let sw_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [15, 182, 3]);                          // movzx eax, byte [rbx]
+    emit_bytes(code, [131, 248, 32]);                        // cmp eax, 32
+    let sw_adv = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 9]);
+    let sw_done2 = emit_branch(code, [15, 130]);
+    emit_bytes(code, [131, 248, 13]);
+    let sw_done3 = emit_branch(code, [15, 135]);
+    patch_branch(code, sw_adv, len(code));
+    emit_bytes(code, [72, 255, 195]);                        // inc rbx
+    let sw_back = emit_branch(code, [233]);
+    patch_branch(code, sw_back, skip_ws);
+    let sw_end = len(code);
+    patch_branch(code, sw_done, sw_end);
+    patch_branch(code, sw_done2, sw_end);
+    patch_branch(code, sw_done3, sw_end);
+    emit_bytes(code, [195]);                                 // ret
+
+    // parse_value
+    let parse_value = len(code);
+    push(pending, [emit_branch(code, [232]), 1]);
+    emit_bytes(code, [76, 57, 227]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [131, 248, 123]);                       // '{'
+    let pv_obj = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 91]);                        // '['
+    let pv_arr = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 34]);                        // '"'
+    let pv_str = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 116]);                       // 't'
+    let pv_true = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 102]);                       // 'f'
+    let pv_false = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 110]);                       // 'n'
+    let pv_null = emit_branch(code, [15, 132]);
+    push(pending, [emit_branch(code, [233]), 4]);            // jmp parse_number
+    patch_branch(code, pv_obj, len(code));
+    push(pending, [emit_branch(code, [233]), 6]);
+    patch_branch(code, pv_arr, len(code));
+    push(pending, [emit_branch(code, [233]), 5]);
+    patch_branch(code, pv_str, len(code));
+    push(pending, [emit_branch(code, [233]), 3]);
+    patch_branch(code, pv_true, len(code));
+    push(pending, [emit_branch(code, [233]), 7]);
+    patch_branch(code, pv_false, len(code));
+    push(pending, [emit_branch(code, [233]), 8]);
+    patch_branch(code, pv_null, len(code));
+    push(pending, [emit_branch(code, [233]), 9]);
+
+    // parse_true
+    let parse_true = len(code);
+    emit_bytes(code, [72, 141, 67, 4]);                      // lea rax, [rbx+4]
+    emit_bytes(code, [76, 57, 224]);                         // cmp rax, r12
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [129, 59, 116, 114, 117, 101]);         // cmp dword [rbx], "true"
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [72, 131, 195, 4]);                     // add rbx, 4
+    emit_bytes(code, [184, 1, 0, 0, 0]);                     // mov eax, 1
+    emit_bytes(code, [185, 1, 0, 0, 0]);                     // mov ecx, 1
+    add_relocation(relocations, emit_branch(code, [232]), -72);
+    emit_bytes(code, [195]);
+
+    // parse_false
+    let parse_false = len(code);
+    emit_bytes(code, [72, 141, 67, 5]);
+    emit_bytes(code, [76, 57, 224]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [129, 59, 102, 97, 108, 115]);          // "fals"
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [128, 123, 4, 101]);                    // cmp byte [rbx+4], 'e'
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [72, 131, 195, 5]);
+    emit_bytes(code, [49, 192]);                             // xor eax, eax
+    emit_bytes(code, [185, 1, 0, 0, 0]);
+    add_relocation(relocations, emit_branch(code, [232]), -72);
+    emit_bytes(code, [195]);
+
+    // parse_null
+    let parse_null = len(code);
+    emit_bytes(code, [72, 141, 67, 4]);
+    emit_bytes(code, [76, 57, 224]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [129, 59, 110, 117, 108, 108]);         // "null"
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [72, 131, 195, 4]);
+    emit_bytes(code, [49, 192]);
+    emit_bytes(code, [185, 6, 0, 0, 0]);
+    add_relocation(relocations, emit_branch(code, [232]), -72);
+    emit_bytes(code, [195]);
+
+    // parse_string_value
+    let parse_string_value = len(code);
+    push(pending, [emit_branch(code, [232]), 10]);
+    emit_bytes(code, [185, 2, 0, 0, 0]);                     // mov ecx, 2
+    add_relocation(relocations, emit_branch(code, [232]), -72);
+    emit_bytes(code, [195]);
+
+    // parse_string_core
+    let parse_string_core = len(code);
+    emit_bytes(code, [72, 255, 195]);                        // inc rbx
+    emit_bytes(code, [65, 87]);                              // push r15
+    emit_bytes(code, [77, 137, 239]);                        // mov r15, r13
+    emit_bytes(code, [73, 131, 197, 8]);                     // add r13, 8
+    let ps_loop = len(code);
+    emit_bytes(code, [76, 57, 227]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [72, 255, 195]);                        // inc rbx
+    emit_bytes(code, [131, 248, 34]);
+    let ps_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 92]);
+    let ps_esc = emit_branch(code, [15, 132]);
+    let ps_write = len(code);
+    emit_bytes(code, [77, 57, 245]);                         // cmp r13, r14
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [65, 136, 69, 0]);                      // mov [r13], al
+    emit_bytes(code, [73, 255, 197]);                        // inc r13
+    let ps_back = emit_branch(code, [233]);
+    patch_branch(code, ps_back, ps_loop);
+
+    patch_branch(code, ps_esc, len(code));
+    emit_bytes(code, [76, 57, 227]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [72, 255, 195]);
+    emit_bytes(code, [131, 248, 110]);                       // 'n'
+    let esc_n = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 116]);
+    let esc_t = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 114]);
+    let esc_r = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 98]);
+    let esc_b = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 102]);
+    let esc_f = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 34]);
+    let esc_quot = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 92]);
+    let esc_bs = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 47]);
+    let esc_slash = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 117]);
+    let esc_u = emit_branch(code, [15, 132]);
+    add_relocation(relocations, emit_branch(code, [233]), -2);
+
+    patch_branch(code, esc_n, len(code));
+    emit_bytes(code, [176, 10]);
+    let ee1 = emit_branch(code, [233]);
+    patch_branch(code, esc_t, len(code));
+    emit_bytes(code, [176, 9]);
+    let ee2 = emit_branch(code, [233]);
+    patch_branch(code, esc_r, len(code));
+    emit_bytes(code, [176, 13]);
+    let ee3 = emit_branch(code, [233]);
+    patch_branch(code, esc_b, len(code));
+    emit_bytes(code, [176, 8]);
+    let ee4 = emit_branch(code, [233]);
+    patch_branch(code, esc_f, len(code));
+    emit_bytes(code, [176, 12]);
+    let ee5 = emit_branch(code, [233]);
+    patch_branch(code, esc_quot, len(code));
+    emit_bytes(code, [176, 34]);
+    let ee6 = emit_branch(code, [233]);
+    patch_branch(code, esc_bs, len(code));
+    emit_bytes(code, [176, 92]);
+    let ee7 = emit_branch(code, [233]);
+    patch_branch(code, esc_slash, len(code));
+    emit_bytes(code, [176, 47]);
+    let ee8 = emit_branch(code, [233]);
+    patch_branch(code, ee1, ps_write);
+    patch_branch(code, ee2, ps_write);
+    patch_branch(code, ee3, ps_write);
+    patch_branch(code, ee4, ps_write);
+    patch_branch(code, ee5, ps_write);
+    patch_branch(code, ee6, ps_write);
+    patch_branch(code, ee7, ps_write);
+    patch_branch(code, ee8, ps_write);
+
+    patch_branch(code, esc_u, len(code));
+    emit_bytes(code, [72, 141, 67, 4]);                      // lea rax, [rbx+4]
+    emit_bytes(code, [76, 57, 224]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [69, 49, 192]);                         // xor r8d, r8d
+    emit_bytes(code, [65, 185, 4, 0, 0, 0]);                 // mov r9d, 4
+    let hexl = len(code);
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [72, 255, 195]);
+    emit_bytes(code, [131, 248, 57]);
+    let hd_digit = emit_branch(code, [15, 134]);             // jbe
+    emit_bytes(code, [131, 224, 223]);                       // and eax, ~32
+    emit_bytes(code, [131, 232, 55]);                        // sub eax, 87
+    let hd_done = emit_branch(code, [233]);
+    patch_branch(code, hd_digit, len(code));
+    emit_bytes(code, [131, 232, 48]);
+    patch_branch(code, hd_done, len(code));
+    emit_bytes(code, [65, 193, 224, 4]);                     // shl r8d, 4
+    emit_bytes(code, [65, 1, 192]);                          // add r8d, eax
+    emit_bytes(code, [65, 255, 201]);                        // dec r9d
+    let hexb = emit_branch(code, [15, 133]);
+    patch_branch(code, hexb, hexl);
+    emit_bytes(code, [65, 129, 248, 128, 0, 0, 0]);                   // cmp r8d, 128
+    let u2 = emit_branch(code, [15, 131]);
+    emit_bytes(code, [77, 57, 245]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [69, 136, 69, 0]);                      // mov [r13], r8b
+    emit_bytes(code, [73, 255, 197]);
+    let u_done1 = emit_branch(code, [233]);
+
+    patch_branch(code, u2, len(code));
+    emit_bytes(code, [65, 129, 248, 0, 8, 0, 0]);            // cmp r8d, 2048
+    let u3 = emit_branch(code, [15, 131]);
+    emit_bytes(code, [77, 57, 245]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [68, 137, 194]);                        // mov edx, r8d
+    emit_bytes(code, [193, 234, 6]);
+    emit_bytes(code, [131, 202, 192]);                       // or edx, 192
+    emit_bytes(code, [65, 136, 85, 0]);
+    emit_bytes(code, [68, 137, 194]);
+    emit_bytes(code, [131, 226, 63]);
+    emit_bytes(code, [131, 202, 128]);
+    emit_bytes(code, [65, 136, 85, 1]);
+    emit_bytes(code, [73, 131, 197, 2]);
+    let u_done2 = emit_branch(code, [233]);
+
+    patch_branch(code, u3, len(code));
+    emit_bytes(code, [65, 129, 248, 0, 0, 1, 0]);            // cmp r8d, 0x10000
+    let u4 = emit_branch(code, [15, 131]);
+    emit_bytes(code, [77, 57, 245]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [68, 137, 194]);
+    emit_bytes(code, [193, 234, 12]);
+    emit_bytes(code, [131, 202, 224]);
+    emit_bytes(code, [65, 136, 85, 0]);
+    emit_bytes(code, [68, 137, 194]);
+    emit_bytes(code, [193, 234, 6]);
+    emit_bytes(code, [131, 226, 63]);
+    emit_bytes(code, [131, 202, 128]);
+    emit_bytes(code, [65, 136, 85, 1]);
+    emit_bytes(code, [68, 137, 194]);
+    emit_bytes(code, [131, 226, 63]);
+    emit_bytes(code, [131, 202, 128]);
+    emit_bytes(code, [65, 136, 85, 2]);
+    emit_bytes(code, [73, 131, 197, 3]);
+    let u_done3 = emit_branch(code, [233]);
+
+    patch_branch(code, u4, len(code));
+    add_relocation(relocations, emit_branch(code, [233]), -2);
+
+    patch_branch(code, u_done1, ps_loop);
+    patch_branch(code, u_done2, ps_loop);
+    patch_branch(code, u_done3, ps_loop);
+
+    patch_branch(code, ps_done, len(code));
+    emit_bytes(code, [76, 137, 232]);                        // mov rax, r13
+    emit_bytes(code, [76, 41, 248]);                         // sub rax, r15
+    emit_bytes(code, [72, 131, 232, 8]);                     // sub rax, 8
+    emit_bytes(code, [73, 137, 7]);                          // mov [r15], rax
+    emit_bytes(code, [76, 137, 248]);                        // mov rax, r15
+    emit_bytes(code, [65, 95]);                              // pop r15
+    emit_bytes(code, [195]);
+
+    // parse_number
+    let parse_number = len(code);
+    emit_bytes(code, [69, 49, 192]);                         // xor r8d, r8d
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [131, 248, 45]);                        // '-'
+    let pn_digits = emit_branch(code, [15, 133]);
+    emit_bytes(code, [72, 255, 195]);
+    emit_bytes(code, [65, 184, 1, 0, 0, 0]);                 // mov r8d, 1
+    patch_branch(code, pn_digits, len(code));
+    emit_bytes(code, [69, 49, 201]);                         // xor r9d, r9d
+    emit_bytes(code, [69, 49, 210]);                         // xor r10d, r10d
+    let pn_loop = len(code);
+    emit_bytes(code, [76, 57, 227]);
+    let pn_after = emit_branch(code, [15, 131]);
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [131, 248, 48]);
+    let pn_after2 = emit_branch(code, [15, 130]);
+    emit_bytes(code, [131, 248, 57]);
+    let pn_after3 = emit_branch(code, [15, 135]);
+    emit_bytes(code, [131, 232, 48]);
+    emit_bytes(code, [77, 107, 201, 10]);                    // imul r9, r9, 10
+    emit_bytes(code, [73, 1, 193]);                          // add r9, rax
+    emit_bytes(code, [72, 255, 195]);
+    emit_bytes(code, [73, 255, 194]);                        // inc r10
+    let pn_back = emit_branch(code, [233]);
+    patch_branch(code, pn_back, pn_loop);
+    let pn_after_at = len(code);
+    patch_branch(code, pn_after, pn_after_at);
+    patch_branch(code, pn_after2, pn_after_at);
+    patch_branch(code, pn_after3, pn_after_at);
+    emit_bytes(code, [77, 133, 210]);                        // test r10, r10
+    add_relocation(relocations, emit_branch(code, [15, 132]), -2);
+    emit_bytes(code, [76, 57, 227]);
+    let pn_sign = emit_branch(code, [15, 131]);
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [131, 248, 46]);                        // '.'
+    let pn_sign2 = emit_branch(code, [15, 133]);
+    emit_bytes(code, [72, 255, 195]);
+    let pn_frac = len(code);
+    emit_bytes(code, [76, 57, 227]);
+    let pn_sign3 = emit_branch(code, [15, 131]);
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [131, 248, 48]);
+    let pn_sign4 = emit_branch(code, [15, 130]);
+    emit_bytes(code, [131, 248, 57]);
+    let pn_sign5 = emit_branch(code, [15, 135]);
+    emit_bytes(code, [72, 255, 195]);
+    let pn_frac_back = emit_branch(code, [233]);
+    patch_branch(code, pn_frac_back, pn_frac);
+    let pn_sign_at = len(code);
+    patch_branch(code, pn_sign, pn_sign_at);
+    patch_branch(code, pn_sign2, pn_sign_at);
+    patch_branch(code, pn_sign3, pn_sign_at);
+    patch_branch(code, pn_sign4, pn_sign_at);
+    patch_branch(code, pn_sign5, pn_sign_at);
+    emit_bytes(code, [77, 133, 192]);                        // test r8, r8
+    let pn_pos = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 247, 217]);                        // neg r9
+    patch_branch(code, pn_pos, len(code));
+    emit_bytes(code, [76, 137, 200]);                        // mov rax, r9
+    emit_bytes(code, [49, 201]);                             // xor ecx, ecx
+    add_relocation(relocations, emit_branch(code, [232]), -72);
+    emit_bytes(code, [195]);
+
+    // parse_array
+    let parse_array = len(code);
+    emit_bytes(code, [65, 87]);                              // push r15
+    emit_bytes(code, [72, 255, 195]);                        // inc rbx
+    emit_bytes(code, [49, 192]);
+    add_relocation(relocations, emit_branch(code, [232]), -11);
+    emit_bytes(code, [73, 137, 199]);                        // mov r15, rax
+    push(pending, [emit_branch(code, [232]), 1]);
+    emit_bytes(code, [76, 57, 227]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [131, 248, 93]);                        // ']'
+    let pa_empty = emit_branch(code, [15, 132]);
+    let pa_loop = len(code);
+    push(pending, [emit_branch(code, [232]), 2]);
+    emit_bytes(code, [65, 84]);                              // push r12
+    emit_bytes(code, [72, 137, 193]);                        // mov rcx, rax
+    emit_bytes(code, [76, 137, 248]);                        // mov rax, r15
+    add_relocation(relocations, emit_branch(code, [232]), -12);
+    emit_bytes(code, [65, 92]);                              // pop r12
+    push(pending, [emit_branch(code, [232]), 1]);
+    emit_bytes(code, [76, 57, 227]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [131, 248, 44]);                        // ','
+    let pa_comma = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 93]);
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    patch_branch(code, pa_empty, len(code));
+    emit_bytes(code, [72, 255, 195]);
+    emit_bytes(code, [76, 137, 248]);                        // mov rax, r15
+    emit_bytes(code, [185, 4, 0, 0, 0]);
+    add_relocation(relocations, emit_branch(code, [232]), -72);
+    emit_bytes(code, [65, 95]);
+    emit_bytes(code, [195]);
+    patch_branch(code, pa_comma, len(code));
+    emit_bytes(code, [72, 255, 195]);
+    let pa_comma_back = emit_branch(code, [233]);
+    patch_branch(code, pa_comma_back, pa_loop);
+
+    // parse_object
+    let parse_object = len(code);
+    emit_bytes(code, [65, 87]);                              // push r15
+    emit_bytes(code, [72, 255, 195]);
+    emit_bytes(code, [49, 192]);
+    add_relocation(relocations, emit_branch(code, [232]), -11);
+    emit_bytes(code, [73, 137, 199]);
+    push(pending, [emit_branch(code, [232]), 1]);
+    emit_bytes(code, [76, 57, 227]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [131, 248, 125]);                       // '}'
+    let po_empty = emit_branch(code, [15, 132]);
+    let po_loop = len(code);
+    push(pending, [emit_branch(code, [232]), 1]);
+    emit_bytes(code, [76, 57, 227]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [131, 248, 34]);
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    push(pending, [emit_branch(code, [232]), 10]);           // parse_string_core (key)
+    emit_bytes(code, [80]);                                  // push rax
+    push(pending, [emit_branch(code, [232]), 1]);
+    emit_bytes(code, [76, 57, 227]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [131, 248, 58]);                        // ':'
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [72, 255, 195]);                        // inc rbx
+    push(pending, [emit_branch(code, [232]), 2]);            // parse_value
+    emit_bytes(code, [89]);                                  // pop rcx (key)
+    emit_bytes(code, [72, 137, 194]);                        // mov rdx, rax (value)
+    emit_bytes(code, [76, 137, 248]);                        // mov rax, r15 (map)
+    emit_bytes(code, [65, 84]);                              // push r12
+    add_relocation(relocations, emit_branch(code, [232]), -16);
+    emit_bytes(code, [65, 92]);                              // pop r12
+    push(pending, [emit_branch(code, [232]), 1]);
+    emit_bytes(code, [76, 57, 227]);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    emit_bytes(code, [15, 182, 3]);
+    emit_bytes(code, [131, 248, 44]);                        // ','
+    let po_comma = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 125]);
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    let po_close = len(code);
+    emit_bytes(code, [72, 255, 195]);
+    emit_bytes(code, [76, 137, 248]);
+    emit_bytes(code, [185, 5, 0, 0, 0]);
+    add_relocation(relocations, emit_branch(code, [232]), -72);
+    emit_bytes(code, [65, 95]);
+    emit_bytes(code, [195]);
+    patch_branch(code, po_empty, po_close);
+    patch_branch(code, po_comma, len(code));
+    emit_bytes(code, [72, 255, 195]);
+    let po_comma_back = emit_branch(code, [233]);
+    patch_branch(code, po_comma_back, po_loop);
+
+    // 回填内部跳转
+    var pi = 0;
+    while pi < len(pending) {
+        let it = get(pending, pi);
+        let id = get(it, 1);
+        var target = 0;
+        if id == 1 { target = skip_ws; }
+        else if id == 2 { target = parse_value; }
+        else if id == 3 { target = parse_string_value; }
+        else if id == 4 { target = parse_number; }
+        else if id == 5 { target = parse_array; }
+        else if id == 6 { target = parse_object; }
+        else if id == 7 { target = parse_true; }
+        else if id == 8 { target = parse_false; }
+        else if id == 9 { target = parse_null; }
+        else if id == 10 { target = parse_string_core; }
+        patch_branch(code, get(it, 0), target);
+        pi = pi + 1;
+    }
+}
+
 // 把 UTF-8 字节编码为固定小写十六进制文本。
 fn generate_hex_encode(code: bytes, links: list) -> unit {
     emit_bytes(code, [83, 65, 84, 65, 87, 72, 137, 195, 72, 139, 11, 72, 141, 115, 8]);
@@ -7203,6 +8009,10 @@ fn nx_compile_program(program: map) -> bytes {
     emit_rand_bytes(code, relocations);
     let list_dir_entry = len(code);
     emit_list_dir(code, relocations);
+    let json_parse_entry = len(code);
+    emit_json_parse(code, relocations);
+    let json_stringify_entry = len(code);
+    emit_json_stringify(code, relocations);
     let hex_encode_entry = len(code);
     generate_hex_encode(code, relocations);
     let hex_decode_entry = len(code);
@@ -7313,6 +8123,8 @@ fn nx_compile_program(program: map) -> bytes {
         else if target == -84 { offset = rand_int_entry; }
         else if target == -85 { offset = rand_bytes_entry; }
         else if target == -86 { offset = list_dir_entry; }
+        else if target == -87 { offset = json_parse_entry; }
+        else if target == -88 { offset = json_stringify_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
