@@ -3320,6 +3320,31 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 let d = take_type(stack, "any");
                 let o = take_type(stack, "any");
                 push(stack, merge_types(option_payload(o), d));
+            } else if name == "mmio_read8" || name == "std::mmio::read8"
+                || name == "mmio_read16" || name == "std::mmio::read16"
+                || name == "mmio_read32" || name == "std::mmio::read32"
+                || name == "mmio_read64" || name == "std::mmio::read64" {
+                if c != 1 { panic("mmio read expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "int");
+            } else if name == "mmio_write8" || name == "std::mmio::write8"
+                || name == "mmio_write16" || name == "std::mmio::write16"
+                || name == "mmio_write32" || name == "std::mmio::write32"
+                || name == "mmio_write64" || name == "std::mmio::write64" {
+                if c != 2 { panic("mmio write expects two arguments"); }
+                take_type(stack, "int");
+                take_type(stack, "int");
+                push(stack, "unit");
+            } else if name == "mmio_barrier" || name == "std::mmio::barrier" {
+                if c != 0 { panic("mmio barrier takes no arguments"); }
+                push(stack, "unit");
+            } else if name == "std::testing::seed" {
+                if c != 1 { panic("testing::seed expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "unit");
+            } else if name == "cwd" || name == "std::env::cwd" {
+                if c != 0 { panic("env::cwd takes no arguments"); }
+                push(stack, "str");
             } else { panic("integer backend does not support call " + name); }
         }
         else if op == 28 {
@@ -4047,6 +4072,43 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     patch_branch(code, use_default, len(code));
                     emit_bytes(code, [72, 137, 200]);            // mov rax, rcx
                     patch_branch(code, done, len(code));
+                    push(code, 80);
+                } else if name == "mmio_read8" || name == "std::mmio::read8" {
+                    emit_bytes(code, [88, 15, 182, 0, 80]);      // pop rax; movzx eax, byte [rax]; push
+                } else if name == "mmio_read16" || name == "std::mmio::read16" {
+                    emit_bytes(code, [88, 15, 183, 0, 80]);      // pop rax; movzx eax, word [rax]; push
+                } else if name == "mmio_read32" || name == "std::mmio::read32" {
+                    emit_bytes(code, [88, 139, 0, 80]);          // pop rax; mov eax, [rax]; push
+                } else if name == "mmio_read64" || name == "std::mmio::read64" {
+                    emit_bytes(code, [88, 72, 139, 0, 80]);      // pop rax; mov rax, [rax]; push
+                } else if name == "mmio_write8" || name == "std::mmio::write8" {
+                    emit_bytes(code, [89, 88, 136, 8, 49, 192, 80]); // pop rcx; pop rax; mov [rax], cl; push 0
+                } else if name == "mmio_write16" || name == "std::mmio::write16" {
+                    emit_bytes(code, [89, 88, 102, 137, 8, 49, 192, 80]); // mov [rax], cx
+                } else if name == "mmio_write32" || name == "std::mmio::write32" {
+                    emit_bytes(code, [89, 88, 137, 8, 49, 192, 80]); // mov [rax], ecx
+                } else if name == "mmio_write64" || name == "std::mmio::write64" {
+                    emit_bytes(code, [89, 88, 72, 137, 8, 49, 192, 80]); // mov [rax], rcx
+                } else if name == "mmio_barrier" || name == "std::mmio::barrier" {
+                    emit_bytes(code, [15, 174, 240, 49, 192, 80]); // mfence; push 0
+                } else if name == "std::testing::seed" {
+                    push(code, 88);                    // pop rax（no-op 种子）
+                    emit_bytes(code, [49, 192, 80]);   // xor eax,eax; push 0
+                } else if name == "cwd" || name == "std::env::cwd" {
+                    emit_bytes(code, [72, 129, 236, 0, 16, 0, 0]);        // sub rsp, 4096
+                    emit_bytes(code, [72, 137, 231, 190, 0, 16, 0, 0, 184, 79, 0, 0, 0, 15, 5]); // getcwd(rsp, 4096)
+                    emit_bytes(code, [72, 133, 192]);                     // test rax, rax
+                    let bad = emit_branch(code, [15, 136]);               // js fail
+                    add_relocation(relocations, bad, -2);
+                    emit_bytes(code, [72, 255, 200]);                     // dec rax（getcwd 返回长度含 NUL）
+                    emit_bytes(code, [72, 141, 72, 8, 76, 137, 234, 72, 1, 202]); // rcx=len+8; rdx=r13+size
+                    emit_bytes(code, [76, 57, 242]);                      // cmp rdx, r14
+                    let oom = emit_branch(code, [15, 135]);               // ja fail
+                    add_relocation(relocations, oom, -2);
+                    emit_bytes(code, [73, 137, 69, 0]);                   // [r13] = len
+                    emit_bytes(code, [73, 141, 125, 8, 72, 137, 230, 72, 137, 193, 243, 164]); // copy bytes
+                    emit_bytes(code, [76, 137, 233, 76, 137, 235, 72, 137, 200]); // rcx=r13; r13=rdx; rax=rcx
+                    emit_bytes(code, [72, 129, 196, 0, 16, 0, 0]);        // add rsp, 4096
                     push(code, 80);
                 } else {
                     let type_stack = normalize_stack(get(reachable, str(pc)));

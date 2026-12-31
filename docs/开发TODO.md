@@ -102,6 +102,10 @@
   - 已完成：native_compiler 前端同步所有权 move 检查（`let y = x` / `y = x` / `free(x)` / `task::send` 后使用报 `use of moved value`）与 P2 FFI 前端（`extern "C"` 声明、`unsafe { ... }` 块、`*T` 指针类型、`#[repr(C)]`、`null_ptr`/`cstr`/`malloc`/`free` 内建、unsafe 外调用 extern 报错）；重建原生种子；测试 `原生编译器所有权与FFI前端`。
   - 待做：`native_x64/main.ru` 独立后端同步；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
+  - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。
+  - 已完成：`std::testing::seed` 后端 no-op 支持，重建原生种子。
+  - 已完成：`std::env::cwd` 后端支持（getcwd syscall + 字符串构造），测试 `原生编译器支持env_cwd`；重建原生种子。
+  - 待做：动态 any、任务/通道、time::format_utc、env::get/set/all、诊断文本对齐。
 - [ ] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
 - [ ] **P3-4 原生 Stage 1 自编译不动点**：逐字节一致，纳入 CI 与 `self-host`。
 - [ ] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。

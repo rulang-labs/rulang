@@ -920,6 +920,37 @@ fn 原生编译器所有权与FFI前端() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器支持mmio() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let src = temp_file("nc_mmio.ru", "use std::mmio;\nfn main() {\n    needs { std::mmio }\n    mmio::barrier();\n    println(\"ok\");\n}\n");
+    let elf = root().join(".ruc").join("test").join("nc_mmio.elf");
+    let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    make_executable(&elf);
+    let run = Command::new(&elf).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器支持env_cwd() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let src = temp_file("nc_cwd.ru", "use std::env;\nfn main() {\n    println(env::cwd());\n}\n");
+    let elf = root().join(".ruc").join("test").join("nc_cwd.elf");
+    let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    make_executable(&elf);
+    let run = Command::new(&elf).current_dir(root()).output().unwrap();
+    assert!(run.status.success());
+    let got = String::from_utf8_lossy(&run.stdout).trim_end().to_string();
+    assert_eq!(got, root().to_string_lossy(), "env::cwd 应返回当前工作目录");
+}
+
+#[test]
 fn 目标平台矩阵() {
     let (ok, out, err) = run_cli(&["targets"]);
     assert!(ok, "ruc targets 失败：{}", err);
