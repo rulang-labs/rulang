@@ -4297,7 +4297,8 @@ fn elf节头表含链接段布局() {
 fn cpu特性级别选项() {
     let out = root().join(".ruc").join("test").join("cpu_v3.bin");
     let (ok, stdout, err) = run_cli(&[
-        "build", "--native", "--cpu", "x86-64-v3", "examples/hello.ru", "-o", out.to_str().unwrap(),
+        "build", "--native", "--target", "linux-x86_64", "--cpu", "x86-64-v3",
+        "examples/hello.ru", "-o", out.to_str().unwrap(),
     ]);
     assert!(ok, "{}", err);
     assert!(stdout.contains("cpu x86-64-v3"), "{}", stdout);
