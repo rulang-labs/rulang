@@ -569,6 +569,66 @@ fn 诊断错误码与JSON输出() {
 }
 
 #[test]
+fn 文档注释生成文档() {
+    let src = temp_file("doc_sample.ru", "\
+/// Adds two numbers.\n\
+fn add(a: int, b: int) -> int { return a + b; }\n\
+\n\
+/// Runs the tests.\n\
+#[test]\n\
+fn test_add() { }\n\
+");
+    let (ok, out, err) = run_cli(&["doc", src.to_str().unwrap()]);
+    assert!(ok, "ruc doc failed: {}", err);
+    assert!(out.contains("## fn add(a: int, b: int) -> int"), "{}", out);
+    assert!(out.contains("Adds two numbers."), "{}", out);
+    assert!(out.contains("## fn test_add()"), "{}", out);
+
+    let (ok, json, err) = run_cli(&["doc", "--json", src.to_str().unwrap()]);
+    assert!(ok, "ruc doc --json failed: {}", err);
+    assert!(json.contains("\"name\": \"add\""), "{}", json);
+    assert!(json.contains("\"kind\": \"fn\""), "{}", json);
+    assert!(json.contains("\"kind\": \"test\""), "{}", json);
+    assert!(json.contains("\"doc\": [\"Adds two numbers.\"]"), "{}", json);
+
+    // 示例里已有 `///` 注释
+    let (ok, out, err) = run_cli(&["doc", "examples/hello.ru"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("## fn fib(n: int) -> int"), "{}", out);
+}
+
+#[test]
+fn 速查表示例可编译() {
+    let path = root().join("docs").join("cheatsheet.md");
+    let text = fs::read_to_string(&path).expect("docs/cheatsheet.md should exist");
+    let mut blocks: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        if line.trim() == "```ru" {
+            inside = true;
+            cur.clear();
+            continue;
+        }
+        if inside && line.trim() == "```" {
+            inside = false;
+            blocks.push(cur.clone());
+            continue;
+        }
+        if inside {
+            cur.push_str(line);
+            cur.push('\n');
+        }
+    }
+    assert!(blocks.len() >= 8, "cheatsheet should have several `ru` blocks, got {}", blocks.len());
+    for (i, block) in blocks.iter().enumerate() {
+        let p = temp_file(&format!("cheatsheet_block_{}.ru", i), block);
+        let (ok, _, err) = run_cli(&["check", p.to_str().unwrap()]);
+        assert!(ok, "cheatsheet block {} failed to check: {}\n{}", i, err, block);
+    }
+}
+
+#[test]
 fn 目标平台矩阵() {
     let (ok, out, err) = run_cli(&["targets"]);
     assert!(ok, "ruc targets 失败：{}", err);

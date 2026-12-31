@@ -18,6 +18,7 @@ mod bc;
 mod codegen;
 mod daemon;
 mod diag;
+mod doc;
 mod elf64;
 mod ir_dump;
 mod mc;
@@ -57,6 +58,7 @@ fn usage() {
     println!("  ruc run-bc <file.rubc> [args...]                                    run bytecode");
     println!("  ruc check [--json] <file.ru>                                        check source");
     println!("  ruc explain <code>                                                  explain a diagnostic code");
+    println!("  ruc doc <file.ru> [--json]                                          generate docs from `///` comments");
     println!("  ruc ir <file.ru> [--json] [--symbols]                               dump Token/AST/IR");
     println!("  ruc test <file-or-directory>                                        run #[test] functions");
     println!("  ruc serve [--port 7878]                                             start compile server");
@@ -96,6 +98,7 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<(), String> {
         "targets" => cmd_targets(args),
         "spec" => cmd_spec(args),
         "explain" => cmd_explain(args),
+        "doc" => cmd_doc(args),
         "-h" | "--help" | "help" => { usage(); Ok(()) }
         _ => Err(format!("unknown subcommand `{}`; run `ruc --help` for usage", cmd)),
     }
@@ -490,6 +493,22 @@ fn cmd_spec(args: &[String]) -> Result<(), String> {
         print!("{}", spec::json());
     } else {
         print!("{}", spec::summary());
+    }
+    Ok(())
+}
+
+fn cmd_doc(args: &[String]) -> Result<(), String> {
+    let json = args.iter().any(|x| x == "--json");
+    let file = args.iter().find(|a| !a.starts_with("--"))
+        .ok_or("usage: ruc doc [--json] <file.ru>")?;
+    let src = read_src(file)?;
+    let items = doc::collect(&src);
+    if json {
+        print!("{}", doc::to_json(&items));
+    } else {
+        let title = Path::new(file).file_name().map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| file.to_string());
+        print!("{}", doc::to_markdown(&title, &items));
     }
     Ok(())
 }
