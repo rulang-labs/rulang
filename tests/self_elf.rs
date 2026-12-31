@@ -453,3 +453,50 @@ fn main() {
             "13\n5\n36\n2\n1\nfalse\ntrue\nfalse\nabcd\ntrue\nfalse\n13");
     }
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 自托管整数后端支持网络() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut s = match stream { Ok(s) => s, Err(_) => continue };
+            let mut buf = [0u8; 4096];
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
+        }
+    });
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_net");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    let bc = dir.join("input.rubc");
+    let elf = dir.join("out.elf");
+    fs::write(&src, format!(r#"use std::io;
+use std::net;
+fn main() {{
+    needs {{ std::io, std::net }}
+    println(net::http_get("http://127.0.0.1:{}/x"));
+    println(net::http_post("http://127.0.0.1:{}/y", "data"));
+    println(net::tcp_connect("127.0.0.1", {}, "ping"));
+}}
+"#, port, port, port)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "bootstrap/native_x64/main.ru", "--", bc.to_str().unwrap(), elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&elf, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&elf).output().unwrap();
+    let reference = Command::new(env!("CARGO_BIN_EXE_ruc"))
+        .args(["run-bc", bc.to_str().unwrap()]).output().unwrap();
+    assert!(native.status.success());
+    assert!(reference.status.success());
+    assert_eq!(native.stdout, reference.stdout);
+    assert!(String::from_utf8_lossy(&native.stdout).starts_with("hello\nhello\nHTTP/1.1 200 OK"));
+}

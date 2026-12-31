@@ -3370,6 +3370,21 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 if c != 1 { panic("json::stringify expects one argument"); }
                 take_type(stack, "any");
                 push(stack, "str");
+            } else if name == "tcp_connect" || name == "std::net::tcp_connect" {
+                if c != 3 { panic("tcp_connect expects three arguments"); }
+                take_type(stack, "str");
+                take_type(stack, "int");
+                take_type(stack, "str");
+                push(stack, "str");
+            } else if name == "http_get" || name == "std::net::http_get" {
+                if c != 1 { panic("http_get expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "str");
+            } else if name == "http_post" || name == "std::net::http_post" {
+                if c != 2 { panic("http_post expects two arguments"); }
+                take_type(stack, "any");
+                take_type(stack, "str");
+                push(stack, "str");
             } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
                 if c != 1 { panic("hex_encode expects one argument"); }
                 let kind = take_type(stack, "any");
@@ -4349,6 +4364,19 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                         add_relocation(relocations, emit_branch(code, [232]), -72);
                     }
                     add_relocation(relocations, emit_branch(code, [232]), -88);
+                    push(code, 80);
+                } else if name == "tcp_connect" || name == "std::net::tcp_connect" {
+                    emit_bytes(code, [90, 89, 88]);
+                    add_relocation(relocations, emit_branch(code, [232]), -95);
+                    push(code, 80);
+                } else if name == "http_get" || name == "std::net::http_get" {
+                    push(code, 88);
+                    emit_bytes(code, [49, 201]);
+                    add_relocation(relocations, emit_branch(code, [232]), -96);
+                    push(code, 80);
+                } else if name == "http_post" || name == "std::net::http_post" {
+                    emit_bytes(code, [89, 88]);
+                    add_relocation(relocations, emit_branch(code, [232]), -97);
                     push(code, 80);
                 } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
@@ -6195,6 +6223,260 @@ fn emit_any_cmp_ord(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 139, 73, 8]);
     add_relocation(relocations, emit_branch(code, [232]), -7);     // str_cmp
     emit_bytes(code, [195]);
+}
+
+// 从 [rsi, rsi+rcx) 复制出新的字符串对象，返回 rax。
+fn emit_str_slice_new(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [77, 137, 232]);                 // mov r8, r13
+    emit_bytes(code, [72, 137, 202]);                 // mov rdx, rcx
+    emit_bytes(code, [72, 131, 194, 8]);              // add rdx, 8
+    emit_bytes(code, [76, 1, 234]);                   // add rdx, r13
+    emit_bytes(code, [76, 57, 242]);                  // cmp rdx, r14
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [73, 137, 77, 0]);               // mov [r13], rcx
+    emit_bytes(code, [73, 141, 125, 8]);              // lea rdi, [r13+8]
+    emit_bytes(code, [243, 164]);                     // rep movsb
+    emit_bytes(code, [73, 137, 213]);                 // mov r13, rdx
+    emit_bytes(code, [76, 137, 192]);                 // mov rax, r8
+}
+
+// std::net::http_get/http_post：解析 http://host[:port]/path，发出 HTTP/1.1 请求并返回响应体。
+fn emit_http_request(code: bytes, relocations: list, is_post: bool) -> unit {
+    emit_bytes(code, [83, 65, 84, 65, 87]);                   // push rbx; push r12; push r15
+    emit_bytes(code, [72, 131, 236, 32]);             // sub rsp, 32
+    emit_bytes(code, [72, 137, 68, 36, 8]);           // mov [rsp+8], rax (url)
+    emit_bytes(code, [72, 137, 203]);                 // mov rbx, rcx (body)
+    emit_bytes(code, [72, 139, 8]);                   // mov rcx, [rax] (url len)
+    emit_bytes(code, [76, 137, 225]);                 // mov r12, rcx
+    emit_bytes(code, [72, 141, 112, 8]);              // lea rsi, [rax+8]
+    emit_bytes(code, [72, 131, 249, 7]);              // cmp rcx, 7
+    add_relocation(relocations, emit_branch(code, [15, 140]), -2);
+    emit_bytes(code, [129, 62, 104, 116, 116, 112]);  // cmp dword [rsi], "http"
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [102, 129, 126, 4, 58, 47]);     // cmp word [rsi+4], ":/"
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [128, 126, 6, 47]);              // cmp byte [rsi+6], '/'
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    // 找 host 结束位置（第一个 '/' 或字符串结束）
+    emit_bytes(code, [77, 137, 225]);                 // mov r9, r12
+    emit_bytes(code, [185, 7, 0, 0, 0]);              // mov ecx, 7
+    let s1 = len(code);
+    emit_bytes(code, [76, 57, 225]);                  // cmp rcx, r12
+    let s1_done = emit_branch(code, [15, 131]);       // jae done
+    emit_bytes(code, [128, 60, 14, 47]);              // cmp byte [rsi+rcx], '/'
+    let s1_hit = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 255, 193]);                 // inc rcx
+    let s1_back = emit_branch(code, [233]);
+    patch_branch(code, s1_back, s1);
+    patch_branch(code, s1_hit, len(code));
+    emit_bytes(code, [73, 137, 201]);                 // mov r9, rcx
+    patch_branch(code, s1_done, len(code));
+    // 找 ':' 决定 host 与 port
+    emit_bytes(code, [77, 137, 202]);                 // mov r10, r9
+    emit_bytes(code, [65, 187, 80, 0, 0, 0]);         // mov r11d, 80
+    emit_bytes(code, [185, 7, 0, 0, 0]);              // mov ecx, 7
+    let s2 = len(code);
+    emit_bytes(code, [76, 57, 201]);                  // cmp rcx, r9
+    let s2_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [128, 60, 14, 58]);              // cmp byte [rsi+rcx], ':'
+    let s2_hit = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 255, 193]);
+    let s2_back = emit_branch(code, [233]);
+    patch_branch(code, s2_back, s2);
+    patch_branch(code, s2_hit, len(code));
+    emit_bytes(code, [73, 137, 202]);                 // mov r10, rcx
+    emit_bytes(code, [49, 210]);                      // xor edx, edx
+    emit_bytes(code, [72, 255, 193]);                 // inc rcx
+    let s3 = len(code);
+    emit_bytes(code, [76, 57, 201]);                  // cmp rcx, r9
+    let s3_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [15, 182, 4, 14]);               // movzx eax, byte [rsi+rcx]
+    emit_bytes(code, [131, 232, 48]);                 // sub eax, 48
+    emit_bytes(code, [107, 210, 10]);                 // imul edx, edx, 10
+    emit_bytes(code, [1, 194]);                       // add edx, eax
+    emit_bytes(code, [72, 255, 193]);                 // inc rcx
+    let s3_back = emit_branch(code, [233]);
+    patch_branch(code, s3_back, s3);
+    patch_branch(code, s3_done, len(code));
+    emit_bytes(code, [65, 137, 211]);                 // mov r11d, edx
+    patch_branch(code, s2_done, len(code));
+    emit_bytes(code, [76, 137, 92, 36, 16]);          // mov [rsp+16], r11 (port)
+    // host 子串 [7, r10)
+    emit_bytes(code, [76, 137, 209]);                 // mov rcx, r10
+    emit_bytes(code, [72, 131, 233, 7]);              // sub rcx, 7
+    emit_bytes(code, [72, 141, 118, 7]);              // lea rsi, [rsi+7]
+    emit_str_slice_new(code, relocations);            // rax = host 字符串
+    emit_bytes(code, [73, 137, 199]);                 // mov r15, rax (host)
+    // 请求行 + Host 头
+    if is_post { emit_json_literal_bytes(code, relocations, "POST / HTTP/1.1\r\nHost: "); }
+    else { emit_json_literal_bytes(code, relocations, "GET / HTTP/1.1\r\nHost: "); }
+    emit_bytes(code, [72, 137, 4, 36]);               // mov [rsp], rax
+    emit_bytes(code, [76, 137, 249]);                 // mov rcx, r15
+    emit_bytes(code, [72, 139, 4, 36]);               // mov rax, [rsp]
+    add_relocation(relocations, emit_branch(code, [232]), -5);    // concat
+    emit_bytes(code, [72, 137, 4, 36]);
+    emit_json_literal_bytes(code, relocations, "\r\nConnection: close\r\n\r\n");
+    emit_bytes(code, [72, 137, 193]);                 // mov rcx, rax
+    emit_bytes(code, [72, 139, 4, 36]);
+    add_relocation(relocations, emit_branch(code, [232]), -5);
+    emit_bytes(code, [72, 137, 4, 36]);
+    if is_post {
+        emit_json_literal_bytes(code, relocations, "\r\n");
+        emit_bytes(code, [72, 137, 193]);
+        emit_bytes(code, [72, 139, 4, 36]);
+        add_relocation(relocations, emit_branch(code, [232]), -5);
+        emit_bytes(code, [72, 137, 4, 36]);
+        emit_bytes(code, [72, 137, 217]);             // mov rcx, rbx (body)
+        emit_bytes(code, [72, 139, 4, 36]);
+        add_relocation(relocations, emit_branch(code, [232]), -5);
+        emit_bytes(code, [72, 137, 4, 36]);
+    }
+    emit_bytes(code, [76, 137, 248]);                 // mov rax, r15 (host)
+    emit_bytes(code, [76, 139, 92, 36, 16]);          // mov r11, [rsp+16] (port)
+    emit_bytes(code, [76, 137, 217]);                 // mov rcx, r11
+    emit_bytes(code, [72, 139, 20, 36]);              // mov rdx, [rsp] (request)
+    add_relocation(relocations, emit_branch(code, [232]), -95);   // net_connect
+    // 去掉响应头：找 "\r\n\r\n"
+    emit_bytes(code, [72, 137, 195]);                 // mov rbx, rax (response)
+    emit_bytes(code, [76, 139, 35]);                  // mov r12, [rbx]
+    emit_bytes(code, [72, 141, 115, 8]);              // lea rsi, [rbx+8]
+    emit_bytes(code, [49, 201]);                      // xor ecx, ecx
+    let sh = len(code);
+    emit_bytes(code, [72, 141, 65, 4]);               // lea rax, [rcx+4]
+    emit_bytes(code, [76, 57, 224]);                  // cmp rax, r12
+    let no_hdr = emit_branch(code, [15, 135]);        // ja no_hdr
+    emit_bytes(code, [128, 60, 14, 13]);              // cmp byte [rsi+rcx], '\r'
+    let sh_next = emit_branch(code, [15, 133]);
+    emit_bytes(code, [128, 124, 14, 1, 10]);          // cmp byte [rsi+rcx+1], '\n'
+    let sh_next2 = emit_branch(code, [15, 133]);
+    emit_bytes(code, [128, 124, 14, 2, 13]);
+    let sh_next3 = emit_branch(code, [15, 133]);
+    emit_bytes(code, [128, 124, 14, 3, 10]);
+    let sh_next4 = emit_branch(code, [15, 133]);
+    emit_bytes(code, [72, 131, 193, 4]);              // add rcx, 4
+    let body_at = emit_branch(code, [233]);
+    let sh_next_at = len(code);
+    patch_branch(code, sh_next, sh_next_at);
+    patch_branch(code, sh_next2, sh_next_at);
+    patch_branch(code, sh_next3, sh_next_at);
+    patch_branch(code, sh_next4, sh_next_at);
+    emit_bytes(code, [72, 255, 193]);                 // inc rcx
+    let sh_back = emit_branch(code, [233]);
+    patch_branch(code, sh_back, sh);
+    patch_branch(code, no_hdr, len(code));
+    emit_bytes(code, [49, 201]);                      // xor ecx, ecx
+    patch_branch(code, body_at, len(code));
+    emit_bytes(code, [76, 137, 226]);                 // mov rdx, r12
+    emit_bytes(code, [72, 41, 202]);                  // sub rdx, rcx
+    emit_bytes(code, [72, 1, 206]);                   // add rsi, rcx
+    emit_bytes(code, [72, 137, 209]);                 // mov rcx, rdx
+    emit_str_slice_new(code, relocations);            // rax = body
+    emit_bytes(code, [72, 131, 196, 32]);             // add rsp, 32
+    emit_bytes(code, [65, 95, 65, 92, 91, 195]);      // pop r15; pop r12; pop rbx; ret
+}
+fn emit_net_connect(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [83, 65, 84, 65, 87]);           // push rbx; push r12; push r15
+    emit_bytes(code, [72, 131, 236, 64]);             // sub rsp, 64
+    emit_bytes(code, [72, 137, 76, 36, 16]);          // mov [rsp+16], rcx (port)
+    emit_bytes(code, [72, 137, 84, 36, 24]);          // mov [rsp+24], rdx (payload)
+    emit_bytes(code, [72, 139, 8]);                   // mov rcx, [rax] (host len)
+    emit_bytes(code, [72, 141, 112, 8]);              // lea rsi, [rax+8]
+    emit_bytes(code, [69, 49, 192]);                  // xor r8d, r8d
+    emit_bytes(code, [69, 49, 210]);                  // xor r10d, r10d
+    let p_loop = len(code);
+    emit_bytes(code, [72, 133, 201]);                 // test rcx, rcx
+    let p_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [15, 182, 6]);                   // movzx eax, byte [rsi]
+    emit_bytes(code, [72, 255, 198]);
+    emit_bytes(code, [72, 255, 201]);
+    emit_bytes(code, [131, 248, 46]);                 // cmp eax, '.'
+    let p_dot = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 232, 48]);                 // sub eax, 48
+    emit_bytes(code, [69, 107, 210, 10]);             // imul r10d, r10d, 10
+    emit_bytes(code, [65, 1, 194]);                   // add r10d, eax
+    let p_back = emit_branch(code, [233]);
+    patch_branch(code, p_back, p_loop);
+    patch_branch(code, p_dot, len(code));
+    emit_bytes(code, [65, 193, 224, 8]);              // shl r8d, 8
+    emit_bytes(code, [69, 9, 208]);                   // or r8d, r10d
+    emit_bytes(code, [69, 49, 210]);                  // xor r10d, r10d
+    let p_back2 = emit_branch(code, [233]);
+    patch_branch(code, p_back2, p_loop);
+    patch_branch(code, p_done, len(code));
+    emit_bytes(code, [65, 193, 224, 8]);              // shl r8d, 8
+    emit_bytes(code, [69, 9, 208]);
+    emit_bytes(code, [65, 15, 200]);                  // bswap r8d
+    emit_bytes(code, [102, 199, 4, 36, 2, 0]);        // mov word [rsp], 2 (AF_INET)
+    emit_bytes(code, [139, 68, 36, 16]);              // mov eax, [rsp+16] (port)
+    emit_bytes(code, [134, 196]);                     // xchg al, ah (htons)
+    emit_bytes(code, [102, 137, 68, 36, 2]);          // mov [rsp+2], ax
+    emit_bytes(code, [68, 137, 68, 36, 4]);           // mov [rsp+4], r8d
+    emit_bytes(code, [49, 192]);                      // xor eax, eax
+    emit_bytes(code, [137, 68, 36, 8]);               // mov [rsp+8], eax
+    emit_bytes(code, [137, 68, 36, 12]);              // mov [rsp+12], eax
+    emit_bytes(code, [184, 41, 0, 0, 0]);            // mov eax, 41 (socket)
+    emit_bytes(code, [191, 2, 0, 0, 0]);             // mov edi, 2
+    emit_bytes(code, [190, 1, 0, 0, 0]);             // mov esi, 1
+    emit_bytes(code, [49, 210]);                     // xor edx, edx
+    emit_bytes(code, [15, 5]);                        // syscall
+    emit_bytes(code, [72, 133, 192]);                 // test rax, rax
+    add_relocation(relocations, emit_branch(code, [15, 136]), -2);
+    emit_bytes(code, [72, 137, 68, 36, 16]);          // mov [rsp+16], rax (fd)
+    emit_bytes(code, [184, 42, 0, 0, 0]);            // mov eax, 42 (connect)
+    emit_bytes(code, [72, 139, 124, 36, 16]);        // mov rdi, [rsp+16]
+    emit_bytes(code, [72, 137, 230]);                 // mov rsi, rsp
+    emit_bytes(code, [186, 16, 0, 0, 0]);            // mov edx, 16
+    emit_bytes(code, [15, 5]);
+    emit_bytes(code, [72, 133, 192]);                 // test rax, rax
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);  // jnz fail
+    emit_bytes(code, [72, 139, 116, 36, 24]);        // mov rsi, [rsp+24] (payload)
+    emit_bytes(code, [76, 139, 38]);                  // mov r12, [rsi]
+    emit_bytes(code, [72, 131, 198, 8]);              // add rsi, 8
+    let w_loop = len(code);
+    emit_bytes(code, [77, 133, 228]);                 // test r12, r12
+    let read_phase = emit_branch(code, [15, 132]);
+    emit_bytes(code, [184, 1, 0, 0, 0]);             // mov eax, 1 (write)
+    emit_bytes(code, [72, 139, 124, 36, 16]);        // mov rdi, [rsp+16]
+    emit_bytes(code, [76, 137, 226]);                 // mov rdx, r12
+    emit_bytes(code, [15, 5]);
+    emit_bytes(code, [72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 142]), -2);  // jle fail
+    emit_bytes(code, [72, 1, 198]);                   // add rsi, rax
+    emit_bytes(code, [73, 41, 196]);                  // sub r12, rax
+    let w_back = emit_branch(code, [233]);
+    patch_branch(code, w_back, w_loop);
+    patch_branch(code, read_phase, len(code));
+    emit_bytes(code, [77, 137, 239]);                 // mov r15, r13
+    emit_bytes(code, [73, 131, 197, 8]);              // add r13, 8
+    let r_loop = len(code);
+    emit_bytes(code, [49, 192]);                      // xor eax, eax (read)
+    emit_bytes(code, [72, 139, 124, 36, 16]);        // mov rdi, [rsp+16]
+    emit_bytes(code, [76, 137, 238]);                 // mov rsi, r13
+    emit_bytes(code, [76, 137, 242]);                 // mov rdx, r14
+    emit_bytes(code, [76, 41, 234]);                  // sub rdx, r13
+    emit_bytes(code, [72, 129, 250, 0, 0, 1, 0]);    // cmp rdx, 65536
+    let no_cap = emit_branch(code, [15, 134]);        // jbe
+    emit_bytes(code, [186, 0, 0, 1, 0]);             // mov edx, 65536
+    patch_branch(code, no_cap, len(code));
+    emit_bytes(code, [72, 133, 210]);                 // test rdx, rdx
+    add_relocation(relocations, emit_branch(code, [15, 142]), -2);
+    emit_bytes(code, [15, 5]);
+    emit_bytes(code, [72, 133, 192]);                 // test rax, rax
+    let r_done = emit_branch(code, [15, 142]);        // jle done
+    emit_bytes(code, [73, 1, 197]);                   // add r13, rax
+    let r_back = emit_branch(code, [233]);
+    patch_branch(code, r_back, r_loop);
+    patch_branch(code, r_done, len(code));
+    emit_bytes(code, [184, 3, 0, 0, 0]);             // mov eax, 3 (close)
+    emit_bytes(code, [72, 139, 124, 36, 16]);        // mov rdi, [rsp+16]
+    emit_bytes(code, [15, 5]);
+    emit_bytes(code, [76, 137, 232]);                 // mov rax, r13
+    emit_bytes(code, [76, 41, 248]);                  // sub rax, r15
+    emit_bytes(code, [72, 131, 232, 8]);              // sub rax, 8
+    emit_bytes(code, [73, 137, 7]);                   // mov [r15], rax
+    emit_bytes(code, [76, 137, 248]);                 // mov rax, r15
+    emit_bytes(code, [72, 131, 196, 64]);             // add rsp, 64
+    emit_bytes(code, [65, 95, 65, 92, 91, 195]);      // pop r15; pop r12; pop rbx; ret
 }
 
 // 协作式确定性任务：spawn 入队，join/wait_all/recv 按需执行。
@@ -8249,6 +8531,12 @@ fn nx_compile_program(program: map) -> bytes {
     emit_any_arith(code, relocations, 12);
     let any_cmp_entry = len(code);
     emit_any_cmp_ord(code, relocations);
+    let net_connect_entry = len(code);
+    emit_net_connect(code, relocations);
+    let http_get_entry = len(code);
+    emit_http_request(code, relocations, false);
+    let http_post_entry = len(code);
+    emit_http_request(code, relocations, true);
     let task_run_entry = len(code);
     emit_task_run(code, relocations, len(global_slots));
     let task_wait_entry = len(code);
@@ -8339,6 +8627,9 @@ fn nx_compile_program(program: map) -> bytes {
         else if target == -92 { offset = any_div_entry; }
         else if target == -93 { offset = any_mod_entry; }
         else if target == -94 { offset = any_cmp_entry; }
+        else if target == -95 { offset = net_connect_entry; }
+        else if target == -96 { offset = http_get_entry; }
+        else if target == -97 { offset = http_post_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
