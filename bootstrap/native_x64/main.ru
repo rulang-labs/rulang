@@ -838,6 +838,11 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 let kind = take_type(stack, "any");
                 if kind != "int" && kind != "str" && kind != "bool" { panic("native int supports only int, str, and bool"); }
                 push(stack, "int");
+            } else if name == "bool" || name == "std::core::to_bool" {
+                if c != 1 { panic("bool expects one argument"); }
+                let kind = take_type(stack, "any");
+                if kind != "int" && kind != "bool" { panic("native bool supports only int and bool"); }
+                push(stack, "bool");
             } else if name == "print" || name == "std::io::print" || name == "println" || name == "std::io::println" {
                 if c != 1 { panic("native print/println expect one argument"); }
                 let kind = take_type(stack, "any");
@@ -1428,6 +1433,9 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     push(code, 88);
                     if kind == "str" { add_relocation(relocations, emit_branch(code, [232]), -52); }
                     push(code, 80);
+                } else if name == "bool" || name == "std::core::to_bool" {
+                    // 非零即真：pop rax; test eax,eax; setne al; movzx eax,al; push rax
+                    emit_bytes(code, [88, 72, 133, 192, 15, 149, 192, 15, 182, 192, 80]);
                 } else if name == "chars" || name == "std::str::chars" {
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -40);

@@ -113,7 +113,8 @@
   - 已完成：`native_compiler` 后端支持 `OP_TRY` 与 option/result 运行时（二元组 (tag,payload) 表示、some/none/ok/err/is_*/unwrap*/unwrap_or 代码生成、`?` 提前返回）；重建原生种子 `bootstrap/native_seed/linux-x86_64/ruc` + SHA256SUMS，新增测试 `原生编译器支持问号与option`。
   - 已完成：native_compiler 前端同步所有权 move 检查（`let y = x` / `y = x` / `free(x)` / `task::send` 后使用报 `use of moved value`）与 P2 FFI 前端（`extern "C"` 声明、`unsafe { ... }` 块、`*T` 指针类型、`#[repr(C)]`、`null_ptr`/`cstr`/`malloc`/`free` 内建、unsafe 外调用 extern 报错）；重建原生种子；测试 `原生编译器所有权与FFI前端`。
   - 已完成：`native_x64` 后端补齐 `std::time::format_utc`、`std::env::get/set/all/cwd`、`std::mmio` 与 `std::core::null_ptr/cstr/malloc/free`、`std::testing::seed`（Python seed 编译并在 Debian WSL 运行验证）；Stage 1 同步这些内建名与别名。
-  - 待做：native_x64 其余 std 同步；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
+  - 已完成（部分）：native_x64 补齐 `std::core::to_bool`/`bool(...)` 内建（非零即真，`setne` 实现，测试 `自托管整数后端支持to_bool`）。
+  - 待做：native_x64 其余 std 同步（`upper`/`lower`、`sha256`、`json` 等）；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
   - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。
   - 已完成：`std::testing::seed` 后端 no-op 支持，重建原生种子。
