@@ -3954,6 +3954,26 @@ fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
     img.build()
 }
 
+/// 裸机 AArch64：在映像文本段内 BARE_ARM64_VBAR 处写入 16 项中断向量表（每项 0x80 字节）。
+/// 每个入口放一条 `b .`（自旋），作为尚未绑定 `#[interrupt]` 处理函数时的默认占位。
+fn emit_bare_arm64_vector_table(img: &mut Elf64Builder) {
+    let base = img.text_base() as u64;
+    if crate::target::BARE_ARM64_VBAR < base {
+        return;
+    }
+    let off = (crate::target::BARE_ARM64_VBAR - base) as usize;
+    if img.text.len() < off {
+        img.text.resize(off, 0);
+    }
+    for i in 0..16 {
+        let p = off + i * 0x80;
+        if img.text.len() < p + 4 {
+            img.text.resize(p + 4, 0);
+        }
+        img.text[p..p + 4].copy_from_slice(&0x1400_0000u32.to_le_bytes()); // b .
+    }
+}
+
 /// 把 16B IR 编译为指定平台的可直接执行字节流（零外部工具链）。
 pub fn compile_target(bc: &Bytecode, target: Target) -> Result<Vec<u8>, String> {
     compile_target_with(bc, target, &[])
@@ -4007,8 +4027,13 @@ pub fn compile_target_with_link(
             compile_with::<_, _, Asm>(bc, MachOBuilder::new_x86_64(), DarwinAbi, crate::native_rt::MAX_STR, &ex_map),
         Target::MacosAarch64 =>
             compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi, crate::native_rt::MAX_STR, &ex_map),
-        Target::Aarch64None =>
-            compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi, crate::native_rt::MAX_STR_BARE, &ex_map),
+        Target::Aarch64None => {
+            let mut img = compile_with_img::<_, _, Arm64Asm>(
+                bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi,
+                crate::native_rt::MAX_STR_BARE, &ex_map)?;
+            emit_bare_arm64_vector_table(&mut img);
+            img.build()
+        }
         // WASM-2：直接字节码后端 + WASI import
         Target::Wasm32Wasi => crate::wasm::compile(bc),
     }

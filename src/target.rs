@@ -1387,6 +1387,9 @@ impl TargetAbi for SysVLinuxAbi {
 
 // ---- AArch64 裸机（无 OS、无 libc；QEMU virt 串口与固定栈） ----
 
+/// 裸机中断向量表在映像中的固定虚拟地址（2 KB 对齐，位于 .text 映射范围内）。
+pub const BARE_ARM64_VBAR: u64 = 0x4007_F000;
+
 pub struct BareMetalAarch64Abi;
 
 impl TargetAbi for BareMetalAarch64Abi {
@@ -1399,6 +1402,9 @@ impl TargetAbi for BareMetalAarch64Abi {
         a.mov_imm64(T0, 0x4400_0000);
         a.mov_rr(SP, T0);
         a.and_sp_16();
+        // 中断向量表基址：VBAR_EL1 指向映像内的固定 2 KB 对齐地址。
+        a.mov_imm64(T0, BARE_ARM64_VBAR);
+        a.set_vbar(T0);
         emit_relocate_static_strings(a, base, img, rt);
     }
 

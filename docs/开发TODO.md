@@ -151,7 +151,8 @@
   - 已完成：`原生定长数组静态布局与边界检查` 覆盖静态布局、索引/写入、len 与越界检查；`examples/fixed_array.ru` 通过。
 - [ ] **P4-4** 嵌入式 E2：`#[interrupt]`、向量表、MMIO 样例与 QEMU 回归。
   - 已完成（部分）：`#[interrupt]` 属性语法接受（`src/parser.rs`，测试 `中断属性语法接受`）。
-  - 待做：中断向量表生成、MMIO 样例工程与 QEMU 回归。
+  - 已完成：裸机 AArch64 中断向量表——映像内 0x4007F000（2 KB 对齐）处写入 16 项向量表（每项 0x80 字节，默认入口 `b .`），启动序言用 `MSR VBAR_EL1` 指向该地址（`src/target.rs` 的 `BARE_ARM64_VBAR`、`src/arm64.rs` 的 `set_vbar`）；新增 `examples/embedded_mmio.ru`（PL011 UART MMIO 读/写示例）；测试 `裸机中断向量表与MMIO样例`。
+  - 待做：`#[interrupt]` 函数与向量表入口的绑定（当前所有入口都是自旋占位）、QEMU 回归用例。
 - [ ] **P4-5** 嵌入式 E3：Cortex-M 与 RISC-V 后端；**E4**：BSP 源码层。
 
 ---

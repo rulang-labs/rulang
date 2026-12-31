@@ -4194,3 +4194,22 @@ fn http注册表索引可读() {
     assert!(out.contains("http://127.0.0.1"), "{}", out);
     let _ = handle.join();
 }
+
+#[test]
+fn 裸机中断向量表与MMIO样例() {
+    for name in ["examples/embedded_uart.ru", "examples/embedded_mmio.ru"] {
+        let out = root().join(".ruc").join("test").join(format!("{}.elf", name.replace('/', "_")));
+        let (ok, _, err) = run_cli(&[
+            "build", "--native", "--target", "aarch64-unknown-none", name, "-o", out.to_str().unwrap(),
+        ]);
+        assert!(ok, "bare-metal build failed for {}: {}", name, err);
+        let bytes = fs::read(&out).unwrap();
+        // 向量表位于 .text 内 0x4007F000 处（文件偏移 0x7F000），16 项、每项 0x80 字节。
+        let base = 0x7f000usize;
+        for i in 0..16 {
+            let p = base + i * 0x80;
+            assert_eq!(&bytes[p..p + 4], &[0x00, 0x00, 0x00, 0x14],
+                "vector table entry {} missing `b .` for {}", i, name);
+        }
+    }
+}

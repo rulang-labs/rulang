@@ -221,4 +221,6 @@ pub trait MachineCode {
     fn patch_branch(&mut self, patch: usize, target_off: i64);
     /// 对已拼接进映像的机器码回填分支（与 `patch_branch` 语义相同）
     fn patch_code(buf: &mut [u8], patch: usize, target_off: i64);
+    /// AArch64：把寄存器中的地址写入 VBAR_EL1（中断向量表基址）。其它架构为空操作。
+    fn set_vbar(&mut self, _reg: u8) {}
 }
