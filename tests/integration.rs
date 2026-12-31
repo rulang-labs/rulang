@@ -1037,6 +1037,24 @@ fn wasm字符串与数学运行时() {
 }
 
 #[test]
+fn wasm字符串UTF8语义() {
+    let src = temp_file("wasm_utf8.ru",
+        "use std::io;\nuse std::str;\nfn main() {\n    let s = \"héllo\";\n    println(len(s));\n    println(str::slice(s, 1, 4));\n    let cs = str::chars(\"hé\");\n    println(str::join(cs, \"|\"));\n    println(str::ord(\"é\"));\n    println(str::chr(233));\n    println(str::join(str::split(\"aé,b\", \"\"), \"|\"));\n    println(str::replace(\"aéa\", \"\", \"-\"));\n    println(str::find(\"héllo\", \"é\"));\n    let cn = \"中文测试\";\n    println(len(cn));\n    println(str::slice(cn, 1, 3));\n    println(str::join(str::chars(cn), \",\"));\n    println(str::ord(\"中\"));\n    println(str::chr(20013));\n}\n");
+    let out_path = root().join(".ruc").join("test").join("utf8.wasm");
+    let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
+        src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "wasm build failed: {}", err);
+    if let Ok(ver) = Command::new("wasmtime").arg("--version").output() {
+        if ver.status.success() {
+            let run = Command::new("wasmtime").arg(&out_path).output().unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            assert_eq!(String::from_utf8_lossy(&run.stdout),
+                "5\néll\nh|é\n233\né\na|é|,|b\n-a-é-a-\n1\n4\n文测\n中,文,测,试\n20013\n中\n");
+        }
+    }
+}
+
+#[test]
 fn wasm时间与环境运行时() {
     let src = temp_file("wasm_time_env.ru",
         "use std::io;\nuse std::time;\nuse std::env;\nfn main() {\n    println(time::format_utc(0));\n    println(time::format_utc(1700000000000));\n    println(env::get(\"WASM_TEST_VAR\"));\n    env::set(\"WASM_TEST_VAR\", \"hello\");\n    println(env::get(\"WASM_TEST_VAR\"));\n    let all = env::all();\n    println(all[\"WASM_TEST_VAR\"]);\n    println(env::cwd());\n    time::sleep_ms(5);\n    println(\"slept\");\n}\n");

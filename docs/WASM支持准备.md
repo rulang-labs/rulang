@@ -76,7 +76,7 @@
 - 当前 WASM-2/WASM-3 基础已采用直接字节码到 wasm 的后端（`src/wasm.rs`），已导入完整 WASI 基础 ABI
   并在 `wasmtime` 上运行 `examples/minimal.ru`；容器、bytes、JSON、fnv1a/sha256、hex/base64、完整 fs/time/env
   与完整 str/math 运行时已接入，`std::net`/`std::task` 在目标矩阵中明确拒绝。
-- 说明：wasm 后端的 str 索引/切片/长度目前按 UTF-8 字节计，VM 版按 Unicode 标量计；ASCII 场景两者一致，
-  非 ASCII 的完整对齐留待后续迭代。wasm fs 的 `mkdir` 为单层创建、`remove` 支持单文件与空目录；
+- 说明：wasm 后端的 `str::len`/`slice`/`chars`/`ord`/`chr`/`split`/`replace` 已按 UTF-8 标量语义与 VM 对齐；
+  `upper`/`lower`/`trim` 目前仍按 ASCII 语义处理。wasm fs 的 `mkdir` 为单层创建、`remove` 支持单文件与空目录；
   wasm 的 `std::time::sleep_ms` 使用 `poll_oneoff`，`std::env` 维护进程内影子表（初始值来自 WASI environ），
   `std::env::cwd` 在 WASI preview1 无 getcwd 的情况下返回 `.`。
