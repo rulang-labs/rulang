@@ -774,6 +774,34 @@ fn main() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生ffi调用libc_puts() {
+    let src = temp_file("ffi_libc.ru", r#"
+extern "C" {
+    fn puts(s: str) -> int;
+    fn fflush(p: *unit) -> int;
+}
+fn main() {
+    needs { ffi "libc" }
+    unsafe {
+        puts("hello from libc");
+        fflush(null_ptr());
+    }
+}
+"#);
+    let out = root().join(".ruc").join("test").join("ffi_libc.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    make_executable(&out);
+    let run = Command::new(&out).output().unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "hello from libc");
+    let (ok, _, err) = run_cli(&["run", "--sandbox", src.to_str().unwrap()]);
+    assert!(!ok, "sandbox should reject ffi capability");
+    assert!(err.contains("ffi:libc"), "{}", err);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn extern字符串参数经cstr转换() {
     let src = temp_file("extern_cstr.ru", r#"
 use std::io;

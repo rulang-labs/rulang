@@ -94,6 +94,8 @@
   - 已完成：raw/safe 双层——sema 强制 extern 调用必须在 `unsafe { ... }` 块内（诊断 `S023`），测试 `extern调用必须在unsafe块内`。
   - 已完成：C 内存所有权——`malloc(n)` / `free(p)` 内建（原生经 GOT 调 libc），`free(p)` 消费 `p`（之后使用报 `use of moved value`）；测试 `free后使用指针报错`、`malloc与free原生`。
 - [ ] **P2-7 验收**：调用 libc `puts` 与 sqlite3；sandbox 被拒；文档样例入 `examples/`。
+  - 已完成：`needs { ffi "libc" }` + `unsafe` 调用 libc `puts`（`fflush` 刷新 stdio），`--sandbox` 未授权时拒绝；测试 `原生ffi调用libc_puts`。Stage 1 尚未支持 extern/unsafe 语法，故样例暂放集成测试而非 `examples/`。
+  - 待做：sqlite3 需要链接选项（`-lsqlite3`），待 P2-4 链接扩展完成后补齐。
 
 ---
 
