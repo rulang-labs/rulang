@@ -67,7 +67,23 @@ const F_B64_CHAR: u32 = 52;
 const F_B64_INV: u32 = 53;
 const F_BASE64_ENCODE: u32 = 54;
 const F_BASE64_DECODE: u32 = 55;
-const USER_BASE: u32 = 56;
+const F_SHA256: u32 = 56;
+const USER_BASE: u32 = 57;
+
+const SHA_K: i32 = 0x5000;
+const SHA_SCHED: i32 = 0x6800;
+const SHA_STATE: i32 = 0x6900;
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
 
 const IOVEC: i32 = 0x4000;
 const NWRITTEN: i32 = 0x4020;
@@ -1016,6 +1032,7 @@ pub fn compile(bc: &Bytecode) -> Result<Vec<u8>, String> {
         t_i64_i64, t_i64_i64, t_void, t_now, t_now, t_now, t_now, t_now, t_i64_i64,
         t_i64_i64, t_i64_i64, t_concat,
         t_i32_i32, t_i32_i32, t_i64_i64, t_i64_i64,
+        t_i64_i64,
     ]);
     let mut user_types = Vec::new();
     for f in &bc.funcs {
@@ -1073,6 +1090,7 @@ pub fn compile(bc: &Bytecode) -> Result<Vec<u8>, String> {
     bodies.push(w_body(&[], w_b64_inv_body()));
     bodies.push(w_body(&[(14, V_I32)], w_base64_encode_body()));
     bodies.push(w_body(&[(10, V_I32)], w_base64_decode_body()));
+    bodies.push(w_body(&[(30, V_I32)], w_sha256_body()));
 
     let ctx = WCtx { bc, const_off: &const_off, globals: &globals, func_map: &func_map };
     for (i, f) in bc.funcs.iter().enumerate() {
@@ -1139,11 +1157,15 @@ pub fn compile(bc: &Bytecode) -> Result<Vec<u8>, String> {
     section(&mut m, 10, &cs);
 
     let mut ds = Vec::new();
-    leb_u32(&mut ds, 1);
+    leb_u32(&mut ds, 2);
     ds.push(0x00);
     ds.push(0x41); leb_i32(&mut ds, 0); ds.push(0x0b);
     leb_u32(&mut ds, data.len() as u32);
     ds.extend_from_slice(&data);
+    ds.push(0x00);
+    ds.push(0x41); leb_i32(&mut ds, SHA_K); ds.push(0x0b);
+    leb_u32(&mut ds, 256);
+    for k in SHA256_K { ds.extend_from_slice(&k.to_le_bytes()); }
     section(&mut m, 11, &ds);
 
     Ok(m)
@@ -1350,6 +1372,10 @@ fn w_compile_function(ctx: &WCtx, f: &crate::bc::Func, fi: usize) -> Result<Vec<
                 } else if name_s == "base64_decode" || name_s == "std::encoding::base64_decode" {
                     w_pop_to(&mut o, sp, scratch_a);
                     w_get(&mut o, scratch_a); w_call(&mut o, F_BASE64_DECODE);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "sha256" || name_s == "std::hash::sha256" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_SHA256);
                     w_push_stack(&mut o, sp, scratch_a);
                 } else if name_s == "json_parse" || name_s == "std::json::parse" {
                     w_pop_to(&mut o, sp, scratch_a);
@@ -2100,5 +2126,184 @@ fn w_base64_decode_body() -> Vec<u8> {
     o.push(0x0b); o.push(0x0b);
     w_get(&mut o, 4); w_get(&mut o, 6); o.push(0xad); w_store_i64(&mut o);
     w_get(&mut o, 4); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o
+}
+
+fn w_sha256_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param0；locals: 1 p,2 len,3 pad,4 padded_len,5 blocks,6 bi
+    // 7..14 h0..h7, 15..22 a..h, 23 j, 24..30 临时
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_i32c(&mut o, 72); o.push(0x6a); w_i32c(&mut o, 6); o.push(0x76);
+    w_i32c(&mut o, 6); o.push(0x74); w_set(&mut o, 4);
+    w_get(&mut o, 4); w_call(&mut o, F_ALLOC); w_set(&mut o, 3);
+    // 清零
+    w_i32c(&mut o, 0); w_set(&mut o, 23);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 23); w_get(&mut o, 4); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 3); w_get(&mut o, 23); o.push(0x6a); w_i32c(&mut o, 0); w_store_i32_8(&mut o);
+    w_get(&mut o, 23); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 23);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    // 复制消息
+    w_i32c(&mut o, 0); w_set(&mut o, 23);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 23); w_get(&mut o, 2); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 3); w_get(&mut o, 23); o.push(0x6a);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 23); o.push(0x6a);
+    o.extend_from_slice(&[0x2d, 0x00, 0x00]);
+    w_store_i32_8(&mut o);
+    w_get(&mut o, 23); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 23);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    // 0x80 与位长度（大端）
+    w_get(&mut o, 3); w_get(&mut o, 2); o.push(0x6a); w_i32c(&mut o, 128); w_store_i32_8(&mut o);
+    w_get(&mut o, 2); w_i32c(&mut o, 3); o.push(0x74); w_set(&mut o, 24);
+    w_get(&mut o, 3); w_get(&mut o, 4); o.push(0x6a); w_set(&mut o, 26);
+    w_get(&mut o, 26); w_i32c(&mut o, 4); o.push(0x6b); w_get(&mut o, 24); w_i32c(&mut o, 24); o.push(0x76); w_store_i32_8(&mut o);
+    w_get(&mut o, 26); w_i32c(&mut o, 3); o.push(0x6b); w_get(&mut o, 24); w_i32c(&mut o, 16); o.push(0x76); w_store_i32_8(&mut o);
+    w_get(&mut o, 26); w_i32c(&mut o, 2); o.push(0x6b); w_get(&mut o, 24); w_i32c(&mut o, 8); o.push(0x76); w_store_i32_8(&mut o);
+    w_get(&mut o, 26); w_i32c(&mut o, 1); o.push(0x6b); w_get(&mut o, 24); w_store_i32_8(&mut o);
+    // 初始 h0..h7
+    w_i32c(&mut o, 0x6a09e667u32 as i32); w_set(&mut o, 7);
+    w_i32c(&mut o, 0xbb67ae85u32 as i32); w_set(&mut o, 8);
+    w_i32c(&mut o, 0x3c6ef372u32 as i32); w_set(&mut o, 9);
+    w_i32c(&mut o, 0xa54ff53au32 as i32); w_set(&mut o, 10);
+    w_i32c(&mut o, 0x510e527fu32 as i32); w_set(&mut o, 11);
+    w_i32c(&mut o, 0x9b05688cu32 as i32); w_set(&mut o, 12);
+    w_i32c(&mut o, 0x1f83d9abu32 as i32); w_set(&mut o, 13);
+    w_i32c(&mut o, 0x5be0cd19u32 as i32); w_set(&mut o, 14);
+    w_get(&mut o, 4); w_i32c(&mut o, 6); o.push(0x76); w_set(&mut o, 5);
+    w_i32c(&mut o, 0); w_set(&mut o, 6);
+    // 外层块循环
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 6); w_get(&mut o, 5); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    // 16 个初始消息字
+    w_i32c(&mut o, 0); w_set(&mut o, 23);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 23); w_i32c(&mut o, 16); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 3); w_get(&mut o, 6); w_i32c(&mut o, 6); o.push(0x74); o.push(0x6a);
+    w_get(&mut o, 23); w_i32c(&mut o, 2); o.push(0x74); o.push(0x6a); w_set(&mut o, 26);
+    w_get(&mut o, 26); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 24);
+    w_get(&mut o, 26); w_i32c(&mut o, 1); o.push(0x6a); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 25);
+    w_get(&mut o, 26); w_i32c(&mut o, 2); o.push(0x6a); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 28);
+    w_get(&mut o, 26); w_i32c(&mut o, 3); o.push(0x6a); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 29);
+    w_get(&mut o, 24); w_i32c(&mut o, 24); o.push(0x74);
+    w_get(&mut o, 25); w_i32c(&mut o, 16); o.push(0x74); o.push(0x72);
+    w_get(&mut o, 28); w_i32c(&mut o, 8); o.push(0x74); o.push(0x72);
+    w_get(&mut o, 29); o.push(0x72); w_set(&mut o, 30);
+    w_i32c(&mut o, SHA_SCHED); w_get(&mut o, 23); w_i32c(&mut o, 2); o.push(0x74); o.push(0x6a);
+    w_get(&mut o, 30); w_store_i32(&mut o);
+    w_get(&mut o, 23); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 23);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    // 消息扩展 16..63
+    w_i32c(&mut o, 16); w_set(&mut o, 23);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 23); w_i32c(&mut o, 64); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_i32c(&mut o, SHA_SCHED); w_get(&mut o, 23); w_i32c(&mut o, 15); o.push(0x6b); w_i32c(&mut o, 2); o.push(0x74); o.push(0x6a);
+    w_load_i32(&mut o); w_set(&mut o, 24);
+    w_i32c(&mut o, SHA_SCHED); w_get(&mut o, 23); w_i32c(&mut o, 2); o.push(0x6b); w_i32c(&mut o, 2); o.push(0x74); o.push(0x6a);
+    w_load_i32(&mut o); w_set(&mut o, 25);
+    w_i32c(&mut o, SHA_SCHED); w_get(&mut o, 23); w_i32c(&mut o, 16); o.push(0x6b); w_i32c(&mut o, 2); o.push(0x74); o.push(0x6a);
+    w_load_i32(&mut o); w_set(&mut o, 26);
+    w_i32c(&mut o, SHA_SCHED); w_get(&mut o, 23); w_i32c(&mut o, 7); o.push(0x6b); w_i32c(&mut o, 2); o.push(0x74); o.push(0x6a);
+    w_load_i32(&mut o); w_set(&mut o, 28);
+    // sigma0(w15) -> 29
+    w_get(&mut o, 24); w_i32c(&mut o, 7); o.push(0x78);
+    w_get(&mut o, 24); w_i32c(&mut o, 18); o.push(0x78); o.push(0x73);
+    w_get(&mut o, 24); w_i32c(&mut o, 3); o.push(0x76); o.push(0x73); w_set(&mut o, 29);
+    // sigma1(w2) -> 30
+    w_get(&mut o, 25); w_i32c(&mut o, 17); o.push(0x78);
+    w_get(&mut o, 25); w_i32c(&mut o, 19); o.push(0x78); o.push(0x73);
+    w_get(&mut o, 25); w_i32c(&mut o, 10); o.push(0x76); o.push(0x73); w_set(&mut o, 30);
+    w_get(&mut o, 30); w_get(&mut o, 28); o.push(0x6a); w_get(&mut o, 29); o.push(0x6a);
+    w_get(&mut o, 26); o.push(0x6a); w_set(&mut o, 30);
+    w_i32c(&mut o, SHA_SCHED); w_get(&mut o, 23); w_i32c(&mut o, 2); o.push(0x74); o.push(0x6a);
+    w_get(&mut o, 30); w_store_i32(&mut o);
+    w_get(&mut o, 23); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 23);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    // 工作变量
+    w_get(&mut o, 7); w_set(&mut o, 15);
+    w_get(&mut o, 8); w_set(&mut o, 16);
+    w_get(&mut o, 9); w_set(&mut o, 17);
+    w_get(&mut o, 10); w_set(&mut o, 18);
+    w_get(&mut o, 11); w_set(&mut o, 19);
+    w_get(&mut o, 12); w_set(&mut o, 20);
+    w_get(&mut o, 13); w_set(&mut o, 21);
+    w_get(&mut o, 14); w_set(&mut o, 22);
+    // 压缩循环
+    w_i32c(&mut o, 0); w_set(&mut o, 23);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 23); w_i32c(&mut o, 64); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 19); w_i32c(&mut o, 6); o.push(0x78);
+    w_get(&mut o, 19); w_i32c(&mut o, 11); o.push(0x78); o.push(0x73);
+    w_get(&mut o, 19); w_i32c(&mut o, 25); o.push(0x78); o.push(0x73); w_set(&mut o, 24);
+    w_get(&mut o, 19); w_get(&mut o, 20); o.push(0x71);
+    w_get(&mut o, 19); w_i32c(&mut o, -1); o.push(0x73); w_get(&mut o, 21); o.push(0x71);
+    o.push(0x73); w_set(&mut o, 25);
+    w_get(&mut o, 22); w_get(&mut o, 24); o.push(0x6a); w_get(&mut o, 25); o.push(0x6a);
+    w_i32c(&mut o, SHA_K); w_get(&mut o, 23); w_i32c(&mut o, 2); o.push(0x74); o.push(0x6a);
+    w_load_i32(&mut o); o.push(0x6a);
+    w_i32c(&mut o, SHA_SCHED); w_get(&mut o, 23); w_i32c(&mut o, 2); o.push(0x74); o.push(0x6a);
+    w_load_i32(&mut o); o.push(0x6a); w_set(&mut o, 26);
+    w_get(&mut o, 15); w_i32c(&mut o, 2); o.push(0x78);
+    w_get(&mut o, 15); w_i32c(&mut o, 13); o.push(0x78); o.push(0x73);
+    w_get(&mut o, 15); w_i32c(&mut o, 22); o.push(0x78); o.push(0x73); w_set(&mut o, 24);
+    w_get(&mut o, 15); w_get(&mut o, 16); o.push(0x71);
+    w_get(&mut o, 15); w_get(&mut o, 17); o.push(0x71); o.push(0x73);
+    w_get(&mut o, 16); w_get(&mut o, 17); o.push(0x71); o.push(0x73); w_set(&mut o, 25);
+    w_get(&mut o, 24); w_get(&mut o, 25); o.push(0x6a); w_set(&mut o, 24);
+    w_get(&mut o, 21); w_set(&mut o, 22);
+    w_get(&mut o, 20); w_set(&mut o, 21);
+    w_get(&mut o, 19); w_set(&mut o, 20);
+    w_get(&mut o, 18); w_get(&mut o, 26); o.push(0x6a); w_set(&mut o, 19);
+    w_get(&mut o, 17); w_set(&mut o, 18);
+    w_get(&mut o, 16); w_set(&mut o, 17);
+    w_get(&mut o, 15); w_set(&mut o, 16);
+    w_get(&mut o, 26); w_get(&mut o, 24); o.push(0x6a); w_set(&mut o, 15);
+    w_get(&mut o, 23); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 23);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 7); w_get(&mut o, 15); o.push(0x6a); w_set(&mut o, 7);
+    w_get(&mut o, 8); w_get(&mut o, 16); o.push(0x6a); w_set(&mut o, 8);
+    w_get(&mut o, 9); w_get(&mut o, 17); o.push(0x6a); w_set(&mut o, 9);
+    w_get(&mut o, 10); w_get(&mut o, 18); o.push(0x6a); w_set(&mut o, 10);
+    w_get(&mut o, 11); w_get(&mut o, 19); o.push(0x6a); w_set(&mut o, 11);
+    w_get(&mut o, 12); w_get(&mut o, 20); o.push(0x6a); w_set(&mut o, 12);
+    w_get(&mut o, 13); w_get(&mut o, 21); o.push(0x6a); w_set(&mut o, 13);
+    w_get(&mut o, 14); w_get(&mut o, 22); o.push(0x6a); w_set(&mut o, 14);
+    w_get(&mut o, 6); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 6);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    // 摘要字节与十六进制输出
+    w_i32c(&mut o, SHA_STATE); w_get(&mut o, 7); w_store_i32(&mut o);
+    w_i32c(&mut o, SHA_STATE + 4); w_get(&mut o, 8); w_store_i32(&mut o);
+    w_i32c(&mut o, SHA_STATE + 8); w_get(&mut o, 9); w_store_i32(&mut o);
+    w_i32c(&mut o, SHA_STATE + 12); w_get(&mut o, 10); w_store_i32(&mut o);
+    w_i32c(&mut o, SHA_STATE + 16); w_get(&mut o, 11); w_store_i32(&mut o);
+    w_i32c(&mut o, SHA_STATE + 20); w_get(&mut o, 12); w_store_i32(&mut o);
+    w_i32c(&mut o, SHA_STATE + 24); w_get(&mut o, 13); w_store_i32(&mut o);
+    w_i32c(&mut o, SHA_STATE + 28); w_get(&mut o, 14); w_store_i32(&mut o);
+    w_i32c(&mut o, 40); w_call(&mut o, F_ALLOC); w_set(&mut o, 27);
+    w_get(&mut o, 27); w_i64c(&mut o, 32); w_store_i64(&mut o);
+    w_i32c(&mut o, 0); w_set(&mut o, 23);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 23); w_i32c(&mut o, 8); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_i32c(&mut o, SHA_STATE); w_get(&mut o, 23); w_i32c(&mut o, 2); o.push(0x74); o.push(0x6a);
+    w_load_i32(&mut o); w_set(&mut o, 24);
+    w_get(&mut o, 27); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 23); w_i32c(&mut o, 2); o.push(0x74); o.push(0x6a);
+    w_set(&mut o, 28);
+    w_get(&mut o, 28); w_get(&mut o, 24); w_i32c(&mut o, 24); o.push(0x76); w_store_i32_8(&mut o);
+    w_get(&mut o, 28); w_i32c(&mut o, 1); o.push(0x6a); w_get(&mut o, 24); w_i32c(&mut o, 16); o.push(0x76); w_store_i32_8(&mut o);
+    w_get(&mut o, 28); w_i32c(&mut o, 2); o.push(0x6a); w_get(&mut o, 24); w_i32c(&mut o, 8); o.push(0x76); w_store_i32_8(&mut o);
+    w_get(&mut o, 28); w_i32c(&mut o, 3); o.push(0x6a); w_get(&mut o, 24); w_store_i32_8(&mut o);
+    w_get(&mut o, 23); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 23);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 27); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    w_call(&mut o, F_HEX_ENCODE);
     o
 }
