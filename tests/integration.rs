@@ -4185,3 +4185,51 @@ fn git源依赖可拉取() {
     assert!(ok, "git fetch failed: {}{}", out, err);
     assert!(out.contains("fetched 2 packages"), "{}", out);
 }
+
+#[test]
+fn 外层容器push新对象逃逸提升() {
+    let src = temp_file("region_outer_push_new.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    var out = [];
+    for i in 0..3 {
+        push(out, [i, i + 1]);
+    }
+    println(str(len(out)));
+}
+"#);
+    let (ok, ir, err) = run_cli(&["ir", src.to_str().unwrap(), "--json"]);
+    assert!(ok, "{}", err);
+    assert!(ir.contains("REGION_ENTER"), "loop body should be region wrapped: {}", ir);
+    assert!(ir.contains("PROMOTE"), "new object push must emit PROMOTE: {}", ir);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "{}{}", out, err);
+    assert!(out.contains("3"), "{}", out);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 外层容器新对象提升原生可运行() {
+    let src = temp_file("region_outer_push_new_native.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    var out = [];
+    for i in 0..3 {
+        push(out, "hey");
+    }
+    println(str(len(out)));
+    println(get(out, 0));
+    println(get(out, 2));
+}
+"#);
+    let out_path = root().join(".ruc").join("test").join("region_outer_push_new.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    make_executable(&out_path);
+    let res = Command::new(&out_path).output().unwrap();
+    assert!(res.status.success(), "native binary failed: {:?}", res);
+    let text = String::from_utf8_lossy(&res.stdout);
+    assert_eq!(text.lines().collect::<Vec<_>>(), vec!["3", "hey", "hey"], "{}", text);
+}

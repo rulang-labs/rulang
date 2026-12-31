@@ -1362,7 +1362,7 @@ fn w_compile_function(ctx: &WCtx, f: &crate::bc::Func, fi: usize) -> Result<Vec<
         o.push(0x04); o.push(0x40);
         let mut next_pc = true;
         match ins.op {
-            OP_NOP | OP_REGION_ENTER | OP_REGION_EXIT => {}
+            OP_NOP | OP_REGION_ENTER | OP_REGION_EXIT | OP_PROMOTE => {}
             OP_PUSH_CONST => {
                 let c = ctx.bc.consts.get(ins.b as usize).ok_or("constant index out of bounds")?;
                 match c {

@@ -61,7 +61,7 @@
   - 已完成：原生后端调用者预留返回值槽（调用 str/bytes 返回函数前 `region_enter`，被调方 `promote_str` 复制到 mark）= P1-4a；测试 `原生返回值槽与逃逸循环体`。
   - 已完成 P1-4d：循环体内对**局部容器**的 push/pop/set/del 不再阻止区域化（`body_isolated` 收集循环体声明的变量；Stage 0 与 Stage 1 同步）。测试 `循环体内局部容器不阻止区域化`。
   - 已完成 P1-4e：`push(外层容器, 字面量/变量)` 不产生新堆对象时放行区域化（codegen `is_outer_push_scalar`；Stage 1 token 级同步）。测试 `外层容器push标量仍区域化`。
-  - 待做：外层容器写入**新分配对象**的逃逸提升。
+  - 已完成 P1-4f：外层容器写入新分配对象的逃逸提升——新增 `OP_PROMOTE`（39），codegen 对 `push(外层, [..] | {..} | "str")` 在调用前发射；VM 中为 no-op，原生后端调用 `rt_promote`（复制到 arena 尾部并推进当前区域 mark）；`rt_list_push` 扩容对区域外容器（`id < region_count[mark]`）推进 mark 以保留扩容结果。Stage 1 同步（`call_needs_promote` + token 级 body_isolated），种子已重建（SHA-256 `8caf8aca…`）。测试 `外层容器push新对象逃逸提升`、`外层容器新对象提升原生可运行`。
 - [x] **P1-5 所有权检查器（基础）**：move 后使用报错（`sema.rs`）、显式 `clone()` 内建、`task::send` 移动；新增测试 `所有权移动检查与显式克隆`。
   - 已完成 P1-5b/5c：新增 `&`/`&mut` 借用表达式与局部借用检查（借用期间禁止 move、共享/可变借用冲突、借用不得逃逸）；Stage 0 与 Stage 1 同步在块结束和 `return` 前对容器局部量插入 `LOAD; DROP`。测试 `借用检查与借用逃逸`、`作用域结束插入容器drop`。
 - [x] **P1-6 内存回归测试**：循环分配有界、容器递归 drop、返回值不泄漏、长跑 `ruc serve` 内存不增长。
@@ -128,9 +128,9 @@
 - [x] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
   - 已完成：Stage 1 新增 `new`、`bench`、`self-host`；`run`（编译后执行）、`run-bc`（内嵌 rulang 版 VM）、`test`（`#[test]` 测试）；`serve`（`std::net::tcp_serve` 监听 127.0.0.1，`serve_handler` 处理 `PING` / `COMPILEHEX <path>`）、`remote`（`tcp_connect` + `COMPILEHEX`，十六进制解码写回 `.rubc`）。
   - 完成：新增标准库内建 `std::net::tcp_serve(port, handler, max_requests)`（VM 内部起监听循环，每个请求用子 VM 调 handler）；Stage 0 `ruc serve` 增加文本协议 `COMPILEHEX`。
-  - 种子已重建（`bootstrap/seed_py/stage1.rubc` 292732 字节，SHA-256 `6864e363…`），Python 种子不动点验证通过。测试 `Stage1新增new与bench命令`、`Stage1运行与测试命令`、`Stage1远程编译与服务`。
+  - 种子已重建（`bootstrap/seed_py/stage1.rubc` 299332 字节，SHA-256 `8caf8acb…`），Python 种子不动点验证通过。测试 `Stage1新增new与bench命令`、`Stage1运行与测试命令`、`Stage1远程编译与服务`。
 - [x] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
-  - 已完成：仅用 Python 标准库（`python bootstrap/seed_py/verify.py`）完成字节码自举不动点验证（`stage1.rubc` SHA-256 `6864e363421fb8e6cae66782e7a2590614c5de620ada46db9488861402e60efa`）；`python bootstrap/seed_py/runner.py` 可在无 Rust 环境编译并运行示例；原生种子链 `bootstrap/native_seed/linux-x86_64/ruc` 亦无需 cargo。
+  - 已完成：仅用 Python 标准库（`python bootstrap/seed_py/verify.py`）完成字节码自举不动点验证（`stage1.rubc` SHA-256 `8caf8acb6127f26fccc5b37c8e1733abbf4eceb7146e347e57e3d2ee7074e51f`）；`python bootstrap/seed_py/runner.py` 可在无 Rust 环境编译并运行示例；原生种子链 `bootstrap/native_seed/linux-x86_64/ruc` 亦无需 cargo。
   - 说明：六平台原生种子发布仍属后续工作（P4-1）。
 - [x] **P3-4 原生 Stage 1 自编译不动点**：逐字节一致，纳入 CI 与 `self-host`。
   - 已完成：`ruc self-host --native` 在 linux-x86_64 上用固定原生种子生成 gen1、gen1 再生成 gen2，逐字节校验 `seed == gen1 == gen2`，并用 gen2 编译运行 `examples/minimal.ru`；新增测试 `原生自编译不动点`，CI 的 `cargo test --offline` 自动覆盖。

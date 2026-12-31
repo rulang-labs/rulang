@@ -291,6 +291,11 @@ impl Vm {
                 self.stack.truncate(mark);
                 continue;
             }
+            if ins.op == OP_PROMOTE {
+                // VM 的值是 Rc 托管的，区域回滚只截断栈，提升即无操作。
+                self.frames.last_mut().unwrap().pc += 1;
+                continue;
+            }
             if ins.op == OP_DROP {
                 self.frames.last_mut().unwrap().pc += 1;
                 if self.stack.pop().is_none() {

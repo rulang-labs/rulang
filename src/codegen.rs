@@ -274,7 +274,8 @@ impl<'a> Gen<'a> {
                     || (self.is_local_container_mutator(callee) && args.first().map(|&a| {
                         matches!(self.prog.get(a), Node::Var(n) if locals.contains(n))
                     }).unwrap_or(false))
-                    || self.is_outer_push_scalar(callee, args);
+                    || self.is_outer_push_scalar(callee, args)
+                    || self.is_outer_push_new(callee, args);
                 ok_callee && args.iter().all(|&a| self.expr_isolated(a, locals))
             }
             _ => false,
@@ -300,6 +301,17 @@ impl<'a> Gen<'a> {
         }
         matches!(self.prog.get(args[0]), Node::Var(_))
             && matches!(self.prog.get(args[1]), Node::Int(_) | Node::Bool(_) | Node::Var(_))
+    }
+
+    /// push(外层容器, 新分配对象)：先提升到区域外再写入，避免区域回滚后悬垂。
+    fn is_outer_push_new(&self, callee: &str, args: &[NodeId]) -> bool {
+        let resolved = resolve_callee(callee, &self.uses);
+        let canonical = crate::stdlib::canonical_name(&resolved);
+        if canonical != "std::core::push" || args.len() != 2 {
+            return false;
+        }
+        matches!(self.prog.get(args[0]), Node::Var(_))
+            && matches!(self.prog.get(args[1]), Node::List(_) | Node::Map(_) | Node::Str(_))
     }
 
     /// 纯内建白名单：无副作用、不会把值存进外层容器。
@@ -649,6 +661,9 @@ impl<'a> Gen<'a> {
                 let resolved = resolve_callee(&callee, &self.uses);
                 for &a in &args {
                     self.emit_expr(a, code);
+                }
+                if self.is_outer_push_new(&callee, &args) {
+                    code.push(Instr::new(OP_PROMOTE, 0, 0, 0));
                 }
                 let ni = self.intern_str(&resolved);
                 code.push(Instr::new(OP_CALL, 0, ni, args.len() as u32));

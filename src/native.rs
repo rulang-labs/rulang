@@ -1751,7 +1751,7 @@ fn analyze_fn(
                 let _ = pop(&mut st, "DROP")?;
                 push_state(next, st);
             }
-            OP_REGION_ENTER | OP_REGION_EXIT => {
+            OP_REGION_ENTER | OP_REGION_EXIT | OP_PROMOTE => {
                 push_state(next, st);
             }
             _ => return Err(format!("unknown opcode {}", ins.op)),
@@ -3570,6 +3570,12 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                     }
                 }
                 OP_DROP => {}
+                OP_PROMOTE => {
+                    a.load_base(A0, FP, ss(sp - 1));
+                    let p = a.call();
+                    a.patch_branch(p, self.l.promote as i64 - base as i64);
+                    a.store_base(FP, ss(sp - 1), RET);
+                }
                 OP_REGION_ENTER => {
                     let p = a.call();
                     a.patch_branch(p, self.l.region_enter as i64 - base as i64);

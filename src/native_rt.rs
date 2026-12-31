@@ -479,6 +479,7 @@ pub struct RuntimeLabels {
     pub region_exit: usize,
     /// P1-4a：调用者预留的返回值槽（str/bytes 直接写入区域 mark 处）。
     pub promote_str: usize,
+    pub promote: usize,
     /// rt_start 中 `call main` 的分支占位位置（img.text 内），由外层回填。
     pub main_call_patch: usize,
     /// rt_start 中 `call $init` 的分支占位位置，由外层回填。
@@ -925,6 +926,48 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.store_base(T1, OFF_USED as i32, T3);
     a.store_base(T1, OFF_COUNT as i32, T5);
     a.store_base(T1, OFF_REGION_SP as i32, T0);
+    a.ret();
+
+    // ---- rt_promote(A0=id)：把对象复制到 arena 尾部并推进当前区域 mark（区域退出时不被回收） ----
+    l.promote = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    lea_data(&mut a, base, img, T1, rt.globals_off);
+    a.load_base(T0, T1, OFF_REGION_SP as i32);
+    a.test_rr(T0, T0);
+    let promote_no_region = a.jcc(Cond::Eq);
+    a.mov_rr(RET, A0);
+    a.ret();
+    let promote_no_region_pos = a.pos();
+    a.patch_branch(promote_no_region, promote_no_region_pos as i64);
+    a.mov_imm32(T4, 1);
+    a.sub_rr(T0, T4);
+    a.load_base(T3, T1, OFF_USED as i32);
+    a.load_base(T5, T1, OFF_COUNT as i32);
+    lea_data(&mut a, base, img, T2, rt.str_ptrs_off);
+    a.load_indexed(T6, T2, A0, 3);
+    lea_data(&mut a, base, img, T2, rt.str_lens_off);
+    a.load_indexed(T8, T2, A0, 3);
+    lea_data(&mut a, base, img, T2, rt.arena_off);
+    a.load_base(T7, T2, 0);
+    a.add_rr(T7, T3);
+    a.copy_bytes(T7, T6, T8);
+    lea_data(&mut a, base, img, T2, rt.str_ptrs_off);
+    a.store_indexed(T2, T5, 3, T7);
+    lea_data(&mut a, base, img, T2, rt.str_lens_off);
+    a.store_indexed(T2, T5, 3, T8);
+    lea_data(&mut a, base, img, T2, rt.str_caps_off);
+    a.clear_r(T4);
+    a.store_indexed(T2, T5, 3, T4);
+    a.mov_rr(RET, T5);
+    a.mov_imm32(T4, 1);
+    a.add_rr(T5, T4);
+    a.add_rr(T3, T8);
+    a.store_base(T1, OFF_USED as i32, T3);
+    a.store_base(T1, OFF_COUNT as i32, T5);
+    lea_data(&mut a, base, img, T2, rt.region_used_off);
+    a.store_indexed(T2, T0, 3, T3);
+    lea_data(&mut a, base, img, T2, rt.region_count_off);
+    a.store_indexed(T2, T0, 3, T5);
     a.ret();
 
     // ---- rt_arena_used -> RET=arena 已用字节数（测试/自省） ----
@@ -3125,6 +3168,25 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     let lp_over = a.jcc(Cond::Ugt);
     a.patch_branch(lp_over, l.panic_arena_cap as i64 - base as i64);
     a.store_base(T1, OFF_USED as i32, T4);
+    // 若该列表是区域外创建的（外层容器），扩容结果必须保留：推进当前区域的 mark。
+    a.load_base(T4, T1, OFF_REGION_SP as i32);
+    a.test_rr(T4, T4);
+    let lp_no_region = a.jcc(Cond::Eq);
+    a.mov_imm32(T6, 1);
+    a.sub_rr(T4, T6);
+    lea_data(&mut a, base, img, T6, rt.region_count_off);
+    a.load_indexed(T6, T6, T4, 3);
+    a.cmp_rr(T7, T6);
+    let lp_not_outer = a.jcc(Cond::Uge);
+    a.push(T0);
+    lea_data(&mut a, base, img, T6, rt.region_used_off);
+    a.load_base(T0, T1, OFF_USED as i32);
+    a.store_indexed(T6, T4, 3, T0);
+    a.pop(T0);
+    let lp_not_outer_pos = a.pos();
+    a.patch_branch(lp_not_outer, lp_not_outer_pos as i64);
+    let lp_no_region_pos = a.pos();
+    a.patch_branch(lp_no_region, lp_no_region_pos as i64);
     lea_data(&mut a, base, img, T6, rt.arena_off);
     a.load_base(T6, T6, 0);
     a.add_rr(T6, T0);

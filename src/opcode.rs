@@ -51,9 +51,11 @@ pub const OP_DROP: u8 = 36;
 pub const OP_REGION_ENTER: u8 = 37;
 /// P1：退出当前区域（恢复到 mark，批量释放该作用域分配的值）。
 pub const OP_REGION_EXIT: u8 = 38;
+/// P1：把栈顶的新分配对象提升到当前区域之外（区域退出时不被回收）。
+pub const OP_PROMOTE: u8 = 39;
 
 /// 最大操作码编号，用于校验。
-pub const OP_MAX: u8 = 38;
+pub const OP_MAX: u8 = 39;
 
 /// 一条 16 字节定长指令。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -135,6 +137,7 @@ impl Instr {
             OP_DROP => "DROP",
             OP_REGION_ENTER => "REGION_ENTER",
             OP_REGION_EXIT => "REGION_EXIT",
+            OP_PROMOTE => "PROMOTE",
             _ => "UNKNOWN",
         }
     }

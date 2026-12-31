@@ -1170,6 +1170,7 @@ fn compile_prefix(st: map) -> str {
         }
         if at_op(st, "(") {
             bump(st);
+            let args_start = get(st, "pos");
             var argc = 0;
             while !at_op(st, ")") {
                 compile_range(st);
@@ -1177,6 +1178,7 @@ fn compile_prefix(st: map) -> str {
                 if at_op(st, ",") { bump(st); } else { break; }
             }
             expect_op(st, ")");
+            let args_end = get(st, "pos");
             let resolved = resolve_callee(st, name);
             let funcs = get(st, "sema_funcs");
             if has(funcs, resolved) {
@@ -1204,6 +1206,9 @@ fn compile_prefix(st: map) -> str {
                 }
             }
             let ni = intern_str(st, resolved);
+            if call_needs_promote(st, args_start, args_end, resolved, argc) {
+                emit(st, 39, 0, 0, 0);
+            }
             emit(st, 27, 0, ni, argc);
         } else if contains(name, "::") {
             fail_at(st, at, "`" + name + "` is a module path and can only be used for function calls, for example `" + name + "()`");
@@ -1404,6 +1409,39 @@ fn collect_loop_locals(st: map, start: int) -> list {
     return out;
 }
 
+fn call_needs_promote(st: map, start: int, end: int, resolved: str, argc: int) -> bool {
+    if (resolved != "std::core::push" && resolved != "push") || argc != 2 { return false; }
+    let toks = get(st, "toks");
+    var depth = 0;
+    var comma = -1;
+    var i = start;
+    while i < end {
+        let k = get(get(toks, i), "k");
+        if k == 25 || k == 29 || k == 27 { depth = depth + 1; }
+        else if k == 26 || k == 30 || k == 28 { depth = depth - 1; }
+        else if depth == 0 && k == 31 { comma = i; break; }
+        i = i + 1;
+    }
+    if comma < 0 { return false; }
+    if comma != start + 1 || get(get(toks, start), "k") != 1 { return false; }
+    let j = comma + 1;
+    if j >= end { return false; }
+    let vk = get(get(toks, j), "k");
+    if vk == 3 { return j + 1 == end - 1; }
+    if vk == 29 || vk == 27 {
+        var dd = 0;
+        var p = j;
+        while p < end {
+            let kp = get(get(toks, p), "k");
+            if kp == 29 || kp == 27 || kp == 25 { dd = dd + 1; }
+            else if kp == 30 || kp == 28 || kp == 26 { dd = dd - 1; }
+            p = p + 1;
+            if dd == 0 { return p == end - 1; }
+        }
+    }
+    return false;
+}
+
 fn body_isolated(st: map, start: int) -> bool {
     let toks = get(st, "toks");
     let locals = collect_loop_locals(st, start);
@@ -1426,13 +1464,27 @@ fn body_isolated(st: map, start: int) -> bool {
                     if is_mut && q + 2 < len(toks) && get(get(toks, q + 2), "k") == 1 {
                         ok = in_list(locals, get(get(toks, q + 2), "t"));
                     }
-                    if !ok && t == "push" && q + 5 < len(toks)
+                    if !ok && t == "push" && q + 4 < len(toks)
                         && get(get(toks, q + 1), "k") == 25
                         && get(get(toks, q + 2), "k") == 1
-                        && get(get(toks, q + 3), "k") == 31
-                        && get(get(toks, q + 5), "k") == 26 {
+                        && get(get(toks, q + 3), "k") == 31 {
                         let vk = get(get(toks, q + 4), "k");
-                        if vk == 1 || vk == 2 { ok = true; }
+                        var after = q + 5;
+                        if vk == 29 || vk == 27 {
+                            var dd = 0;
+                            var j = q + 4;
+                            while j < len(toks) {
+                                let kj = get(get(toks, j), "k");
+                                if kj == 29 || kj == 27 || kj == 25 { dd = dd + 1; }
+                                else if kj == 30 || kj == 28 || kj == 26 { dd = dd - 1; }
+                                j = j + 1;
+                                if dd == 0 { after = j; break; }
+                                if j >= len(toks) { break; }
+                            }
+                        }
+                        if after < len(toks) && get(get(toks, after), "k") == 26 {
+                            if vk == 1 || vk == 2 || vk == 3 || vk == 29 || vk == 27 { ok = true; }
+                        }
                     }
                     if !ok { return false; }
                 }
@@ -2164,7 +2216,7 @@ fn opcode_name(op: int) -> str {
         "INDEX", "INDEX_SET", "LEN",
         "JMP", "JMP_FALSE", "JMP_TRUE", "CALL", "RET",
         "MAKE_LIST", "MAKE_MAP", "PUSH_TRUE", "PUSH_FALSE", "PUSH_UNIT", "RANGE",
-        "TRY", "DROP", "REGION_ENTER", "REGION_EXIT"
+        "TRY", "DROP", "REGION_ENTER", "REGION_EXIT", "PROMOTE"
     ];
     if op >= 0 && op < len(names) { return get(names, op); }
     return "UNKNOWN";
