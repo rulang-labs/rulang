@@ -1011,6 +1011,30 @@ fn 原生Stage1字节码与Stage0一致() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器支持问号与option() {
+    // 用固定原生种子重建 native_compiler，再用它编译使用 `?` / option / result 的样例并运行。
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let nc = root().join(".ruc").join("test").join("nc_for_option");
+    let st = Command::new(&seed).current_dir(root())
+        .args(["build", "bootstrap/native_compiler/main.ru", "-o", nc.to_str().unwrap()]).output().unwrap();
+    assert!(st.status.success(), "seed rebuild failed: {}", String::from_utf8_lossy(&st.stderr));
+    make_executable(&nc);
+    for (name, expected) in [("tests/benchmark/t6.ru", "7"), ("tests/benchmark/t7.ru", "3")] {
+        let elf = root().join(".ruc").join("test").join(format!("{}.elf", name.replace('/', "_")));
+        let st = Command::new(&nc).current_dir(root())
+            .args(["build", name, "-o", elf.to_str().unwrap()]).output().unwrap();
+        assert!(st.status.success(), "native_compiler build {} failed: {}",
+            name, String::from_utf8_lossy(&st.stderr));
+        make_executable(&elf);
+        let out = Command::new(&elf).output().unwrap();
+        assert!(out.status.success(), "native_compiler output {} failed", name);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected, "{}", name);
+    }
+}
+
+#[test]
 fn Stage1覆盖完整核心语法() {
     let src = r#"
 // 综合语法回归：Stage1 与 Stage0 必须逐字节一致

@@ -98,7 +98,8 @@
 
 - [ ] **P3-1 同步语义**：`bootstrap/native_x64/main.ru`、`bootstrap/native_compiler/main.ru` 支持 P1/P2 新语义。
   - 已完成：Stage 1 与 native_compiler 的前端支持 `?` 与 option/result（`?` token、`OP_TRY`、option/result 内建表与返回类型、`option`/`result` 类型名与 `std::option`/`std::result` 能力名）；`tests/benchmark/t6.ru`、`t7.ru` 的 Stage 0/Stage 1 字节码逐字节一致（并入 `原生Stage1字节码与Stage0一致` 测试）。
-  - 待做：`native_x64` 后端的 `OP_TRY`/option/result 运行时、所有权 move 检查、P2 FFI 语义。
+  - 已完成：`native_compiler` 后端支持 `OP_TRY` 与 option/result 运行时（二元组 (tag,payload) 表示、some/none/ok/err/is_*/unwrap*/unwrap_or 代码生成、`?` 提前返回）；重建原生种子 `bootstrap/native_seed/linux-x86_64/ruc` + SHA256SUMS，新增测试 `原生编译器支持问号与option`。
+  - 待做：所有权 move 检查、P2 FFI 语义；`native_x64/main.ru` 独立后端同步。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
 - [ ] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
 - [ ] **P3-4 原生 Stage 1 自编译不动点**：逐字节一致，纳入 CI 与 `self-host`。

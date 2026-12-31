@@ -2500,6 +2500,8 @@ fn merge_types(left: str, right: str) -> str {
     let b = base_type(right);
     if a == "" { return b; }
     if b == "" { return a; }
+    if a == "any" { return b; }
+    if b == "any" { return a; }
     if a == b { return a; }
     if starts_with(a, "@") {
         set(list_binding, slice(a, 1, len(a)), b);
@@ -2571,6 +2573,15 @@ fn tuple_type(field: list) -> str {
     }
     push(tuple_type, field);
     return "tuple:" + str(i);
+}
+
+// option/result 用二元组 (tag, payload) 表示，取其中的载荷类型。
+fn option_payload(kind: str) -> str {
+    if starts_with(kind, "tuple:") {
+        let f = get(tuple_type, int(slice(kind, 6, len(kind))));
+        if len(f) >= 2 { return get(f, 1); }
+    }
+    return "any";
 }
 
 fn tuple_field_type(kind: str, key: str, consts: list) -> list {
@@ -3138,6 +3149,32 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 if c != 1 { panic("base64_decode expects one argument"); }
                 take_type(stack, "str");
                 push(stack, "bytes");
+            } else if name == "some" || name == "std::option::some" || name == "ok" || name == "std::result::ok" {
+                if c != 1 { panic("some/ok expects one argument"); }
+                let v = take_type(stack, "any");
+                push(stack, tuple_type(["int", v]));
+            } else if name == "none" || name == "std::option::none" {
+                if c != 0 { panic("none expects no arguments"); }
+                push(stack, tuple_type(["int", "any"]));
+            } else if name == "err" || name == "std::result::err" {
+                if c != 1 { panic("err expects one argument"); }
+                let v = take_type(stack, "any");
+                push(stack, tuple_type(["int", v]));
+            } else if name == "is_some" || name == "std::option::is_some" || name == "is_ok" || name == "std::result::is_ok"
+                || name == "is_none" || name == "std::option::is_none" || name == "is_err" || name == "std::result::is_err" {
+                if c != 1 { panic("option/result predicate expects one argument"); }
+                take_type(stack, "any");
+                push(stack, "bool");
+            } else if name == "unwrap" || name == "std::option::unwrap" || name == "std::result::unwrap"
+                || name == "unwrap_err" || name == "std::result::unwrap_err" {
+                if c != 1 { panic("unwrap expects one argument"); }
+                let o = take_type(stack, "any");
+                push(stack, option_payload(o));
+            } else if name == "unwrap_or" || name == "std::option::unwrap_or" || name == "std::result::unwrap_or" {
+                if c != 2 { panic("unwrap_or expects two arguments"); }
+                let d = take_type(stack, "any");
+                let o = take_type(stack, "any");
+                push(stack, merge_types(option_payload(o), d));
             } else { panic("integer backend does not support call " + name); }
         }
         else if op == 28 {
@@ -3195,6 +3232,10 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
         else if op == 34 {
             take_type(stack, "int"); take_type(stack, "int");
             push(stack, "list:int");
+        }
+        else if op == 35 {
+            let o = take_type(stack, "any");
+            push(stack, option_payload(o));
         }
         else { panic("integer backend does not support opcode " + str(op)); }
         push(pending, [pc + 1, stack]);
@@ -3416,6 +3457,19 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
             else if op == 34 {
                 emit_bytes(code, [89, 88]);
                 add_relocation(relocations, emit_branch(code, [232]), -19);
+                push(code, 80);
+            }
+            else if op == 35 {
+                emit_bytes(code, [88, 80]);                        // pop rax; push rax（pair 留给失败提前返回）
+                emit_bytes(code, [72, 139, 64, 16, 72, 139, 0]);   // mov rax,[rax+16]; mov rax,[rax]（tag）
+                emit_bytes(code, [72, 131, 248, 1]);               // cmp rax, 1
+                let fail = emit_branch(code, [15, 133]);           // jne fail
+                emit_bytes(code, [88]);                            // pop rax（丢弃重复的 pair）
+                emit_bytes(code, [72, 139, 64, 16, 72, 139, 64, 8]); // mov rax,[rax+16]; mov rax,[rax+8]（value）
+                let done = emit_branch(code, [233]);               // jmp done
+                patch_branch(code, fail, len(code));
+                emit_bytes(code, [88, 201, 195]);                  // pop rax; leave; ret（提前返回 pair）
+                patch_branch(code, done, len(code));
                 push(code, 80);
             }
             else if op == 8 && (get(normalize_stack(get(reachable, str(pc))), len(normalize_stack(get(reachable, str(pc)))) - 1) == "str"
@@ -3813,6 +3867,42 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                         else { add_relocation(relocations, emit_branch(code, [232]), -8); }
                         push(code, 80);
                     }
+                } else if name == "some" || name == "std::option::some" || name == "ok" || name == "std::result::ok" {
+                    emit_bytes(code, [88, 106, 1, 80]);   // pop rax; push 1; push rax
+                    emit_pair_make(code, relocations);
+                } else if name == "none" || name == "std::option::none" {
+                    emit_bytes(code, [106, 0, 106, 0]);   // push 0; push 0
+                    emit_pair_make(code, relocations);
+                } else if name == "err" || name == "std::result::err" {
+                    emit_bytes(code, [88, 106, 0, 80]);   // pop rax; push 0; push rax
+                    emit_pair_make(code, relocations);
+                } else if name == "is_some" || name == "std::option::is_some" || name == "is_ok" || name == "std::result::is_ok" {
+                    emit_bytes(code, [88, 72, 139, 64, 16, 72, 139, 0]);         // rax = tag
+                    emit_bytes(code, [72, 131, 248, 1, 15, 148, 192, 15, 182, 192, 80]); // cmp 1; sete; movzx; push
+                } else if name == "is_none" || name == "std::option::is_none" || name == "is_err" || name == "std::result::is_err" {
+                    emit_bytes(code, [88, 72, 139, 64, 16, 72, 139, 0]);         // rax = tag
+                    emit_bytes(code, [72, 131, 248, 0, 15, 148, 192, 15, 182, 192, 80]); // cmp 0; sete; movzx; push
+                } else if name == "unwrap" || name == "std::option::unwrap" || name == "std::result::unwrap" {
+                    emit_bytes(code, [88, 72, 139, 72, 16, 72, 139, 9, 72, 131, 249, 1]); // rcx = tag; cmp 1
+                    let bad = emit_branch(code, [15, 133]);      // jne fail
+                    add_relocation(relocations, bad, -2);
+                    emit_bytes(code, [72, 139, 64, 16, 72, 139, 64, 8, 80]); // rax = value; push
+                } else if name == "unwrap_err" || name == "std::result::unwrap_err" {
+                    emit_bytes(code, [88, 72, 139, 72, 16, 72, 139, 9, 72, 131, 249, 0]); // rcx = tag; cmp 0
+                    let bad = emit_branch(code, [15, 133]);      // jne fail
+                    add_relocation(relocations, bad, -2);
+                    emit_bytes(code, [72, 139, 64, 16, 72, 139, 64, 8, 80]); // rax = value; push
+                } else if name == "unwrap_or" || name == "std::option::unwrap_or" || name == "std::result::unwrap_or" {
+                    emit_bytes(code, [89, 88]);                  // pop rcx (default); pop rax (option)
+                    emit_bytes(code, [72, 139, 80, 16, 72, 139, 18]); // rdx = tag
+                    emit_bytes(code, [72, 131, 250, 1]);         // cmp rdx, 1
+                    let use_default = emit_branch(code, [15, 133]);
+                    emit_bytes(code, [72, 139, 64, 16, 72, 139, 64, 8]); // rax = value
+                    let done = emit_branch(code, [233]);
+                    patch_branch(code, use_default, len(code));
+                    emit_bytes(code, [72, 137, 200]);            // mov rax, rcx
+                    patch_branch(code, done, len(code));
+                    push(code, 80);
                 } else {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
                     let kind = get(type_stack, len(type_stack) - 1);
@@ -3986,6 +4076,18 @@ fn emit_new_list(code: bytes, relocations: list) -> unit {
     add_relocation(relocations, emit_branch(code, [15, 135]), -2);
     emit_bytes(code, [76, 137, 232, 77, 137, 69, 0, 77, 141, 72, 4, 77, 137, 77, 8]);
     emit_bytes(code, [77, 141, 77, 24, 77, 137, 77, 16, 77, 137, 213, 195]);
+}
+
+// 构造 option/result 的二元组 (tag, payload)：栈上已压好两个元素（元素 0 在下）。
+fn emit_pair_make(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 184]); write_integer(code, 2, 8);       // mov rax, 2
+    add_relocation(relocations, emit_branch(code, [232]), -11);   // call new_list
+    emit_bytes(code, [72, 139, 80, 16]);                          // mov rdx, [rax+16]
+    push(code, 89);
+    slot_address(code, [72, 137, 138], 8);                        // [rdx+8] = rcx
+    push(code, 89);
+    slot_address(code, [72, 137, 138], 0);                        // [rdx] = rcx
+    push(code, 80);
 }
 
 fn emit_list_operations(code: bytes, relocations: list) -> list {
