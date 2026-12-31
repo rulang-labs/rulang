@@ -4134,3 +4134,54 @@ fn main() {
     let (ok, _, err) = run_cli(&["run", src.to_str().unwrap()]);
     assert!(ok, "{}", err);
 }
+
+#[test]
+fn git源依赖可拉取() {
+    let git = std::env::var("RUC_GIT").unwrap_or_else(|_| {
+        if Command::new("git").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+            "git".to_string()
+        } else if std::path::Path::new("/mnt/c/Program Files/Git/cmd/git.exe").exists() {
+            "/mnt/c/Program Files/Git/cmd/git.exe".to_string()
+        } else {
+            String::new()
+        }
+    });
+    if git.is_empty() {
+        return; // 没有 git 时跳过
+    }
+    let base = root().join(".ruc").join("test").join("git_fetch");
+    let _ = fs::remove_dir_all(&base);
+    let repo = base.join("repo");
+    let app = base.join("app");
+    let home = base.join("home");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(repo.join("ru.toml"), "[package]\nname = \"glib\"\nversion = \"0.2.0\"\n").unwrap();
+    fs::write(repo.join("g.ru"), "fn g() -> int { return 1; }\n").unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["-c", "user.email=a@b.c", "-c", "user.name=x", "add", "-A"],
+        vec!["-c", "user.email=a@b.c", "-c", "user.name=x", "commit", "-qm", "init"],
+    ] {
+        let ok = Command::new(&git).current_dir(&repo).args(&args).status().unwrap().success();
+        assert!(ok, "git {:?} failed", args);
+    }
+    let mut repo_url = repo.to_string_lossy().to_string();
+    if let Some(rest) = repo_url.strip_prefix("/mnt/") {
+        if rest.len() > 2 && rest.as_bytes()[1] == b'/' {
+            let drive = (rest.as_bytes()[0] as char).to_ascii_uppercase();
+            repo_url = format!("{}:/{}", drive, &rest[2..]);
+        }
+    }
+    fs::write(
+        app.join("ru.toml"),
+        format!("[package]\nname = \"gapp\"\nversion = \"1.0.0\"\n\n[dependencies]\nglib = {{ git = \"{}\", rev = \"HEAD\" }}\n", repo_url),
+    ).unwrap();
+    let (ok, out, err) = run_cli_env(
+        &["fetch", app.to_str().unwrap()],
+        &[("RUC_GIT", &git), ("RUC_HOME", home.to_str().unwrap())],
+    );
+    assert!(ok, "git fetch failed: {}{}", out, err);
+    assert!(out.contains("fetched 2 packages"), "{}", out);
+}

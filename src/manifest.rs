@@ -501,6 +501,44 @@ fn add_path_package(
     Ok(())
 }
 
+fn git_binary() -> String {
+    env::var("RUC_GIT").unwrap_or_else(|_| "git".to_string())
+}
+
+pub fn git_cache_dir(url: &str, rev: &str) -> PathBuf {
+    let key = ed25519::hex(&ed25519::sha256(format!("{}\n{}", url, rev).as_bytes()));
+    cache_dir().join("git").join(key)
+}
+
+/// 用 `git` 拉取 git 源并检出指定 rev，缓存到 `~/.ruc/cache/git/<hash>`。
+pub fn git_fetch(url: &str, rev: &str) -> Result<PathBuf, String> {
+    let dir = git_cache_dir(url, rev);
+    if dir.join("ru.toml").is_file() {
+        return Ok(dir);
+    }
+    if dir.exists() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("failed to create `{}`: {}", dir.display(), e))?;
+    let status = std::process::Command::new(git_binary())
+        .args(["clone", "--quiet", url])
+        .arg(&dir)
+        .status()
+        .map_err(|e| format!("failed to run git: {}", e))?;
+    if !status.success() {
+        return Err(format!("git clone failed for `{}`", url));
+    }
+    let status = std::process::Command::new(git_binary())
+        .current_dir(&dir)
+        .args(["checkout", "--quiet", rev])
+        .status()
+        .map_err(|e| format!("failed to run git: {}", e))?;
+    if !status.success() {
+        return Err(format!("git checkout `{}` failed for `{}`", rev, url));
+    }
+    Ok(dir)
+}
+
 fn resolve_dep(
     cfg: &Config,
     packages: &mut Vec<Package>,
@@ -524,12 +562,23 @@ fn resolve_dep(
         DepSource::Git { url, rev } => {
             let source = format!("git+{}?rev={}", url, rev);
             if seen.insert((name.to_string(), source.clone())) {
+                let mut version = "0.0.0".to_string();
+                let mut checksum = String::new();
+                let mut deps: Vec<String> = Vec::new();
+                if fetch {
+                    let dir = git_fetch(url, rev)?;
+                    if let Ok(m) = load(&dir.join("ru.toml")) {
+                        version = m.version.clone();
+                        deps = m.dependencies.keys().cloned().collect();
+                    }
+                    checksum = format!("sha256:{}", content_checksum(&dir).unwrap_or_default());
+                }
                 packages.push(Package {
                     name: name.to_string(),
-                    version: "0.0.0".to_string(),
+                    version,
                     source,
-                    checksum: String::new(),
-                    deps: Vec::new(),
+                    checksum,
+                    deps,
                 });
             }
             Ok(())

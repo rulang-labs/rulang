@@ -194,7 +194,8 @@
   - 测试：`包管理与注册表闭环`（publish → lock → tree → why → vendor → 篡改后 fetch 失败）。
 - [x] **P5-6** 验收：离线构建、可复现锁文件、自建注册表与镜像可用。
   - 已完成：可复现锁文件、本地自建注册表与镜像替换配置；`ruc build` 按 `ru.toml` 依赖图（`resolve_packages`）把 path / 缓存（registry）依赖的 `.ru` 源码合并到入口源码之前一起编译，依赖函数可直接调用。测试 `构建按依赖图合并依赖源码`。
-  - 待做：http(s) 注册表与 git 拉取（当前 registry 仅本地目录、git 只记录不拉取）。
+  - 已完成：git 源拉取——`ruc fetch` 用 `git clone` + `git checkout <rev>` 拉取到 `~/.ruc/cache/git/<hash>`（`RUC_GIT` 环境变量可覆盖 git 可执行文件，测试 `git源依赖可拉取`）。
+  - 待做：http(s) 注册表拉取（当前 registry 仅本地目录）。
 
 ---
 
