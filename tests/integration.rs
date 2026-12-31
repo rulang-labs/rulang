@@ -515,6 +515,43 @@ fn 原生AOT_Linux_AArch64与VM输出逐字节一致() {
 }
 
 #[test]
+fn 目标平台矩阵() {
+    let (ok, out, err) = run_cli(&["targets"]);
+    assert!(ok, "ruc targets 失败：{}", err);
+    for t in ["windows-x86_64", "linux-x86_64", "linux-aarch64", "windows-aarch64",
+              "macos-x86_64", "macos-aarch64", "aarch64-unknown-none"] {
+        assert!(out.contains(t), "矩阵缺少目标 {}：{}", t, out);
+    }
+    assert!(out.contains("std::task"), "矩阵缺少 std 模块：{}", out);
+    assert!(out.contains("compile-error"), "矩阵缺少 compile-error 状态：{}", out);
+    assert!(out.contains("std::mmio"), "{}", out);
+}
+
+#[test]
+fn 裸机编译期能力检查() {
+    // 裸机没有线程：task::spawn 必须在编译期报错
+    let task = temp_file("bare_task.ru",
+        "use std::io;\nuse std::task;\nfn worker() -> int { return 1; }\nfn main() { let t = task::spawn(\"worker\", []); println(str(task::join(t))); }");
+    let (ok, _, err) = run_cli(&["build", "--native", "--target", "aarch64-unknown-none",
+        task.to_str().unwrap(), "-o", task.with_extension("elf").to_str().unwrap()]);
+    assert!(!ok, "裸机 task::spawn 应编译期报错");
+    assert!(err.contains("std::task"), "应指出 std::task：{}", err);
+
+    // 裸机没有熵源：rand::int 必须在编译期报错
+    let rand = temp_file("bare_rand.ru",
+        "use std::io;\nuse std::rand;\nfn main() { println(str(rand::int(1, 10))); }");
+    let (ok, _, err) = run_cli(&["build", "--native", "--target", "aarch64-unknown-none",
+        rand.to_str().unwrap(), "-o", rand.with_extension("elf").to_str().unwrap()]);
+    assert!(!ok, "裸机 rand::int 应编译期报错");
+    assert!(err.contains("std::rand"), "应指出 std::rand：{}", err);
+
+    // 桌面目标仍可构建随机数程序（与裸机形成对照）
+    let (ok, _, err) = run_cli(&["build", "--native", rand.to_str().unwrap(),
+        "-o", rand.with_extension("bin").to_str().unwrap()]);
+    assert!(ok, "桌面目标应能构建 rand 程序：{}", err);
+}
+
+#[test]
 fn 原生AOT静态诊断() {
     let supported = temp_file("native_map_supported.ru",
         "use std::json;\nfn main() { let m = {\"a\": 1}; m[\"b\"] = 2; let r = 0..3; let v = json::parse(\"[1,2]\"); let s = json::stringify(v); println(str(len(m) + len(r) + len(v)) + s); println(str(has(m, \"b\"))); }");

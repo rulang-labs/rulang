@@ -50,6 +50,7 @@ fn usage() {
     println!("  ruc build <file.ru> [-o out.rubc]                                   build bytecode");
     println!("  ruc build --native [--target <platform>] <file.ru> [-o out]          build native executable");
     println!("      platforms: windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64 (default: host)");
+    println!("  ruc targets                                                         list native targets and std module support");
     println!("  ruc run-bc <file.rubc> [args...]                                    run bytecode");
     println!("  ruc check <file.ru>                                                 check source");
     println!("  ruc ir <file.ru> [--json] [--symbols]                               dump Token/AST/IR");
@@ -88,6 +89,7 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<(), String> {
         "bench" => cmd_bench(args),
         "new" => cmd_new(args),
         "self-host" => cmd_self_host(args),
+        "targets" => cmd_targets(args),
         "-h" | "--help" | "help" => { usage(); Ok(()) }
         _ => Err(format!("unknown subcommand `{}`; run `ruc --help` for usage", cmd)),
     }
@@ -387,6 +389,34 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
     fs::write(&main, format!(r#"// {} —— rulang 工程入口\nuse std::io;\n\nfn main() {{\n    needs {{ std::io }}\n    println("Hello, rulang!");\n    println("1 + 2 = " + str(1 + 2));\n}}\n"#, name)).map_err(|e| format!("failed to write main.ru: {}", e))?;
     fs::write(dir.join("ru.toml"), format!(r#"# {} 的 rulang 工程清单\n[package]\nname = "{}"\nversion = "0.1.0"\nedition = "ru0.1"\nentry = "main.ru"\n"#, name, name)).map_err(|e| format!("failed to write ru.toml: {}", e))?;
     println!("Created {}; run: ruc run {}", main.display(), main.display());
+    Ok(())
+}
+
+fn cmd_targets(_args: &[String]) -> Result<(), String> {
+    let host = native::Target::host();
+    println!("native targets (host: {})", host.name());
+    println!();
+    println!("  {:<22} {:<8} {:<8} {}", "target", "arch", "format", "os");
+    for info in native::TARGETS {
+        println!("  {:<22} {:<8} {:<8} {}", info.name, info.arch, info.format, info.os);
+    }
+    println!();
+    println!("std module support (supported / unsupported / compile-error):");
+    println!();
+    let mut header = format!("  {:<14}", "module");
+    for info in native::TARGETS {
+        header.push_str(&format!(" {:<13}", info.short));
+    }
+    println!("{}", header);
+    for m in native::STD_MODULES {
+        let mut row = format!("  {:<14}", m);
+        for info in native::TARGETS {
+            row.push_str(&format!(" {:<13}", native::std_support(info.target, m).label()));
+        }
+        println!("{}", row);
+    }
+    println!();
+    println!("build with: ruc build --native --target <target> <file.ru> [-o out]");
     Ok(())
 }
 

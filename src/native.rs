@@ -3544,42 +3544,29 @@ pub enum Target {
 }
 
 impl Target {
+    /// 目标元数据（每个目标在 `TARGETS` 中恰好一条）。
+    pub fn info(self) -> &'static TargetInfo {
+        TARGETS.iter().find(|i| i.target == self).expect("target metadata missing from TARGETS")
+    }
+
     pub fn parse(s: &str) -> Result<Self, String> {
-        match s.to_ascii_lowercase().as_str() {
-            "windows" | "win" | "pe" | "pe64" | "windows-x86_64" => Ok(Target::Windows),
-            "linux" | "elf" | "elf64" | "linux-x86_64" => Ok(Target::Linux),
-            "linux-aarch64" | "linux-arm64" | "aarch64-linux" | "arm64-linux" => Ok(Target::LinuxAarch64),
-            "windows-aarch64" | "windows-arm64" | "aarch64-windows" | "arm64-windows" => Ok(Target::WindowsAarch64),
-            "macos" | "darwin" => Ok(Self::macos_host()),
-            "macos-x86_64" | "macos-x64" | "darwin-x86_64" => Ok(Target::MacosX86_64),
-            "macos-aarch64" | "macos-arm64" | "darwin-aarch64" | "darwin-arm64" => Ok(Target::MacosAarch64),
-            "aarch64-unknown-none" | "aarch64-none" | "arm64-none" => Ok(Target::Aarch64None),
-            _ => Err(format!(
-                "unsupported target platform `{}` (expected windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64 / aarch64-unknown-none)",
-                s
-            )),
+        let key = s.to_ascii_lowercase();
+        // `macos` / `darwin` 是主机架构相关的别名
+        if key == "macos" || key == "darwin" { return Ok(Self::macos_host()); }
+        for info in TARGETS {
+            if info.name == key || info.aliases.iter().any(|a| *a == key) {
+                return Ok(info.target);
+            }
         }
+        let names: Vec<&str> = TARGETS.iter().map(|i| i.name).collect();
+        Err(format!(
+            "unsupported target platform `{}` (expected {})",
+            s, names.join(" / ")
+        ))
     }
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Target::Windows => "windows-x86_64",
-            Target::Linux => "linux-x86_64",
-            Target::LinuxAarch64 => "linux-aarch64",
-            Target::WindowsAarch64 => "windows-aarch64",
-            Target::MacosX86_64 => "macos-x86_64",
-            Target::MacosAarch64 => "macos-aarch64",
-            Target::Aarch64None => "aarch64-unknown-none",
-        }
-    }
-
-    pub fn default_ext(self) -> &'static str {
-        match self {
-            Target::Windows | Target::WindowsAarch64 => "exe",
-            Target::Linux | Target::LinuxAarch64 | Target::MacosX86_64 | Target::MacosAarch64 => "out",
-            Target::Aarch64None => "elf",
-        }
-    }
+    pub fn name(self) -> &'static str { self.info().name }
+    pub fn default_ext(self) -> &'static str { self.info().ext }
 
     fn macos_host() -> Self {
         if cfg!(target_arch = "aarch64") { Target::MacosAarch64 } else { Target::MacosX86_64 }
@@ -3596,6 +3583,162 @@ impl Target {
             Target::Linux
         }
     }
+}
+
+/// 目标平台元数据（唯一事实来源：`TARGETS` 表）。
+///
+/// 新增目标时：在 `TARGETS` 里加一条 + 在 `compile_target` 里接上对应 ABI/编码器，
+/// 其余（`parse` / `name` / `ruc targets` 矩阵 / 编译期能力检查）全部自动派生。
+pub struct TargetInfo {
+    pub target: Target,
+    /// 规范名（如 `linux-aarch64`）
+    pub name: &'static str,
+    /// 矩阵列头用的短名
+    pub short: &'static str,
+    /// `--target` 接受的别名
+    pub aliases: &'static [&'static str],
+    pub arch: &'static str,
+    pub format: &'static str,
+    pub os: &'static str,
+    /// 未指定 `-o` 时的默认扩展名
+    pub ext: &'static str,
+    /// 该目标上编译期拒绝的 `(std 模块, 原因)`
+    pub rejected: &'static [(&'static str, &'static str)],
+}
+
+/// 桌面目标的限制：网络尚未在原生后端实现；MMIO 仅裸机可用。
+const DESKTOP_REJECTED: &[(&str, &str)] = &[
+    ("std::net", "native networking is not implemented; use `ruc run`"),
+    ("std::mmio", "MMIO is only available on bare-metal targets"),
+];
+
+/// 裸机目标没有 OS：依赖 OS 的能力一律编译期拒绝。
+const BARE_REJECTED: &[(&str, &str)] = &[
+    ("std::task", "no OS threads"),
+    ("std::rand", "no entropy source"),
+    ("std::testing", "no entropy source"),
+    ("std::fs", "no filesystem"),
+    ("std::net", "no network"),
+    ("std::env", "no environment variables"),
+    ("std::time", "no clock"),
+];
+
+pub const TARGETS: &[TargetInfo] = &[
+    TargetInfo {
+        target: Target::Windows, name: "windows-x86_64", short: "win-x64",
+        aliases: &["windows", "win", "pe", "pe64"],
+        arch: "x86_64", format: "PE64", os: "windows", ext: "exe",
+        rejected: DESKTOP_REJECTED,
+    },
+    TargetInfo {
+        target: Target::Linux, name: "linux-x86_64", short: "linux-x64",
+        aliases: &["linux", "elf", "elf64"],
+        arch: "x86_64", format: "ELF64", os: "linux", ext: "out",
+        rejected: DESKTOP_REJECTED,
+    },
+    TargetInfo {
+        target: Target::LinuxAarch64, name: "linux-aarch64", short: "linux-arm64",
+        aliases: &["linux-arm64", "aarch64-linux", "arm64-linux"],
+        arch: "aarch64", format: "ELF64", os: "linux", ext: "out",
+        rejected: DESKTOP_REJECTED,
+    },
+    TargetInfo {
+        target: Target::WindowsAarch64, name: "windows-aarch64", short: "win-arm64",
+        aliases: &["windows-arm64", "aarch64-windows", "arm64-windows"],
+        arch: "aarch64", format: "PE64", os: "windows", ext: "exe",
+        rejected: DESKTOP_REJECTED,
+    },
+    TargetInfo {
+        target: Target::MacosX86_64, name: "macos-x86_64", short: "mac-x64",
+        aliases: &["macos-x64", "darwin-x86_64"],
+        arch: "x86_64", format: "Mach-O", os: "macos", ext: "out",
+        rejected: DESKTOP_REJECTED,
+    },
+    TargetInfo {
+        target: Target::MacosAarch64, name: "macos-aarch64", short: "mac-arm64",
+        aliases: &["macos-arm64", "darwin-aarch64", "darwin-arm64"],
+        arch: "aarch64", format: "Mach-O", os: "macos", ext: "out",
+        rejected: DESKTOP_REJECTED,
+    },
+    TargetInfo {
+        target: Target::Aarch64None, name: "aarch64-unknown-none", short: "bare-arm64",
+        aliases: &["aarch64-none", "arm64-none"],
+        arch: "aarch64", format: "ELF64", os: "none (bare metal)", ext: "elf",
+        rejected: BARE_REJECTED,
+    },
+];
+
+/// 一个 std 模块在某个目标平台上的可用性（`ruc targets` 与编译期能力检查共用同一张表）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ModSupport {
+    /// 该模块在此目标可用。
+    Supported,
+    /// 未实现：编译不拒绝，运行期是占位实现（保留该状态以便未来标注）。
+    #[allow(dead_code)]
+    Unsupported,
+    /// 编译期明确拒绝（不会进入代码生成）。
+    Rejected,
+}
+
+impl ModSupport {
+    pub fn label(self) -> &'static str {
+        match self {
+            ModSupport::Supported => "supported",
+            ModSupport::Unsupported => "unsupported",
+            ModSupport::Rejected => "compile-error",
+        }
+    }
+}
+
+/// `ruc targets` 展示的 std 模块集合（与 `sema::KNOWN_EFFECTS` 保持一致）。
+pub const STD_MODULES: &[&str] = &[
+    "std::io", "std::fs", "std::str", "std::bytes", "std::math", "std::rand",
+    "std::testing", "std::hash", "std::encoding", "std::json", "std::time", "std::env",
+    "std::net", "std::task", "std::assert", "std::mmio", "std::option", "std::result",
+];
+
+/// 查询 std 模块在目标平台上的支持状态（由 `TARGETS` 表的 `rejected` 派生）。
+pub fn std_support(target: Target, module: &str) -> ModSupport {
+    if target.info().rejected.iter().any(|(m, _)| *m == module) {
+        ModSupport::Rejected
+    } else {
+        ModSupport::Supported
+    }
+}
+
+/// 编译期拒绝的原因文本（仅当 `std_support` 返回 `Rejected` 时有值）。
+fn reject_reason(target: Target, module: &str) -> Option<&'static str> {
+    target.info().rejected.iter().find(|(m, _)| *m == module).map(|(_, r)| *r)
+}
+
+/// 从被调用名提取 std 模块前缀：`std::rand::int` → `std::rand`。
+pub fn module_of(name: &str) -> Option<String> {
+    let canonical = crate::stdlib::canonical_name(name);
+    if !canonical.starts_with("std::") { return None; }
+    let mut parts = canonical.split("::");
+    let _ = parts.next();
+    let m = parts.next()?;
+    if m.is_empty() { return None; }
+    Some(format!("std::{}", m))
+}
+
+/// 编译期目标能力检查：目标不支持的能力直接报错，不进入代码生成。
+fn check_target_support(bc: &Bytecode, target: Target) -> Result<(), String> {
+    for f in &bc.funcs {
+        for ins in &f.code {
+            if ins.op != OP_CALL { continue; }
+            let name = match bc.consts.get(ins.b as usize) {
+                Some(Const::Str(s)) => s.as_str(),
+                _ => continue,
+            };
+            let module = match module_of(name) { Some(m) => m, None => continue };
+            let reason = match reject_reason(target, &module) { Some(r) => r, None => continue };
+            return Err(format!(
+                "target `{}` does not support `{}`: `{}` is unavailable on this target ({})",
+                target.name(), name, module, reason));
+        }
+    }
+    Ok(())
 }
 
 fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
@@ -3653,6 +3796,7 @@ fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
 pub fn compile_target(bc: &Bytecode, target: Target) -> Result<Vec<u8>, String> {
     use crate::arm64::Arm64Asm;
     use crate::x64::Asm;
+    check_target_support(bc, target)?;
     match target {
         Target::Windows => compile_with::<_, _, Asm>(bc, PeBuilder::new(), Win64Abi, crate::native_rt::MAX_STR),
         Target::Linux => compile_with::<_, _, Asm>(bc, Elf64Builder::new(), SysVLinuxAbi, crate::native_rt::MAX_STR),
@@ -3762,5 +3906,51 @@ mod p1_region_tests {
         let out = run_native(&bc);
         assert!(!out.status.success(), "stale id after region exit must be rejected");
         assert!(String::from_utf8_lossy(&out.stderr).contains("runtime error"));
+    }
+}
+
+#[cfg(test)]
+mod target_table_tests {
+    use super::*;
+
+    #[test]
+    fn target_table_covers_every_target_once() {
+        let expected = [
+            Target::Windows, Target::Linux, Target::LinuxAarch64, Target::WindowsAarch64,
+            Target::MacosX86_64, Target::MacosAarch64, Target::Aarch64None,
+        ];
+        assert_eq!(TARGETS.len(), expected.len());
+        for t in expected {
+            assert_eq!(TARGETS.iter().filter(|i| i.target == t).count(), 1, "{} must appear once", t.name());
+            assert_eq!(t.info().target, t);
+        }
+
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut seen_short: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for i in TARGETS {
+            assert!(seen.insert(i.name), "duplicate target name {}", i.name);
+            assert!(seen_short.insert(i.short), "duplicate short name {}", i.short);
+            for a in i.aliases {
+                assert!(seen.insert(a), "alias collides with another target: {}", a);
+            }
+            for (m, reason) in i.rejected {
+                assert!(STD_MODULES.contains(m), "rejected module {} is not in STD_MODULES", m);
+                assert!(!reason.is_empty(), "empty reject reason for {}", m);
+            }
+        }
+
+        for i in TARGETS {
+            assert_eq!(Target::parse(i.name).unwrap(), i.target);
+            for a in i.aliases {
+                assert_eq!(Target::parse(a).unwrap(), i.target, "alias {}", a);
+            }
+            assert_eq!(std_support(i.target, "std::io"), ModSupport::Supported);
+        }
+
+        assert_eq!(std_support(Target::Aarch64None, "std::task"), ModSupport::Rejected);
+        assert_eq!(std_support(Target::Aarch64None, "std::rand"), ModSupport::Rejected);
+        assert_eq!(std_support(Target::Linux, "std::net"), ModSupport::Rejected);
+        assert_eq!(std_support(Target::Linux, "std::mmio"), ModSupport::Rejected);
+        assert_eq!(std_support(Target::Aarch64None, "std::mmio"), ModSupport::Supported);
     }
 }
