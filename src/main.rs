@@ -58,7 +58,7 @@ fn usage() {
     println!("ruc - self-hosting compiler for .ru");
     println!("  ruc run <file.ru> [--sandbox] [--allow mod] [--fuel N] [-- args...]  compile and run");
     println!("  ruc build <file.ru> [-o out.rubc]                                   build bytecode");
-    println!("  ruc build --native [--target <platform>] <file.ru> [-o out]          build native executable");
+    println!("  ruc build --native [--target <platform>] [--cpu <level>] [--link <lib>] [--static-lib <file>] <file.ru> [-o out]");
     println!("      platforms: windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64 (default: host)");
     println!("  ruc targets                                                         list native targets and std module support");
     println!("  ruc spec [--json]                                                   dump machine-readable language spec");

@@ -4329,3 +4329,14 @@ fn 规格与目标JSON包含cpu级别() {
     assert!(out2.contains("\"cpu_levels\""), "{}", out2);
     assert!(out2.contains("\"host\""), "{}", out2);
 }
+
+#[test]
+fn cpu架构级别与目标匹配() {
+    let out = root().join(".ruc").join("test").join("cpu_arm.bin");
+    let (ok, stdout, err) = run_cli(&[
+        "build", "--native", "--target", "linux-aarch64", "--cpu", "armv8-a",
+        "examples/hello.ru", "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{}", err);
+    assert!(stdout.contains("cpu armv8-a"), "{}", stdout);
+}

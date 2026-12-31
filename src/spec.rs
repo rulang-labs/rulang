@@ -92,7 +92,7 @@ pub fn json() -> String {
 pub fn summary() -> String {
     let host = crate::native::Target::host();
     format!(
-        "rulang spec (edition {})\n  keywords: {}\n  types: {}\n  effects: {}\n  builtins: {}\n  targets: {} (host {})\n",
+        "rulang spec (edition {})\n  keywords: {}\n  types: {}\n  effects: {}\n  builtins: {}\n  targets: {} (host {})\n  cpu_levels: {}\n",
         EDITION,
         KEYWORDS.join(" "),
         crate::sema::KNOWN_TYPES.join(" "),
@@ -100,5 +100,6 @@ pub fn summary() -> String {
         crate::stdlib::builtin_arities().len(),
         crate::native::TARGETS.len(),
         host.name(),
+        crate::cpu::LEVELS.len(),
     )
 }
