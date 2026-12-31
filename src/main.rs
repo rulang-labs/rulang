@@ -649,6 +649,7 @@ fn native_self_host() -> Result<(), String> {
         .args(["build", src.to_str().unwrap(), "-o", gen2.to_str().unwrap()])
         .status().map_err(|e| format!("failed to run gen1: {}", e))?;
     if !st.success() { return Err("gen1 self-compilation failed".to_string()); }
+    make_exec(&gen2);
 
     let b0 = fs::read(&seed).map_err(|e| e.to_string())?;
     let b1 = fs::read(&gen1).map_err(|e| e.to_string())?;
