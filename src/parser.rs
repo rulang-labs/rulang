@@ -235,7 +235,15 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.expect(TokKind::LBrace, "`{`")?;
                 while !self.at(TokKind::RBrace) {
-                    effects.push(self.parse_path_name()?);
+                    if self.at(TokKind::Ident) && self.peek().lexeme == "ffi"
+                        && self.tokens.get(self.pos + 1).map(|t| t.kind == TokKind::Str).unwrap_or(false)
+                    {
+                        self.bump();
+                        let lib = self.bump().lexeme.clone();
+                        effects.push(format!("ffi:{}", lib));
+                    } else {
+                        effects.push(self.parse_path_name()?);
+                    }
                     if self.at(TokKind::Comma) {
                         self.bump();
                     } else {

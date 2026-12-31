@@ -481,6 +481,18 @@ impl Vm {
         if self.frames.len() >= MAX_FRAMES {
             return Err("call stack too deep (possible infinite recursion, limit 2048)".to_string());
         }
+        if let Some(allowed) = &self.allowed_caps {
+            if let Some(f) = bc.funcs.get(idx) {
+                for eff in &f.effects {
+                    if eff.starts_with("ffi:") && !allowed.contains(eff) {
+                        return Err(format!(
+                            "capability denied: sandbox did not grant `{}` (enable with --allow {})",
+                            eff, eff
+                        ));
+                    }
+                }
+            }
+        }
         let local_count = bc.funcs.get(idx)
             .ok_or_else(|| "invalid entry function index".to_string())?.local_count as usize;
         let mut locals = vec![Value::Unit; local_count];

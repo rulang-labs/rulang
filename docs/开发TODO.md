@@ -81,7 +81,9 @@
   - 已完成：`null_ptr()` 内建（VM/原生均返回 0，可赋给 `*T`）；原生后端 extern 调用代码生成：Linux x86-64 通过 GOT 槽间接调用 + 动态链接（PT_PHDR/PT_INTERP/PT_DYNAMIC、.dynstr/.dynsym/SysV hash/.rela.plt、R_X86_64_JUMP_SLOT），测试 `原生extern调用`（调 libc `abs`）。
   - 已完成：`str` 参数经 `rt_cstr`（arena 内复制并补 `\0`）转成 C 串指针再按 ABI 传参；测试 `extern字符串参数经cstr转换`（`strlen("hello")` → 5）。
   - 限制：非 Linux x86-64 目标报未支持；`*T` 指针参数按整数直接传递。
-- [ ] **P2-2 能力与授权**：`needs { ffi "lib" }`；`--allow ffi:lib`；`--sandbox` 默认拒绝；第三方包不能声明 FFI。
+- [x] **P2-2 能力与授权**：`needs { ffi "lib" }`；`--allow ffi:lib`；`--sandbox` 默认拒绝；第三方包不能声明 FFI。
+  - 已完成：`needs { ffi "libc" }` 解析（Stage 0 与 Stage 1 同步）；`extern` 调用必须由所在函数声明任意 `ffi:` 能力，否则报语义错误；VM 沙箱在进入声明了 `ffi:*` 的函数时校验 `--allow ffi:<lib>`，未授权默认拒绝。测试 `ffi能力声明与沙箱授权`。
+  - 说明：第三方包不能声明 FFI 的约束将在包管理器（P5）落地后统一执行。
 - [ ] **P2-3 原生代码生成**：C ABI 调用约定（x86-64 SysV/Win64、AArch64 AAPCS）；外部函数调用（PLT/GOT 或导入表）。
 - [ ] **P2-4 链接**：Linux ELF 动态链接（先做 x86-64）、静态 `.a`；Windows PE 导入表；macOS dyld。
 - [ ] **P2-5 bindgen**：C 头文件 → rulang `extern` 源码（开发期工具，生成物纯 rulang）。

@@ -1724,14 +1724,22 @@ fn scan_needs(st: map) -> list {
             q = q + 1;
             if q < len(toks) && get(get(toks, q), "k") == 27 { q = q + 1; }
             while q < len(toks) && get(get(toks, q), "k") != 28 {
-                var full = get(get(toks, q), "t");
-                q = q + 1;
-                while q < len(toks) && get(get(toks, q), "k") == 34 {
+                let kk = get(get(toks, q), "k");
+                let tt = get(get(toks, q), "t");
+                if kk == 1 && tt == "ffi" && q + 1 < len(toks) && get(get(toks, q + 1), "k") == 3 {
+                    let lib = get(get(toks, q + 1), "t");
+                    push(out, "ffi:" + str(lib));
+                    q = q + 2;
+                } else {
+                    var full = tt;
                     q = q + 1;
-                    full = full + "::" + get(get(toks, q), "t");
-                    q = q + 1;
+                    while q < len(toks) && get(get(toks, q), "k") == 34 {
+                        q = q + 1;
+                        full = full + "::" + get(get(toks, q), "t");
+                        q = q + 1;
+                    }
+                    push(out, str(full));
                 }
-                push(out, full);
                 if q < len(toks) && get(get(toks, q), "k") == 31 {
                     q = q + 1;
                 } else {
@@ -1751,7 +1759,17 @@ fn skip_needs(st: map) -> unit {
     expect_kw(st, "needs");
     expect_op(st, "{");
     while !at_op(st, "}") {
-        parse_path_name(st);
+        if at_kw(st, "ffi") {
+            let toks = get(st, "toks");
+            if get(st, "pos") + 1 < len(toks) && get(get(toks, get(st, "pos") + 1), "k") == 3 {
+                bump(st);
+                bump(st);
+            } else {
+                parse_path_name(st);
+            }
+        } else {
+            parse_path_name(st);
+        }
         if at_op(st, ",") { bump(st); } else { break; }
     }
     expect_op(st, "}");

@@ -731,7 +731,7 @@ extern "C" {
 }
 
 fn main() {
-    needs { std::io }
+    needs { std::io, ffi "libc" }
     unsafe {
         println(str(abs(-5)));
     }
@@ -757,7 +757,7 @@ extern "C" {
 }
 
 fn main() {
-    needs { std::io }
+    needs { std::io, ffi "libc" }
     unsafe {
         println(str(strlen("hello")));
     }
@@ -798,7 +798,7 @@ extern "C" {
 }
 
 fn main() {
-    needs { std::io }
+    needs { std::io, ffi "libc" }
     let p = cstr("hello");
     unsafe {
         println(str(strlen(p)));
@@ -835,6 +835,7 @@ extern "C" {
 }
 
 fn main() {
+    needs { ffi "libc" }
     unsafe {
         let x = abs(-1);
     }
@@ -842,6 +843,37 @@ fn main() {
 "#);
     let (ok, _, err) = run_cli(&["check", ok_src.to_str().unwrap()]);
     assert!(ok, "{}", err);
+}
+
+#[test]
+fn ffi能力声明与沙箱授权() {
+    let missing = temp_file("ffi_missing_cap.ru", r#"
+extern "C" {
+    fn abs(x: int) -> int;
+}
+fn main() {
+    unsafe {
+        println(str(abs(-5)));
+    }
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", missing.to_str().unwrap()]);
+    assert!(!ok, "extern call without ffi capability should fail");
+    assert!(err.contains("requires a `needs { ffi \"lib\" }` capability"), "{}", err);
+
+    let src = temp_file("ffi_sandbox.ru", r#"
+fn main() {
+    needs { ffi "libc" }
+    println("ok");
+}
+"#);
+    let (ok, _, err) = run_cli(&["run", "--sandbox", src.to_str().unwrap()]);
+    assert!(!ok, "sandbox should deny undeclared ffi capability");
+    assert!(err.contains("capability denied") && err.contains("ffi:libc"), "{}", err);
+
+    let (ok, out, err) = run_cli(&["run", "--sandbox", "--allow", "ffi:libc", src.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert_eq!(out.trim(), "ok");
 }
 
 #[test]
