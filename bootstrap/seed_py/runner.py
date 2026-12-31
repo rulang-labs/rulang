@@ -561,6 +561,8 @@ def run_program(program, argv, call_function=None):
                     mark = region_marks.pop()
                     if len(stack) > mark:
                         del stack[mark:]
+            elif op == 39:
+                pass
             else:
                 raise ValueError(f"unknown opcode {op}")
 

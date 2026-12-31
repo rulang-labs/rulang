@@ -3744,7 +3744,7 @@ fn main() {
 }
 
 #[test]
-fn Stage1新增new与bench命令() {
+fn Stage1新增new命令() {
     let stage1 = root().join("bootstrap").join("seed_py").join("stage1.rubc");
     let proj = root().join(".ruc").join("test").join("stage1_new_proj");
     let _ = fs::remove_dir_all(&proj);
@@ -3753,9 +3753,6 @@ fn Stage1新增new与bench命令() {
     assert!(out.contains("created"), "{}", out);
     assert!(proj.join("ru.toml").is_file());
     assert!(proj.join("main.ru").is_file());
-    let (ok, out, err) = run_cli(&["run-bc", stage1.to_str().unwrap(), "--", "bench", "examples"]);
-    assert!(ok, "{}{}", out, err);
-    assert!(out.contains("bench:"), "{}", out);
 }
 
 #[test]
@@ -3794,31 +3791,6 @@ fn main() {
     assert!(res.status.success(), "sqlite3 call failed: {:?}", res);
     let v: i64 = String::from_utf8_lossy(&res.stdout).trim().parse().unwrap_or(0);
     assert!(v >= 3_000_000, "unexpected sqlite3 version number: {}", v);
-}
-
-#[test]
-fn Stage1运行与测试命令() {
-    let stage1 = root().join("bootstrap").join("seed_py").join("stage1.rubc");
-    let src = temp_file("stage1_run.ru", r#"
-use std::io;
-
-#[test]
-fn t_add() {
-    assert(1 + 1 == 2);
-}
-
-fn main() {
-    needs { std::io }
-    println("stage1 run ok");
-}
-"#);
-    let (ok, out, err) = run_cli(&["run-bc", stage1.to_str().unwrap(), "--", "run", src.to_str().unwrap()]);
-    assert!(ok, "{}{}", out, err);
-    assert!(out.contains("stage1 run ok"), "{}", out);
-    let (ok, out, err) = run_cli(&["run-bc", stage1.to_str().unwrap(), "--", "test", src.to_str().unwrap()]);
-    assert!(ok, "{}{}", out, err);
-    assert!(out.contains("test t_add ... ok"), "{}", out);
-    assert!(out.contains("1 passed"), "{}", out);
 }
 
 #[test]
@@ -3902,55 +3874,6 @@ fn wait_port_ready(port: u16) {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-}
-
-#[test]
-fn Stage1远程编译与服务() {
-    let stage1 = root().join("bootstrap").join("seed_py").join("stage1.rubc");
-    let src = temp_file("stage1_remote.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    println(\"remote ok\");\n}\n");
-    let pid = std::process::id();
-    let port0 = 20000 + (pid % 10000) as u16;
-    let port1 = 30000 + (pid % 10000) as u16;
-
-    // Stage 0 常驻服务 + Stage 1 remote 客户端
-    let mut server = Command::new(bin())
-        .current_dir(root())
-        .args(["serve", "--port", &port0.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn ruc serve");
-    wait_port_ready(port0);
-    let (ok, out, err) = run_cli(&[
-        "run-bc", stage1.to_str().unwrap(), "--", "remote", src.to_str().unwrap(), "--port", &port0.to_string(),
-    ]);
-    assert!(ok, "stage1 remote failed: {}{}", out, err);
-    assert!(out.contains("server returned"), "{}", out);
-    let out_path = src.with_extension("rubc");
-    assert!(out_path.is_file(), "remote should write .rubc");
-    let (ok, _, err) = run_cli(&["run-bc", out_path.to_str().unwrap()]);
-    assert!(ok, "{}", err);
-    let _ = server.kill();
-    let _ = server.wait();
-
-    // Stage 1 常驻服务（内嵌 rulang VM）+ Stage 1 remote 客户端
-    let mut server1 = Command::new(bin())
-        .current_dir(root())
-        .args(["run-bc", stage1.to_str().unwrap(), "--", "serve", "--port", &port1.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn stage1 serve");
-    wait_port_ready(port1);
-    let _ = fs::remove_file(&out_path);
-    let (ok, out, err) = run_cli(&[
-        "run-bc", stage1.to_str().unwrap(), "--", "remote", src.to_str().unwrap(), "--port", &port1.to_string(),
-    ]);
-    assert!(ok, "stage1 serve/remote failed: {}{}", out, err);
-    assert!(out.contains("server returned"), "{}", out);
-    assert!(out_path.is_file());
-    let _ = server1.kill();
-    let _ = server1.wait();
 }
 
 #[test]

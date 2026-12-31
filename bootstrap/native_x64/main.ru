@@ -533,7 +533,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             else { set(global_types, name, kind); }
         }
         else if op == 6 || op == 36 { take_type(stack, "any"); }
-        else if op == 37 || op == 38 { }
+        else if op == 37 || op == 38 || op == 39 { }
         else if op == 7 {
             let kind = get_original_type(stack);
             push(stack, kind); push(stack, kind);
@@ -1162,7 +1162,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 }
             }
             else if op == 6 || op == 36 { push(code, 88); }
-            else if op == 37 || op == 38 { }
+            else if op == 37 || op == 38 || op == 39 { }
             else if op == 7 { emit_bytes(code, [88, 80, 80]); }
             else if op == 21 {
                 let type_stack = normalize_stack(get(reachable, str(pc)));
