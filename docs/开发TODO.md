@@ -196,7 +196,8 @@
 - [x] **P5-6** 验收：离线构建、可复现锁文件、自建注册表与镜像可用。
   - 已完成：可复现锁文件、本地自建注册表与镜像替换配置；`ruc build` 按 `ru.toml` 依赖图（`resolve_packages`）把 path / 缓存（registry）依赖的 `.ru` 源码合并到入口源码之前一起编译，依赖函数可直接调用。测试 `构建按依赖图合并依赖源码`。
   - 已完成：git 源拉取——`ruc fetch` 用 `git clone` + `git checkout <rev>` 拉取到 `~/.ruc/cache/git/<hash>`（`RUC_GIT` 环境变量可覆盖 git 可执行文件，测试 `git源依赖可拉取`）。
-  - 待做：http(s) 注册表拉取（当前 registry 仅本地目录）。
+  - 已完成：HTTP 注册表索引拉取（`http://` 的 `<base>/index/<name>.idx` 经最简 HTTP/1.0 GET 读取，`https` 无 TLS 报错，`ruc fetch` 的包内容下载仍仅限本地目录）；测试 `http注册表索引可读`（本地 mock HTTP 服务）。
+  - 待做：HTTPS/TLS 与 HTTP 包内容下载。
 
 ---
 
@@ -205,6 +206,8 @@
 - [ ] **P6-1** 官方包：SQLite、图像、压缩、TLS、HTTP 增强、GUI 绑定等。
 - [ ] **P6-2** 文档站、示例工程、发布/验签流程。
 - [ ] **P6-3** 验收：3 个真实应用由 rulang 写成并发布。
+  - 已完成（部分）：3 个示例应用 `examples/app_wordcount.ru`（词频统计 + JSON 输出）、`examples/app_json_stats.ru`（JSON 解析求和）、`examples/app_fizzbuzz.ru`（FizzBuzz），各自带 `#[test]`，`ruc test` 通过。
+  - 待做：发布到注册表（`ruc publish` 到自建注册表）。
 
 ---
 

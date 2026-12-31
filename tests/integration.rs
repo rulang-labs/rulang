@@ -4156,3 +4156,41 @@ fn main() {
     let text = String::from_utf8_lossy(&res.stdout);
     assert_eq!(text.lines().collect::<Vec<_>>(), vec!["3", "hey", "hey"], "{}", text);
 }
+
+#[test]
+fn http注册表索引可读() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let body = "0.1.0\tabc\t0\tdev@example.com\t\t\t\n";
+            let resp = format!("HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body);
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    let base = root().join(".ruc").join("test").join("http_registry");
+    let _ = fs::remove_dir_all(&base);
+    let app = base.join("app");
+    let home = base.join("home");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        app.join("ru.toml"),
+        "[package]\nname = \"app\"\nversion = \"1.0.0\"\n\n[dependencies]\nlib = \"0.1\"\n",
+    ).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        format!("[registries]\ndefault = {{ url = \"http://127.0.0.1:{}\" }}\n", port),
+    ).unwrap();
+    let (ok, out, err) = run_cli_env(
+        &["manifest", app.to_str().unwrap(), "--json"],
+        &[("RUC_HOME", home.to_str().unwrap())],
+    );
+    assert!(ok, "http registry manifest failed: {}{}", out, err);
+    assert!(out.contains("0.1.0"), "{}", out);
+    assert!(out.contains("http://127.0.0.1"), "{}", out);
+    let _ = handle.join();
+}

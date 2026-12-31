@@ -341,10 +341,7 @@ pub fn index_path(registry: &Path, name: &str) -> PathBuf {
     registry.join("index").join(format!("{}.idx", name))
 }
 
-pub fn read_index(registry: &Path, name: &str) -> Result<Vec<IndexEntry>, String> {
-    let path = index_path(registry, name);
-    let text = fs::read_to_string(&path)
-        .map_err(|e| format!("registry index `{}`: {}", path.display(), e))?;
+pub fn parse_index_text(text: &str, label: &str) -> Result<Vec<IndexEntry>, String> {
     let mut out = Vec::new();
     for line in text.lines() {
         if line.trim().is_empty() {
@@ -352,7 +349,7 @@ pub fn read_index(registry: &Path, name: &str) -> Result<Vec<IndexEntry>, String
         }
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() < 6 {
-            return Err(format!("malformed index line in `{}`", path.display()));
+            return Err(format!("malformed index line in `{}`", label));
         }
         let mut deps = Vec::new();
         if f.len() >= 7 && !f[6].is_empty() {
@@ -376,6 +373,47 @@ pub fn read_index(registry: &Path, name: &str) -> Result<Vec<IndexEntry>, String
         });
     }
     Ok(out)
+}
+
+pub fn read_index(registry: &Path, name: &str) -> Result<Vec<IndexEntry>, String> {
+    let path = index_path(registry, name);
+    let text = fs::read_to_string(&path)
+        .map_err(|e| format!("registry index `{}`: {}", path.display(), e))?;
+    parse_index_text(&text, &path.display().to_string())
+}
+
+/// 最简 HTTP/1.0 GET（只支持 `http://`，无 TLS）。
+pub fn http_get_text(url: &str) -> Result<String, String> {
+    use std::io::{Read, Write};
+    let rest = url.strip_prefix("http://")
+        .ok_or_else(|| format!("only http:// registry URLs are supported (no TLS): {}", url))?;
+    let (host_port, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let addr = if host_port.contains(':') {
+        host_port.to_string()
+    } else {
+        format!("{}:80", host_port)
+    };
+    let mut stream = std::net::TcpStream::connect(&addr)
+        .map_err(|e| format!("failed to connect to {}: {}", addr, e))?;
+    let req = format!("GET {} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n", path, host_port);
+    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&resp).to_string();
+    match text.find("\r\n\r\n") {
+        Some(i) => {
+            let head = &text[..i];
+            let ok = head.starts_with("HTTP/1.0 200") || head.starts_with("HTTP/1.1 200");
+            if !ok {
+                return Err(format!("registry http error: {}", head.lines().next().unwrap_or("")));
+            }
+            Ok(text[i + 4..].to_string())
+        }
+        None => Err("malformed HTTP response".to_string()),
+    }
 }
 
 pub fn write_index(registry: &Path, name: &str, entries: &[IndexEntry]) -> Result<(), String> {
@@ -439,17 +477,30 @@ fn add_registry_package(
     if depth > 16 {
         return Err("dependency graph too deep".to_string());
     }
-    let dir = registry_dir_for(cfg, registry)?;
-    let entries = read_index(&dir, name)?;
+    let loc = registry_location(cfg, registry)?;
+    let (entries, label, dir_opt) = if loc.starts_with("http://") {
+        let url = format!("{}/index/{}.idx", loc.trim_end_matches('/'), name);
+        let text = http_get_text(&url)?;
+        (parse_index_text(&text, &url)?, url, None)
+    } else if loc.starts_with("https://") {
+        return Err(format!("registry `{}` uses https which is not supported (no TLS)", loc));
+    } else {
+        let dir = PathBuf::from(&loc);
+        let entries = read_index(&dir, name)?;
+        (entries, dir.display().to_string(), Some(dir))
+    };
     let entry = select_version(&entries, req)
-        .ok_or_else(|| format!("no version of `{}` matches `{}` in registry {}", name, req, dir.display()))?;
-    let source = format!("registry+{}#{}@{}", dir.display(), name, entry.version);
+        .ok_or_else(|| format!("no version of `{}` matches `{}` in registry {}", name, req, label))?;
+    let source = format!("registry+{}#{}@{}", label, name, entry.version);
     let key = (name.to_string(), source.clone());
     if !seen.insert(key) {
         return Ok(());
     }
     if fetch {
-        verify_and_cache(&dir, &entry)?;
+        match &dir_opt {
+            Some(dir) => { verify_and_cache(dir, &entry)?; }
+            None => return Err("fetching package content over http is not supported yet".to_string()),
+        }
     }
     let deps: Vec<String> = entry.deps.iter().map(|(n, _)| n.clone()).collect();
     packages.push(Package {
