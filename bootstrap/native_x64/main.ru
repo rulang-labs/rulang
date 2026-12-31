@@ -864,6 +864,10 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 if c != 1 { panic("sleep_ms expects one argument"); }
                 take_type(stack, "int");
                 push(stack, "unit");
+            } else if name == "std::time::format_utc" || name == "format_utc" {
+                if c != 1 { panic("format_utc expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "str");
             } else if name == "input" || name == "std::io::input" {
                 if c > 1 { panic("input accepts at most one prompt string"); }
                 if c == 1 { take_type(stack, "str"); }
@@ -1513,6 +1517,10 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -59);
                     emit_bytes(code, [49, 192, 80]);
+                } else if name == "std::time::format_utc" || name == "format_utc" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -68);
+                    push(code, 80);
                 } else if name == "input" || name == "std::io::input" {
                     if c == 1 {
                         push(code, 88);
@@ -2615,6 +2623,150 @@ fn emit_now_sec(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 139, 4, 36, 72, 131, 196, 16, 195]);
 }
 
+// 把 [rsp+src_disp] 的整数写成两位十进制到 [rsp+dst_disp]。
+fn emit_utc_two_digits(code: bytes, src_disp: int, dst_disp: int) -> unit {
+    emit_bytes(code, [72, 139, 68, 36, src_disp]);
+    emit_bytes(code, [72, 199, 193, 10, 0, 0, 0]);
+    emit_bytes(code, [49, 210, 72, 247, 241]);
+    emit_bytes(code, [4, 48]);
+    emit_bytes(code, [136, 132, 36, dst_disp, 0, 0, 0]);
+    emit_bytes(code, [128, 194, 48]);
+    emit_bytes(code, [136, 148, 36, dst_disp + 1, 0, 0, 0]);
+}
+
+// UTC 时间格式化，输出 YYYY-MM-DDTHH:MM:SSZ。
+fn emit_format_utc(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 129, 236, 192, 0, 0, 0]);
+    emit_bytes(code, [72, 199, 193, 0, 92, 38, 5]);
+    emit_bytes(code, [72, 153, 72, 247, 249]);
+    emit_bytes(code, [72, 133, 210]);
+    let rem_fixed = emit_branch(code, [15, 137]);
+    emit_bytes(code, [72, 1, 202, 72, 255, 200]);
+    patch_branch(code, rem_fixed, len(code));
+    emit_bytes(code, [72, 137, 4, 36]);
+    emit_bytes(code, [72, 137, 84, 36, 8]);
+    emit_bytes(code, [72, 139, 68, 36, 8]);
+    emit_bytes(code, [49, 210]);
+    emit_bytes(code, [72, 199, 193, 128, 238, 54, 0]);
+    emit_bytes(code, [72, 247, 241, 72, 137, 68, 36, 16]);
+    emit_bytes(code, [72, 137, 208]);
+    emit_bytes(code, [49, 210, 72, 199, 193, 96, 234, 0, 0]);
+    emit_bytes(code, [72, 247, 241, 72, 137, 68, 36, 24]);
+    emit_bytes(code, [72, 137, 208]);
+    emit_bytes(code, [49, 210, 72, 199, 193, 232, 3, 0, 0]);
+    emit_bytes(code, [72, 247, 241, 72, 137, 68, 36, 32]);
+    emit_bytes(code, [76, 139, 4, 36]);
+    emit_bytes(code, [73, 129, 192, 108, 250, 10, 0]);
+    emit_bytes(code, [77, 133, 192]);
+    let z_non_negative = emit_branch(code, [15, 137]);
+    emit_bytes(code, [73, 129, 232, 176, 58, 2, 0]);
+    patch_branch(code, z_non_negative, len(code));
+    emit_bytes(code, [76, 137, 192]);
+    emit_bytes(code, [72, 153]);
+    emit_bytes(code, [72, 199, 193, 177, 58, 2, 0]);
+    emit_bytes(code, [72, 247, 249]);
+    emit_bytes(code, [72, 137, 68, 36, 48]);
+    emit_bytes(code, [72, 15, 175, 193]);
+    emit_bytes(code, [77, 137, 193]);
+    emit_bytes(code, [73, 41, 193]);
+    emit_bytes(code, [76, 137, 76, 36, 56]);
+    emit_bytes(code, [76, 137, 200]);
+    emit_bytes(code, [49, 210, 72, 199, 193, 180, 5, 0, 0]);
+    emit_bytes(code, [72, 247, 241, 72, 137, 68, 36, 112]);
+    emit_bytes(code, [76, 137, 200]);
+    emit_bytes(code, [49, 210, 72, 199, 193, 172, 142, 0, 0]);
+    emit_bytes(code, [72, 247, 241, 72, 1, 68, 36, 112]);
+    emit_bytes(code, [76, 137, 200]);
+    emit_bytes(code, [49, 210, 72, 199, 193, 176, 58, 2, 0]);
+    emit_bytes(code, [72, 247, 241, 72, 41, 68, 36, 112]);
+    emit_bytes(code, [76, 137, 200]);
+    emit_bytes(code, [72, 43, 68, 36, 112]);
+    emit_bytes(code, [72, 199, 193, 109, 1, 0, 0]);
+    emit_bytes(code, [49, 210, 72, 247, 241]);
+    emit_bytes(code, [72, 137, 68, 36, 64]);
+    emit_bytes(code, [72, 139, 68, 36, 48]);
+    emit_bytes(code, [72, 199, 193, 144, 1, 0, 0]);
+    emit_bytes(code, [72, 15, 175, 193]);
+    emit_bytes(code, [72, 3, 68, 36, 64]);
+    emit_bytes(code, [72, 137, 68, 36, 72]);
+    emit_bytes(code, [72, 139, 68, 36, 64]);
+    emit_bytes(code, [72, 199, 193, 109, 1, 0, 0]);
+    emit_bytes(code, [72, 15, 175, 193, 72, 137, 68, 36, 112]);
+    emit_bytes(code, [72, 139, 68, 36, 64]);
+    emit_bytes(code, [49, 210, 72, 199, 193, 4, 0, 0, 0]);
+    emit_bytes(code, [72, 247, 241, 72, 1, 68, 36, 112]);
+    emit_bytes(code, [72, 139, 68, 36, 64]);
+    emit_bytes(code, [49, 210, 72, 199, 193, 100, 0, 0, 0]);
+    emit_bytes(code, [72, 247, 241, 72, 41, 68, 36, 112]);
+    emit_bytes(code, [72, 139, 68, 36, 56]);
+    emit_bytes(code, [72, 43, 68, 36, 112]);
+    emit_bytes(code, [72, 137, 68, 36, 80]);
+    emit_bytes(code, [72, 139, 68, 36, 80]);
+    emit_bytes(code, [72, 199, 193, 5, 0, 0, 0]);
+    emit_bytes(code, [72, 15, 175, 193, 72, 131, 192, 2]);
+    emit_bytes(code, [72, 199, 193, 153, 0, 0, 0]);
+    emit_bytes(code, [49, 210, 72, 247, 241]);
+    emit_bytes(code, [72, 137, 68, 36, 88]);
+    emit_bytes(code, [72, 139, 68, 36, 88]);
+    emit_bytes(code, [72, 199, 193, 153, 0, 0, 0]);
+    emit_bytes(code, [72, 15, 175, 193, 72, 131, 192, 2]);
+    emit_bytes(code, [72, 199, 193, 5, 0, 0, 0]);
+    emit_bytes(code, [49, 210, 72, 247, 241]);
+    emit_bytes(code, [72, 139, 76, 36, 80]);
+    emit_bytes(code, [72, 41, 193, 72, 255, 193]);
+    emit_bytes(code, [72, 137, 76, 36, 96]);
+    emit_bytes(code, [72, 139, 68, 36, 88]);
+    emit_bytes(code, [72, 131, 248, 10]);
+    let mp_small = emit_branch(code, [15, 140]);
+    emit_bytes(code, [72, 131, 232, 9]);
+    let m_ready = emit_branch(code, [233]);
+    patch_branch(code, mp_small, len(code));
+    emit_bytes(code, [72, 131, 192, 3]);
+    patch_branch(code, m_ready, len(code));
+    emit_bytes(code, [72, 137, 68, 36, 104]);
+    emit_bytes(code, [72, 131, 248, 2]);
+    let no_year_add = emit_branch(code, [15, 143]);
+    emit_bytes(code, [72, 131, 68, 36, 72, 1]);
+    patch_branch(code, no_year_add, len(code));
+    emit_bytes(code, [72, 139, 68, 36, 72]);
+    emit_bytes(code, [72, 199, 193, 232, 3, 0, 0]);
+    emit_bytes(code, [49, 210, 72, 247, 241]);
+    emit_bytes(code, [4, 48, 136, 132, 36, 128, 0, 0, 0]);
+    emit_bytes(code, [72, 137, 208]);
+    emit_bytes(code, [72, 199, 193, 100, 0, 0, 0]);
+    emit_bytes(code, [49, 210, 72, 247, 241]);
+    emit_bytes(code, [4, 48, 136, 132, 36, 129, 0, 0, 0]);
+    emit_bytes(code, [72, 137, 208]);
+    emit_bytes(code, [72, 199, 193, 10, 0, 0, 0]);
+    emit_bytes(code, [49, 210, 72, 247, 241]);
+    emit_bytes(code, [4, 48, 136, 132, 36, 130, 0, 0, 0]);
+    emit_bytes(code, [128, 194, 48, 136, 148, 36, 131, 0, 0, 0]);
+    emit_bytes(code, [198, 132, 36, 132, 0, 0, 0, 45]);
+    emit_utc_two_digits(code, 104, 133);
+    emit_bytes(code, [198, 132, 36, 135, 0, 0, 0, 45]);
+    emit_utc_two_digits(code, 96, 136);
+    emit_bytes(code, [198, 132, 36, 138, 0, 0, 0, 84]);
+    emit_utc_two_digits(code, 16, 139);
+    emit_bytes(code, [198, 132, 36, 141, 0, 0, 0, 58]);
+    emit_utc_two_digits(code, 24, 142);
+    emit_bytes(code, [198, 132, 36, 144, 0, 0, 0, 58]);
+    emit_utc_two_digits(code, 32, 145);
+    emit_bytes(code, [198, 132, 36, 147, 0, 0, 0, 90]);
+    emit_bytes(code, [77, 141, 93, 28]);
+    emit_bytes(code, [77, 57, 243]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 137, 234]);
+    emit_bytes(code, [73, 199, 66, 0, 20, 0, 0, 0]);
+    emit_bytes(code, [73, 141, 125, 8]);
+    emit_bytes(code, [72, 141, 180, 36, 128, 0, 0, 0]);
+    emit_bytes(code, [72, 199, 193, 20, 0, 0, 0]);
+    emit_bytes(code, [243, 164]);
+    emit_bytes(code, [77, 137, 221]);
+    emit_bytes(code, [76, 137, 208]);
+    emit_bytes(code, [72, 129, 196, 192, 0, 0, 0]);
+    emit_bytes(code, [195]);
+}
+
 // 使用 nanosleep 并在 EINTR 后续睡剩余时间。
 fn emit_sleep(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 133, 192]);
@@ -3033,6 +3185,8 @@ fn compile_program(program: map) -> bytes {
     emit_now_sec(code, relocations);
     let sleep_entry = len(code);
     emit_sleep(code, relocations);
+    let format_utc_entry = len(code);
+    emit_format_utc(code, relocations);
     let input_entry = len(code);
     emit_input(code, relocations);
     let fnv_entry = len(code);
@@ -3100,6 +3254,7 @@ fn compile_program(program: map) -> bytes {
         else if target == -65 { offset = base64_table_entry; }
         else if target == -66 { offset = base64_decode_entry; }
         else if target == -67 { offset = base64_value_entry; }
+        else if target == -68 { offset = format_utc_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
