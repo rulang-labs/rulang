@@ -549,6 +549,7 @@ fn step_instruction(program: map, scheduler: map, id: int) -> bool {
         else if op == 36 {
             pop(stack);
         }
+        else if op == 39 { }
         else { panic("unknown opcode " + str(op)); }
     return true;
 }
