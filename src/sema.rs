@@ -51,6 +51,7 @@ pub const KNOWN_EFFECTS: &[&str] = &[
     "std::io", "std::fs", "std::str", "std::bytes", "std::math", "std::rand",
     "std::testing", "std::hash", "std::encoding", "std::json", "std::time", "std::env",
     "std::net", "std::task", "std::assert", "std::mmio", "std::option", "std::result",
+    "std::atomic",
 ];
 
 /// Validate a program and return English diagnostics (empty means success).

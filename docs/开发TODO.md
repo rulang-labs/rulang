@@ -163,6 +163,7 @@
 - [ ] **K2 内存管理**：物理帧分配器、页表 + MMU、内核堆分配器（bump → slab）、地址空间与 MMIO 映射。
   - 验收：打开 MMU 后内核继续运行；页表映射测试在 QEMU 通过。
 - [ ] **K3 调度与并发**：定时器中断与时钟节拍、调度器（协作 → 抢占）、上下文切换、语言级原子操作（`fetch_add`、`compare_exchange`、fence）。
+  - 已完成（部分）：语言级原子操作内建 `std::atomic::new/load/store/fetch_add/compare_exchange/fence`（VM 实现，`sema` 已知能力 `std::atomic`）；测试 `原子操作内建`。
   - 验收：两个内核任务交替运行，输出顺序确定。
 - [ ] **K4 内核对象与文件系统**：句柄表、内存文件系统 / initrd、启动流程、UEFI / 多启动 / 自带 bootloader 三选一。
   - 验收：QEMU 启动后挂载 initrd 并运行第一个用户任务。

@@ -76,6 +76,10 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::mmio::read32", 1, 1), ("std::mmio::write32", 2, 2),
     ("std::mmio::read64", 1, 1), ("std::mmio::write64", 2, 2),
     ("std::mmio::barrier", 0, 0),
+    // std::atomic（最小语言级原子操作，见 K3）
+    ("std::atomic::new", 1, 1), ("std::atomic::load", 1, 1),
+    ("std::atomic::store", 2, 2), ("std::atomic::fetch_add", 2, 2),
+    ("std::atomic::compare_exchange", 3, 3), ("std::atomic::fence", 0, 0),
     // 通用容器操作（放在 std::str 名字空间下亦可直接短用）
     ("std::core::type_of", 1, 1), ("std::core::to_str", 1, 1),
     ("std::core::to_int", 1, 1), ("std::core::to_bool", 1, 1),
@@ -189,6 +193,19 @@ fn width_checked_int(v: &Value, lo: i64, hi: i64) -> Result<Value, String> {
 }
 
 /// 内置函数统一分派。
+/// 语言级原子单元（K3）：句柄 → AtomicI64。
+fn atomic_registry() -> &'static std::sync::Mutex<Vec<std::sync::atomic::AtomicI64>> {
+    static ATOMICS: OnceLock<std::sync::Mutex<Vec<std::sync::atomic::AtomicI64>>> = OnceLock::new();
+    ATOMICS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn atomic_index(raw: i64) -> Result<usize, String> {
+    if raw < 0 {
+        return Err(format!("invalid atomic handle {}", raw));
+    }
+    Ok(raw as usize)
+}
+
 pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, String> {
     let name = canonical_name(name);
     // 参数个数防御性校验（正常已由 sema 检查）
@@ -630,6 +647,54 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 r.map(|v| (v.to_send(), child.stdout))
             });
             Ok(Value::Int(vm.alloc_task(handle) as i64))
+        }
+        "std::atomic::new" => {
+            let reg = atomic_registry();
+            let mut v = reg.lock().map_err(|_| "atomic registry poisoned".to_string())?;
+            v.push(std::sync::atomic::AtomicI64::new(a[0].as_int()?));
+            Ok(Value::Int((v.len() - 1) as i64))
+        }
+        "std::atomic::load" => {
+            let i = atomic_index(a[0].as_int()?)?;
+            let reg = atomic_registry();
+            let v = reg.lock().map_err(|_| "atomic registry poisoned".to_string())?;
+            let cell = v.get(i).ok_or_else(|| format!("invalid atomic handle {}", i))?;
+            Ok(Value::Int(cell.load(std::sync::atomic::Ordering::SeqCst)))
+        }
+        "std::atomic::store" => {
+            let i = atomic_index(a[0].as_int()?)?;
+            let val = a[1].as_int()?;
+            let reg = atomic_registry();
+            let v = reg.lock().map_err(|_| "atomic registry poisoned".to_string())?;
+            let cell = v.get(i).ok_or_else(|| format!("invalid atomic handle {}", i))?;
+            cell.store(val, std::sync::atomic::Ordering::SeqCst);
+            Ok(Value::Unit)
+        }
+        "std::atomic::fetch_add" => {
+            let i = atomic_index(a[0].as_int()?)?;
+            let delta = a[1].as_int()?;
+            let reg = atomic_registry();
+            let v = reg.lock().map_err(|_| "atomic registry poisoned".to_string())?;
+            let cell = v.get(i).ok_or_else(|| format!("invalid atomic handle {}", i))?;
+            Ok(Value::Int(cell.fetch_add(delta, std::sync::atomic::Ordering::SeqCst)))
+        }
+        "std::atomic::compare_exchange" => {
+            let i = atomic_index(a[0].as_int()?)?;
+            let expected = a[1].as_int()?;
+            let new = a[2].as_int()?;
+            let reg = atomic_registry();
+            let v = reg.lock().map_err(|_| "atomic registry poisoned".to_string())?;
+            let cell = v.get(i).ok_or_else(|| format!("invalid atomic handle {}", i))?;
+            let ok = cell.compare_exchange(
+                expected, new,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            ).is_ok();
+            Ok(Value::Bool(ok))
+        }
+        "std::atomic::fence" => {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            Ok(Value::Unit)
         }
         "std::task::join" => vm.join_task(a[0].as_int()? as u64),
         "std::task::wait_all" => { vm.wait_all()?; Ok(Value::Unit) }

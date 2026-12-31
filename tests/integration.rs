@@ -4088,3 +4088,27 @@ fn 原生编译器诊断与Stage0对齐() {
         assert_eq!(s0_line, ns_line, "diagnostic mismatch for case {}", i);
     }
 }
+
+#[test]
+fn 原子操作内建() {
+    let src = temp_file("atomic_builtins.ru", r#"
+use std::io;
+use std::atomic;
+
+fn main() {
+    needs { std::io, std::atomic }
+    let h = std::atomic::new(10);
+    println(str(std::atomic::fetch_add(h, 5)));
+    println(str(std::atomic::load(h)));
+    println(str(std::atomic::compare_exchange(h, 15, 20)));
+    println(str(std::atomic::load(h)));
+    std::atomic::store(h, 7);
+    println(str(std::atomic::load(h)));
+    std::atomic::fence();
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "{}{}", out, err);
+    let lines: Vec<&str> = out.lines().filter(|l| !l.contains("compiled")).collect();
+    assert_eq!(lines, vec!["10", "15", "true", "20", "7"], "{}", out);
+}
