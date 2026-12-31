@@ -123,7 +123,7 @@
   - 已完成：`std::time::format_utc` 后端支持（civil_from_days 日期换算与 20 字节 UTC 字符串），测试 `原生编译器支持time_format_utc`；重建原生种子。
   - 已完成：动态 `any` 支持（显式 `any` 形参装箱、调用边界转换、`type_of`/`str`/`len`/`print` 动态分发），测试 `原生编译器支持动态any`；重建原生种子。
   - 已完成：任务/通道基础支持（`spawn` 入队、`join`/`wait_all`/`recv` 协作式确定性执行，通道 FIFO），测试 `原生编译器支持任务与通道`；`examples/channels.ru`、`examples/concurrency.ru` 可原生构建运行；重建原生种子。
-  - 已完成：诊断文本对齐——`native_compiler` 的整数宽度诊断（含 `(range lo..=hi)` 与字面量列号）与数组长度诊断（字面量列号）与 Stage 0 一致；重建原生种子 `bootstrap/native_seed/linux-x86_64/ruc`（SHA-256 `8fa8f4aa…`）；测试 `原生编译器诊断与Stage0对齐`。
+  - 已完成：诊断文本对齐——`native_compiler` 的整数宽度诊断（含 `(range lo..=hi)` 与字面量列号）与数组长度诊断（字面量列号）与 Stage 0 一致；重建原生种子 `bootstrap/native_seed/linux-x86_64/ruc`（SHA-256 `470b53f6…`）；测试 `原生编译器诊断与Stage0对齐`。
   - 待做：真 OS 线程调度。
 - [ ] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
   - 已完成：Stage 1 支持 `build/check/ir/new/self-host`。
