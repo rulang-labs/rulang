@@ -995,7 +995,8 @@ fn 原生Stage1字节码与Stage0一致() {
     let (ok, _, err) = run_cli(&["build", "--native", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]);
     assert!(ok, "native stage1 build failed: {}", err);
     make_executable(&stage1);
-    for name in ["examples/hello.ru", "std/collections.ru", "bootstrap/stage1/main.ru"] {
+    for name in ["examples/hello.ru", "std/collections.ru", "bootstrap/stage1/main.ru",
+                 "tests/benchmark/t6.ru", "tests/benchmark/t7.ru"] {
         let s0 = root().join(".ruc").join("test").join("parity_s0.rubc");
         let s1 = root().join(".ruc").join("test").join("parity_s1.rubc");
         let (ok, _, err) = run_cli(&["build", name, "-o", s0.to_str().unwrap()]);

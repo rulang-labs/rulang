@@ -403,6 +403,7 @@ fn tokenize(src: str) -> list {
             else if c == ";" { push(out, tok(32, ";", i)); i = i + 1; }
             else if c == ":" { push(out, tok(33, ":", i)); i = i + 1; }
             else if c == "." { push(out, tok(35, ".", i)); i = i + 1; }
+            else if c == "?" { push(out, tok(38, "?", i)); i = i + 1; }
             else { fail_src(src, i, "unrecognized character " + c); }
         }
     }
@@ -536,14 +537,16 @@ fn known_type(t: str) -> bool {
     return t == "int" || t == "i8" || t == "i16" || t == "i32" || t == "i64"
         || t == "u8" || t == "u16" || t == "u32" || t == "u64"
         || t == "bool" || t == "str" || t == "bytes"
-        || t == "list" || t == "map" || t == "unit" || t == "any";
+        || t == "list" || t == "map" || t == "unit" || t == "any"
+        || t == "option" || t == "result";
 }
 
 fn known_effect(e: str) -> bool {
     return e == "std::io" || e == "std::fs" || e == "std::str" || e == "std::bytes"
         || e == "std::math" || e == "std::rand" || e == "std::testing" || e == "std::hash" || e == "std::encoding"
         || e == "std::json" || e == "std::time" || e == "std::env" || e == "std::net"
-        || e == "std::task" || e == "std::assert" || e == "std::mmio";
+        || e == "std::task" || e == "std::assert" || e == "std::mmio"
+        || e == "std::option" || e == "std::result";
 }
 
 fn is_integer_type(t: str) -> bool {
@@ -715,7 +718,14 @@ fn init_builtins() -> map {
         ["std::core::clone", 1, 1],
         ["std::core::to_i8", 1, 1], ["std::core::to_i16", 1, 1], ["std::core::to_i32", 1, 1],
         ["std::core::to_u8", 1, 1], ["std::core::to_u16", 1, 1], ["std::core::to_u32", 1, 1],
-        ["std::core::to_i64", 1, 1], ["std::core::to_u64", 1, 1]
+        ["std::core::to_i64", 1, 1], ["std::core::to_u64", 1, 1],
+        ["std::option::some", 1, 1], ["std::option::none", 0, 0],
+        ["std::option::is_some", 1, 1], ["std::option::is_none", 1, 1],
+        ["std::option::unwrap", 1, 1], ["std::option::unwrap_or", 2, 2],
+        ["std::result::ok", 1, 1], ["std::result::err", 1, 1],
+        ["std::result::is_ok", 1, 1], ["std::result::is_err", 1, 1],
+        ["std::result::unwrap", 1, 1], ["std::result::unwrap_or", 2, 2],
+        ["std::result::unwrap_err", 1, 1]
     ];
     for sp in specs {
         set(m, get(sp, 0), {"min": get(sp, 1), "max": get(sp, 2)});
@@ -808,6 +818,12 @@ fn builtin_ret_type(name: str) -> str {
     if name == "std::core::to_i64" { return "i64"; }
     if name == "std::core::to_u64" { return "u64"; }
     if name == "std::mmio::barrier" { return "unit"; }
+    if name == "std::option::some" || name == "std::option::none" { return "option"; }
+    if name == "std::result::ok" || name == "std::result::err" { return "result"; }
+    if name == "std::option::is_some" || name == "std::option::is_none"
+        || name == "std::result::is_ok" || name == "std::result::is_err" {
+        return "bool";
+    }
     return "any";
 }
 
@@ -1158,12 +1174,18 @@ fn compile_prefix(st: map) -> str {
         fail_at(st, at, "expected an expression, found " + token_desc(st));
         return "";
     }
-    while at_op(st, "[") {
-        bump(st);
-        compile_range(st);
-        expect_op(st, "]");
-        emit(st, 21, 0, 0, 0);
-        if ty == "str" { ty = "str"; } else { ty = "any"; }
+    while at_op(st, "[") || at_op(st, "?") {
+        if at_op(st, "?") {
+            bump(st);
+            emit(st, 35, 0, 0, 0);
+            ty = "any";
+        } else {
+            bump(st);
+            compile_range(st);
+            expect_op(st, "]");
+            emit(st, 21, 0, 0, 0);
+            if ty == "str" { ty = "str"; } else { ty = "any"; }
+        }
     }
     return ty;
 }
@@ -2046,6 +2068,7 @@ fn token_kind_name(k: int, t: str) -> str {
     if k == 35 { return "."; }
     if k == 36 { return ".."; }
     if k == 37 { return "->"; }
+    if k == 38 { return "?"; }
     if k == 99 { return "end of file"; }
     return "unknown";
 }
