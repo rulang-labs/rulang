@@ -32,6 +32,15 @@ fn temp_file(name: &str, src: &str) -> PathBuf {
     p
 }
 
+#[cfg(unix)]
+fn make_executable(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &std::path::Path) {}
+
 #[test]
 fn 中文词法与嵌套块注释() {
     let src = r#"
@@ -347,7 +356,6 @@ fn 原生AOT_Linux_ELF确定性与头校验() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生定长数组静态布局与边界检查() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_fixed_array.ru", r#"
 fn main() {
     needs { std::io }
@@ -360,7 +368,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_fixed_array");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), "3\n8\n42\n");
@@ -373,7 +381,7 @@ fn main() {
 "#);
     let bad_out = root().join(".ruc").join("test").join("native_fixed_array_oob");
     assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
-    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&bad_out);
     let native = Command::new(&bad_out).output().unwrap();
     assert!(!native.status.success());
 }
@@ -381,13 +389,12 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生AOT_Linux与VM输出逐字节一致() {
-    use std::os::unix::fs::PermissionsExt;
     let src = root().join("examples").join("native_bench.ru");
     let out = root().join(".ruc").join("test").join("native_bench_linux");
     fs::create_dir_all(out.parent().unwrap()).unwrap();
     assert!(run_cli(&["build", "--native", "--target", "linux",
         src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let vm = Command::new(bin()).current_dir(root())
         .args(["run", src.to_str().unwrap()]).output().unwrap();
     let native = Command::new(&out).output().unwrap();
@@ -477,13 +484,12 @@ fn 原生AOT_MachO确定性与头校验() {
 #[test]
 #[cfg(target_os = "macos")]
 fn 原生AOT_MacOS与VM输出逐字节一致() {
-    use std::os::unix::fs::PermissionsExt;
     let src = root().join("examples").join("native_bench.ru");
     let out = root().join(".ruc").join("test").join("native_bench_macos");
     fs::create_dir_all(out.parent().unwrap()).unwrap();
     assert!(run_cli(&["build", "--native", "--target", "macos",
         src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let vm = Command::new(bin()).current_dir(root())
         .args(["run", src.to_str().unwrap()]).output().unwrap();
     let native = Command::new(&out).output().unwrap();
@@ -497,13 +503,12 @@ fn 原生AOT_MacOS与VM输出逐字节一致() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 fn 原生AOT_Linux_AArch64与VM输出逐字节一致() {
-    use std::os::unix::fs::PermissionsExt;
     let src = root().join("examples").join("native_bench.ru");
     let out = root().join(".ruc").join("test").join("native_bench_aarch64");
     fs::create_dir_all(out.parent().unwrap()).unwrap();
     assert!(run_cli(&["build", "--native", "--target", "linux-aarch64",
         src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let vm = Command::new(bin()).current_dir(root())
         .args(["run", src.to_str().unwrap()]).output().unwrap();
     let native = Command::new(&out).output().unwrap();
@@ -697,7 +702,6 @@ fn 自编译不动点() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生列表字面量每次求值独立() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_list_literal_fresh.ru", r#"
 use std::io;
 fn pair() -> list { return [1, 2]; }
@@ -715,7 +719,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_list_literal_fresh");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), "3 2 1 0\n");
@@ -724,11 +728,10 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生Stage1字节码与Stage0一致() {
-    use std::os::unix::fs::PermissionsExt;
     let stage1 = root().join(".ruc").join("test").join("stage1_native_parity");
     let (ok, _, err) = run_cli(&["build", "--native", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]);
     assert!(ok, "native stage1 build failed: {}", err);
-    fs::set_permissions(&stage1, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&stage1);
     for name in ["examples/hello.ru", "std/collections.ru", "bootstrap/stage1/main.ru"] {
         let s0 = root().join(".ruc").join("test").join("parity_s0.rubc");
         let s1 = root().join(".ruc").join("test").join("parity_s1.rubc");
@@ -972,7 +975,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生OptionResult运行时() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_option_result.ru", r#"
 use std::option;
 use std::result;
@@ -996,7 +998,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_option_result");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout),
@@ -1011,7 +1013,7 @@ fn main() {
 "#);
     let bad_out = root().join(".ruc").join("test").join("native_option_bad");
     assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
-    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&bad_out);
     let native = Command::new(&bad_out).output().unwrap();
     assert!(!native.status.success());
 }
@@ -1019,7 +1021,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生OptionResult问号错误传播() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_try_question.ru", r#"
 use std::option;
 use std::result;
@@ -1060,7 +1061,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_try_question");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout),
@@ -1080,7 +1081,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生Map字面量与索引读写() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_map_literal.ru", r#"
 use std::io;
 
@@ -1125,7 +1125,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_map_literal");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout),
@@ -1135,7 +1135,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生Range字面量与列表操作() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_range_literal.ru", r#"
 use std::io;
 
@@ -1164,7 +1163,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_range_literal");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout),
@@ -1173,7 +1172,7 @@ fn main() {
     let bad = temp_file("native_range_bad.ru", "fn main() { let r = 4..2; println(str(len(r))); }");
     let bad_out = root().join(".ruc").join("test").join("native_range_bad");
     assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
-    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&bad_out);
     let native = Command::new(&bad_out).output().unwrap();
     assert!(!native.status.success());
 }
@@ -1181,7 +1180,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生Map内置接口() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_map_api.ru", r#"
 use std::io;
 
@@ -1216,7 +1214,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_map_api");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout),
@@ -1226,7 +1224,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生JsonParse() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_json_parse.ru", r#"
 use std::io;
 use std::json;
@@ -1252,7 +1249,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_json_parse");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout),
@@ -1267,7 +1264,7 @@ fn main() {
 "#);
     let bad_out = root().join(".ruc").join("test").join("native_json_bad");
     assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
-    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&bad_out);
     let native = Command::new(&bad_out).output().unwrap();
     assert!(!native.status.success());
 }
@@ -1275,7 +1272,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生JsonStringify() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_json_stringify.ru", r#"
 use std::io;
 use std::json;
@@ -1293,7 +1289,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_json_stringify");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout),
@@ -1303,7 +1299,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生TimeNowMs() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::{SystemTime, UNIX_EPOCH};
     let src = temp_file("native_time_now.ru", r#"
 use std::io;
@@ -1319,7 +1314,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_time_now");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
     let native = Command::new(&out).output().unwrap();
     let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
@@ -1339,7 +1334,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生TimeSleepMs() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_time_sleep.ru", r#"
 use std::io;
 use std::time;
@@ -1353,7 +1347,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_time_sleep");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     let diff: i64 = String::from_utf8_lossy(&native.stdout).trim().parse().unwrap();
@@ -1364,7 +1358,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生TimeNowSec() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::{SystemTime, UNIX_EPOCH};
     let src = temp_file("native_time_now_sec.ru", r#"
 use std::io;
@@ -1380,7 +1373,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_time_now_sec");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
     let native = Command::new(&out).output().unwrap();
     let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
@@ -1399,7 +1392,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生TimeFormatUtc() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_time_format_utc.ru", r#"
 use std::io;
 use std::time;
@@ -1414,7 +1406,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_time_format_utc");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout),
@@ -1424,7 +1416,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生EnvCwd() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_env_cwd.ru", r#"
 use std::io;
 use std::env;
@@ -1435,7 +1426,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_env_cwd");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let expected = fs::canonicalize(root()).unwrap();
     let native = Command::new(&out).current_dir(&expected).output().unwrap();
     assert!(native.status.success());
@@ -1447,7 +1438,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生EnvGet() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_env_get.ru", r#"
 use std::io;
 use std::env;
@@ -1459,7 +1449,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_env_get");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out)
         .env("RULANG_TEST_ENV", "hello-世界")
         .env_remove("RULANG_MISSING_ENV")
@@ -1472,7 +1462,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生EnvSet() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_env_set.ru", r#"
 use std::io;
 use std::env;
@@ -1489,7 +1478,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_env_set");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out)
         .env_remove("RULANG_SET_TEST")
         .env_remove("RULANG_NUM")
@@ -1503,7 +1492,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生EnvAll() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_env_all.ru", r#"
 use std::io;
 use std::env;
@@ -1520,7 +1508,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_env_all");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out)
         .env("RULANG_FROM_OS", "from-os")
         .env_remove("RULANG_ALL_TEST")
@@ -1535,7 +1523,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生HashFnv1a() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_hash_fnv1a.ru", r#"
 use std::io;
 use std::hash;
@@ -1550,7 +1537,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_hash_fnv1a");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout),
@@ -1560,7 +1547,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生HashSha256() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_hash_sha256.ru", r#"
 use std::io;
 use std::hash;
@@ -1576,7 +1562,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_hash_sha256");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout),
@@ -1586,7 +1572,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生EncodingHexEncode() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_encoding_hex.ru", r#"
 use std::io;
 use std::encoding;
@@ -1601,7 +1586,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_encoding_hex");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout),
@@ -1611,7 +1596,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生EncodingHexDecode() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_encoding_hex_decode.ru", r#"
 use std::io;
 use std::encoding;
@@ -1630,7 +1614,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_encoding_hex_decode");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), "3\nabc\n6\n你好\n0\nJk\n");
@@ -1645,7 +1629,7 @@ fn main() {
 "#);
     let bad_out = root().join(".ruc").join("test").join("native_encoding_hex_bad");
     assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
-    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&bad_out);
     let native = Command::new(&bad_out).output().unwrap();
     assert!(!native.status.success());
 }
@@ -1653,7 +1637,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生EncodingBase64Encode() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_encoding_base64.ru", r#"
 use std::io;
 use std::encoding;
@@ -1670,7 +1653,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_encoding_base64");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout),
@@ -1680,7 +1663,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生EncodingBase64Decode() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_encoding_base64_decode.ru", r#"
 use std::io;
 use std::encoding;
@@ -1699,7 +1681,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_encoding_base64_decode");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout),
@@ -1715,7 +1697,7 @@ fn main() {
 "#);
     let bad_out = root().join(".ruc").join("test").join("native_encoding_base64_bad");
     assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
-    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&bad_out);
     let native = Command::new(&bad_out).output().unwrap();
     assert!(!native.status.success());
 }
@@ -1723,7 +1705,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生RandInt() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_rand_int.ru", r#"
 use std::io;
 use std::rand;
@@ -1739,7 +1720,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_rand_int");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     let values: Vec<i64> = String::from_utf8_lossy(&native.stdout)
@@ -1760,7 +1741,7 @@ fn main() {
 "#);
     let bad_out = root().join(".ruc").join("test").join("native_rand_int_bad");
     assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
-    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&bad_out);
     let native = Command::new(&bad_out).output().unwrap();
     assert!(!native.status.success());
     assert!(String::from_utf8_lossy(&native.stderr).contains("invalid argument"));
@@ -1773,7 +1754,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生RandBytes() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_rand_bytes.ru", r#"
 use std::io;
 use std::rand;
@@ -1798,7 +1778,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_rand_bytes");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), "64\n0\n7\nfalse\n");
@@ -1813,7 +1793,7 @@ fn main() {
 "#);
     let bad_out = root().join(".ruc").join("test").join("native_rand_bytes_bad");
     assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
-    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&bad_out);
     let native = Command::new(&bad_out).output().unwrap();
     assert!(!native.status.success());
     assert!(String::from_utf8_lossy(&native.stderr).contains("invalid argument"));
@@ -1822,7 +1802,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生TestingSeed与VM一致() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_testing_seed.ru", r#"
 use std::io;
 use std::rand;
@@ -1845,7 +1824,7 @@ fn main() {
     assert!(vm_ok, "{}", vm_err);
     let out = root().join(".ruc").join("test").join("native_testing_seed");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
@@ -1854,7 +1833,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生RandShuffle与Pick() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_rand_shuffle_pick.ru", r#"
 use std::io;
 use std::rand;
@@ -1876,7 +1854,7 @@ fn main() {
     assert!(vm_ok, "{}", vm_err);
     let out = root().join(".ruc").join("test").join("native_rand_shuffle_pick");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
@@ -1885,7 +1863,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生CorePanicConcat与IOExit() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_core_io.ru", r#"
 use std::io;
 use std::bytes;
@@ -1900,7 +1877,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_core_io");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert_eq!(native.status.code(), Some(7));
     assert_eq!(String::from_utf8_lossy(&native.stdout), "rulang\n");
@@ -1914,7 +1891,7 @@ fn main() {
 "#);
     let panic_out = root().join(".ruc").join("test").join("native_core_panic");
     assert!(run_cli(&["build", "--native", panic_src.to_str().unwrap(), "-o", panic_out.to_str().unwrap()]).0);
-    fs::set_permissions(&panic_out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&panic_out);
     let native = Command::new(&panic_out).output().unwrap();
     assert!(!native.status.success());
     assert!(String::from_utf8_lossy(&native.stderr).contains("boom"));
@@ -1923,7 +1900,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生StrChars() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_str_chars.ru", r#"
 use std::io;
 use std::str;
@@ -1939,7 +1915,7 @@ fn main() {
     assert!(vm_ok, "{}", vm_err);
     let out = root().join(".ruc").join("test").join("native_str_chars");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
@@ -1949,7 +1925,6 @@ fn main() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生IOInput() {
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_io_input.ru", r#"
 use std::io;
 
@@ -1961,7 +1936,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_io_input");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let mut child = Command::new(&out)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1977,7 +1952,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生IOArgs() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_io_args.ru", r#"
 use std::io;
 use std::str;
@@ -1992,7 +1966,7 @@ fn main() {
     assert!(vm_ok, "{}", vm_err);
     let out = root().join(".ruc").join("test").join("native_io_args");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).args(["alpha", "two words", "你好"]).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
@@ -2001,7 +1975,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生Fs存在性与目录操作() {
-    use std::os::unix::fs::PermissionsExt;
     let probe = root().join(".ruc").join("test").join("native_fs_probe_dir");
     let _ = fs::remove_dir_all(&probe);
     let src = temp_file("native_fs_io.ru", r#"
@@ -2021,7 +1994,7 @@ fn main() {
     assert!(vm_ok, "{}", vm_err);
     let out = root().join(".ruc").join("test").join("native_fs_io");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
@@ -2056,8 +2029,7 @@ fn main() {
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+        make_executable(&out);
     }
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
@@ -2076,7 +2048,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生容器显示与VM一致() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_display.ru", r#"
 use std::io;
 
@@ -2098,7 +2069,7 @@ fn main() {
     assert!(vm_ok, "{}", vm_err);
     let out = root().join(".ruc").join("test").join("native_display");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
@@ -2107,13 +2078,12 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生顶层全局与示例输出一致() {
-    use std::os::unix::fs::PermissionsExt;
     let src = root().join("examples").join("native_integer.ru");
     let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
     assert!(vm_ok, "{}", vm_err);
     let out = root().join(".ruc").join("test").join("native_integer");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
@@ -2122,13 +2092,12 @@ fn 原生顶层全局与示例输出一致() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生任务通道与VM一致() {
-    use std::os::unix::fs::PermissionsExt;
     let src = root().join("examples").join("channels.ru");
     let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
     assert!(vm_ok, "{}", vm_err);
     let out = root().join(".ruc").join("test").join("native_channels");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
@@ -2137,13 +2106,12 @@ fn 原生任务通道与VM一致() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生并发任务结果与VM一致() {
-    use std::os::unix::fs::PermissionsExt;
     let src = root().join("examples").join("concurrency.ru");
     let (vm_ok, vm_out, vm_err) = run_cli(&["run", src.to_str().unwrap()]);
     assert!(vm_ok, "{}", vm_err);
     let out = root().join(".ruc").join("test").join("native_concurrency");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     let vm_text = vm_out;
@@ -2159,7 +2127,6 @@ fn 原生并发任务结果与VM一致() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生动态任务名与VM一致() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_task_dynamic.ru", r#"
 use std::io;
 use std::task;
@@ -2178,7 +2145,7 @@ fn main() {
     assert!(vm_ok, "{}", vm_err);
     let out = root().join(".ruc").join("test").join("native_task_dynamic");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
@@ -2195,7 +2162,7 @@ fn main() {
 "#);
     let bad_out = root().join(".ruc").join("test").join("native_task_missing");
     assert!(run_cli(&["build", "--native", bad.to_str().unwrap(), "-o", bad_out.to_str().unwrap()]).0);
-    fs::set_permissions(&bad_out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&bad_out);
     let missing = Command::new(&bad_out).output().unwrap();
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("task function not found"));
@@ -2204,7 +2171,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生任务线程真正并行休眠() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_task_parallel.ru", r#"
 use std::io;
 use std::task;
@@ -2227,7 +2193,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_task_parallel");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     let text = String::from_utf8_lossy(&native.stdout);
@@ -2239,7 +2205,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生任务重复join报错() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_task_join_twice.ru", r#"
 use std::io;
 use std::task;
@@ -2256,7 +2221,7 @@ fn main() {
 "#);
     let out = root().join(".ruc").join("test").join("native_task_join_twice");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(!native.status.success());
     assert!(String::from_utf8_lossy(&native.stderr).contains("task already joined"));
@@ -2265,7 +2230,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生任务wait_all等待结果() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_task_wait_all.ru", r#"
 use std::io;
 use std::task;
@@ -2286,7 +2250,7 @@ fn main() {
     assert!(vm_ok, "{}", vm_err);
     let out = root().join(".ruc").join("test").join("native_task_wait_all");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
@@ -2295,7 +2259,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生Fs读写与追加() {
-    use std::os::unix::fs::PermissionsExt;
     let probe = root().join(".ruc").join("test").join("native_fs_rw_probe.txt");
     let _ = fs::remove_file(&probe);
     let src = temp_file("native_fs_rw_io.ru", r#"
@@ -2320,7 +2283,7 @@ fn main() {
     assert!(vm_ok, "{}", vm_err);
     let out = root().join(".ruc").join("test").join("native_fs_rw_io");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
@@ -2439,7 +2402,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 随机程序差分VM与原生() {
-    use std::os::unix::fs::PermissionsExt;
     fn next(seed: &mut u64) -> u64 {
         let mut x = *seed;
         x ^= x << 13; x ^= x >> 7; x ^= x << 17;
@@ -2495,7 +2457,7 @@ fn main() {{
         let exe = root().join(".ruc").join("test").join(format!("fuzz_case_{}", case));
         let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
         assert!(ok, "native build failed on fuzz case {}: {}", case, err);
-        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        make_executable(&exe);
         let native = Command::new(&exe).output().unwrap();
         assert!(native.status.success(), "native failed on fuzz case {}: {}", case, src_text);
         assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out,
@@ -2611,7 +2573,6 @@ fn main() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生返回值槽与逃逸循环体() {
-    use std::os::unix::fs::PermissionsExt;
     let src = temp_file("native_return_slot.ru", r#"
 use std::io;
 fn greet(n: int) -> str { return "hi " + str(n); }
@@ -2633,7 +2594,7 @@ fn main() {
     assert!(vm_ok, "{}", err);
     let out = root().join(".ruc").join("test").join("native_return_slot");
     assert!(run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]).0);
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&out);
     let native = Command::new(&out).output().unwrap();
     assert!(native.status.success());
     assert_eq!(String::from_utf8_lossy(&native.stdout), vm_out);
@@ -2641,7 +2602,6 @@ fn main() {
 
 #[test]
 fn 循环内存有界测量() {
-    use std::os::unix::fs::PermissionsExt;
     // 自包含循环：每轮迭代的字符串分配在区域退出时回滚，arena 使用量不随迭代次数增长
     let bounded = temp_file("loop_memory_bounded.ru", r#"
 use std::io;
@@ -2661,7 +2621,7 @@ fn main() {
     let bin = root().join(".ruc").join("test").join("loop_memory_bounded.bin");
     let (ok, _, err) = run_cli(&["build", "--native", bounded.to_str().unwrap(), "-o", bin.to_str().unwrap()]);
     assert!(ok, "{}", err);
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&bin);
     let out = Command::new(&bin).output().unwrap();
     assert!(out.status.success());
     let delta = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -2686,7 +2646,7 @@ fn main() {
     let bin2 = root().join(".ruc").join("test").join("loop_memory_growing.bin");
     let (ok, _, err) = run_cli(&["build", "--native", growing.to_str().unwrap(), "-o", bin2.to_str().unwrap()]);
     assert!(ok, "{}", err);
-    fs::set_permissions(&bin2, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&bin2);
     let out2 = Command::new(&bin2).output().unwrap();
     assert!(out2.status.success());
     let delta2: i64 = String::from_utf8_lossy(&out2.stdout).trim().parse().unwrap_or(-1);
@@ -2695,7 +2655,6 @@ fn main() {
 
 #[test]
 fn 返回值不泄漏() {
-    use std::os::unix::fs::PermissionsExt;
     // 被调函数在自身区域里分配 80 字节临时串，只返回 4 字节结果：
     // 返回后 arena 只应留下结果本身，临时分配随返回值槽的 promote 一起回收。
     let src = temp_file("native_return_no_leak.ru", r#"
@@ -2716,7 +2675,7 @@ fn main() {
     let bin = root().join(".ruc").join("test").join("native_return_no_leak.bin");
     let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", bin.to_str().unwrap()]);
     assert!(ok, "{}", err);
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&bin);
     let out = Command::new(&bin).output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
