@@ -63,13 +63,14 @@
   - 待做：外层容器写入**新分配对象**的逃逸提升。
 - [x] **P1-5 所有权检查器（基础）**：move 后使用报错（`sema.rs`）、显式 `clone()` 内建、`task::send` 移动；新增测试 `所有权移动检查与显式克隆`。
   - 待做：借用检查（语言暂无借用语法）、drop 插入。
-- [ ] **P1-6 内存回归测试**：循环分配有界、容器递归 drop、返回值不泄漏、长跑 `ruc serve` 内存不增长。
+- [x] **P1-6 内存回归测试**：循环分配有界、容器递归 drop、返回值不泄漏、长跑 `ruc serve` 内存不增长。
   - 已完成：`循环体区域化与逃逸分析`（断言生成 REGION_ENTER/EXIT）。
   - 已完成：`std::testing::arena_used()` 内省（原生返回 arena 已用字节数，VM 返回 0）+ 测试 `循环内存有界测量`（区域化循环 delta=0，外层累积对照组 delta>0）。
   - 已完成：长跑 `ruc serve` 内存不增长——内存 VFS 改为带上限的 LRU（64 条目 / 4 MiB，按最久未使用淘汰），单测 `vfs_entries_are_bounded` / `vfs_bytes_are_bounded` / `vfs_reload_same_file_is_a_hit`。
   - 已完成：容器递归 drop——VM 单测 `drop_releases_nested_containers_recursively`（嵌套 list/map 丢弃外层后内层引用计数归零）。
   - 已完成：返回值不泄漏——集成测试 `返回值不泄漏`（被调函数 80 字节临时串在返回后回收，arena 只留 4 字节结果）。
-- [ ] **P1-7 去掉占位实现**：删除只增不减 arena 语义（保留 mmap 区域），更新文档与测试。
+- [x] **P1-7 去掉占位实现**：删除只增不减 arena 语义（保留 mmap 区域），更新文档与测试。
+  - 已完成：原生运行时 arena 已由区域栈替代（`OFF_REGION_SP` + mark/restore，`used`/`count` 同步回滚）；`docs/系统语言与内存模型.md` 与 `docs/路线图.md` 中「只增不减 arena」的过时描述已更新；回归测试 `循环内存有界测量` 断言区域化循环 delta=0。
 
 ---
 

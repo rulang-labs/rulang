@@ -2685,6 +2685,34 @@ fn main() {
 }
 
 #[test]
+fn 容器分配也受区域回滚() {
+    // 循环内新建 list/map 同样被区域回滚（不只字符串）
+    let src = temp_file("loop_memory_containers.ru", r#"
+use std::io;
+use std::testing;
+fn main() {
+    needs { std::io, std::testing }
+    let xs = 0..100000;
+    let before = testing::arena_used();
+    for x in xs {
+        let tmp = [x, x + 1];
+        let n = len(tmp);
+    }
+    let after = testing::arena_used();
+    println(str(after - before));
+}
+"#);
+    let bin = root().join(".ruc").join("test").join("loop_memory_containers.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", bin.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    make_executable(&bin);
+    let out = Command::new(&bin).output().unwrap();
+    assert!(out.status.success());
+    let delta = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert_eq!(delta, "0", "isolated loop of container allocations must not grow the arena, got {}", delta);
+}
+
+#[test]
 fn 返回值不泄漏() {
     // 被调函数在自身区域里分配 80 字节临时串，只返回 4 字节结果：
     // 返回后 arena 只应留下结果本身，临时分配随返回值槽的 promote 一起回收。
