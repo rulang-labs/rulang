@@ -1003,7 +1003,7 @@ fn wasm后端编译基础程序() {
 #[test]
 fn wasm容器JSON哈希编码() {
     let src = temp_file("wasm_container.ru",
-        "use std::io;\nuse std::json;\nuse std::hash;\nuse std::encoding;\nfn main() {\n    let xs = [1, 2, 3];\n    push(xs, 4);\n    println(len(xs));\n    println(xs[2]);\n    xs[2] = 9;\n    println(xs[2]);\n    let m = {\"a\": 1, \"b\": 2};\n    m[\"a\"] = 7;\n    println(len(m));\n    println(m[\"a\"]);\n    println(m[\"b\"]);\n    println(hash::fnv1a(\"hello\"));\n    println(encoding::hex_encode(\"hi\"));\n    println(encoding::hex_decode(\"6869\"));\n    let v = json::parse(\"{\\\"a\\\":[1,2,true],\\\"b\\\":\\\"hi\\\"}\");\n    println(v[\"a\"][1]);\n    println(v[\"b\"]);\n    println(json::stringify(v));\n}\n");
+        "use std::io;\nuse std::json;\nuse std::hash;\nuse std::encoding;\nfn main() {\n    let xs = [1, 2, 3];\n    push(xs, 4);\n    println(len(xs));\n    println(xs[2]);\n    xs[2] = 9;\n    println(xs[2]);\n    let m = {\"a\": 1, \"b\": 2};\n    m[\"a\"] = 7;\n    println(len(m));\n    println(m[\"a\"]);\n    println(m[\"b\"]);\n    println(hash::fnv1a(\"hello\"));\n    println(encoding::hex_encode(\"hi\"));\n    println(encoding::hex_decode(\"6869\"));\n    println(encoding::base64_encode(\"hi\"));\n    println(encoding::base64_decode(\"aGk=\"));\n    let v = json::parse(\"{\\\"a\\\":[1,2,true],\\\"b\\\":\\\"hi\\\"}\");\n    println(v[\"a\"][1]);\n    println(v[\"b\"]);\n    println(json::stringify(v));\n}\n");
     let out_path = root().join(".ruc").join("test").join("container.wasm");
     let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
         src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
@@ -1013,7 +1013,7 @@ fn wasm容器JSON哈希编码() {
             let run = Command::new("wasmtime").arg(&out_path).output().unwrap();
             assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
             assert_eq!(String::from_utf8_lossy(&run.stdout),
-                "4\n3\n9\n2\n7\n2\na430d84680aabd0b\n6869\nhi\n2\nhi\n{\"a\":[1,2,true],\"b\":\"hi\"}\n");
+                "4\n3\n9\n2\n7\n2\na430d84680aabd0b\n6869\nhi\naGk=\nhi\n2\nhi\n{\"a\":[1,2,true],\"b\":\"hi\"}\n");
         }
     }
 }

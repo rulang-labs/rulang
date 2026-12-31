@@ -63,7 +63,11 @@ const F_JSON_PARSE: u32 = 48;
 const F_FS_EXISTS: u32 = 49;
 const F_FS_READ_FILE: u32 = 50;
 const F_FS_WRITE_FILE: u32 = 51;
-const USER_BASE: u32 = 52;
+const F_B64_CHAR: u32 = 52;
+const F_B64_INV: u32 = 53;
+const F_BASE64_ENCODE: u32 = 54;
+const F_BASE64_DECODE: u32 = 55;
+const USER_BASE: u32 = 56;
 
 const IOVEC: i32 = 0x4000;
 const NWRITTEN: i32 = 0x4020;
@@ -1011,6 +1015,7 @@ pub fn compile(bc: &Bytecode) -> Result<Vec<u8>, String> {
         t_i64_i64, t_i64_i64, t_i64_i64,
         t_i64_i64, t_i64_i64, t_void, t_now, t_now, t_now, t_now, t_now, t_i64_i64,
         t_i64_i64, t_i64_i64, t_concat,
+        t_i32_i32, t_i32_i32, t_i64_i64, t_i64_i64,
     ]);
     let mut user_types = Vec::new();
     for f in &bc.funcs {
@@ -1064,6 +1069,10 @@ pub fn compile(bc: &Bytecode) -> Result<Vec<u8>, String> {
     bodies.push(w_body(&[(3, V_I32)], w_fs_exists_body()));
     bodies.push(w_body(&[(6, V_I32)], w_fs_read_body()));
     bodies.push(w_body(&[(7, V_I32)], w_fs_write_body()));
+    bodies.push(w_body(&[], w_b64_char_body()));
+    bodies.push(w_body(&[], w_b64_inv_body()));
+    bodies.push(w_body(&[(14, V_I32)], w_base64_encode_body()));
+    bodies.push(w_body(&[(10, V_I32)], w_base64_decode_body()));
 
     let ctx = WCtx { bc, const_off: &const_off, globals: &globals, func_map: &func_map };
     for (i, f) in bc.funcs.iter().enumerate() {
@@ -1333,6 +1342,14 @@ fn w_compile_function(ctx: &WCtx, f: &crate::bc::Func, fi: usize) -> Result<Vec<
                 } else if name_s == "hex_decode" || name_s == "std::encoding::hex_decode" {
                     w_pop_to(&mut o, sp, scratch_a);
                     w_get(&mut o, scratch_a); w_call(&mut o, F_HEX_DECODE);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "base64_encode" || name_s == "std::encoding::base64_encode" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_BASE64_ENCODE);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "base64_decode" || name_s == "std::encoding::base64_decode" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_BASE64_DECODE);
                     w_push_stack(&mut o, sp, scratch_a);
                 } else if name_s == "json_parse" || name_s == "std::json::parse" {
                     w_pop_to(&mut o, sp, scratch_a);
@@ -1909,5 +1926,179 @@ fn w_fs_read_body() -> Vec<u8> {
     w_get(&mut o, 4); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
     o.push(0x0f);
     w_i64c(&mut o, TAG_UNIT);
+    o
+}
+
+fn w_b64_char_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0=v；返回 0..63 对应的 base64 ASCII
+    w_get(&mut o, 0); w_i32c(&mut o, 26); o.push(0x48);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_i32c(&mut o, 65); o.push(0x6a); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 0); w_i32c(&mut o, 52); o.push(0x48);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_i32c(&mut o, 71); o.push(0x6a); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 0); w_i32c(&mut o, 62); o.push(0x48);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_i32c(&mut o, 4); o.push(0x6b); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 0); w_i32c(&mut o, 62); o.push(0x46);
+    o.push(0x04); o.push(0x40); w_i32c(&mut o, 43); o.push(0x0f); o.push(0x0b);
+    w_i32c(&mut o, 47);
+    o
+}
+
+fn w_b64_inv_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0=ASCII；返回 0..63，非法返回 -1
+    w_get(&mut o, 0); w_i32c(&mut o, 65); o.push(0x4e);
+    w_get(&mut o, 0); w_i32c(&mut o, 90); o.push(0x4c); o.push(0x71);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_i32c(&mut o, 65); o.push(0x6b); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 0); w_i32c(&mut o, 97); o.push(0x4e);
+    w_get(&mut o, 0); w_i32c(&mut o, 122); o.push(0x4c); o.push(0x71);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_i32c(&mut o, 71); o.push(0x6b); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 0); w_i32c(&mut o, 48); o.push(0x4e);
+    w_get(&mut o, 0); w_i32c(&mut o, 57); o.push(0x4c); o.push(0x71);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_i32c(&mut o, 4); o.push(0x6b); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 0); w_i32c(&mut o, 43); o.push(0x46);
+    o.push(0x04); o.push(0x40); w_i32c(&mut o, 62); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 0); w_i32c(&mut o, 47); o.push(0x46);
+    o.push(0x04); o.push(0x40); w_i32c(&mut o, 63); o.push(0x0f); o.push(0x0b);
+    w_i32c(&mut o, -1);
+    o
+}
+
+fn w_base64_encode_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0；locals: 1 p,2 len,3 outlen,4 obj,5 i,6 out,7 b0,8 b1,9 b2,10 v0,11 v1,12 v2,13 v3,14 tmp
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_i32c(&mut o, 2); o.push(0x6a); w_i32c(&mut o, 3); o.push(0x6d);
+    w_i32c(&mut o, 2); o.push(0x74); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_call(&mut o, F_ALLOC); w_set(&mut o, 4);
+    w_get(&mut o, 4); w_get(&mut o, 3); o.push(0xad); w_store_i64(&mut o);
+    w_i32c(&mut o, 0); w_set(&mut o, 5);
+    w_i32c(&mut o, 0); w_set(&mut o, 6);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 5); w_get(&mut o, 2); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 7);
+    w_i32c(&mut o, 0); w_set(&mut o, 8);
+    w_i32c(&mut o, 0); w_set(&mut o, 9);
+    w_get(&mut o, 5); w_i32c(&mut o, 1); o.push(0x6a); w_get(&mut o, 2); o.push(0x48);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    w_i32c(&mut o, 1); o.push(0x6a); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 8);
+    w_get(&mut o, 5); w_i32c(&mut o, 2); o.push(0x6a); w_get(&mut o, 2); o.push(0x48);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    w_i32c(&mut o, 2); o.push(0x6a); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 9);
+    o.push(0x0b);
+    o.push(0x0b);
+    w_get(&mut o, 7); w_i32c(&mut o, 2); o.push(0x76); w_set(&mut o, 10);
+    w_get(&mut o, 7); w_i32c(&mut o, 3); o.push(0x71); w_i32c(&mut o, 4); o.push(0x74);
+    w_get(&mut o, 8); w_i32c(&mut o, 4); o.push(0x76); o.push(0x72); w_set(&mut o, 11);
+    w_get(&mut o, 8); w_i32c(&mut o, 15); o.push(0x71); w_i32c(&mut o, 2); o.push(0x74);
+    w_get(&mut o, 9); w_i32c(&mut o, 6); o.push(0x76); o.push(0x72); w_set(&mut o, 12);
+    w_get(&mut o, 9); w_i32c(&mut o, 63); o.push(0x71); w_set(&mut o, 13);
+    // v0
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 6); o.push(0x6a);
+    w_get(&mut o, 10); w_call(&mut o, F_B64_CHAR); w_store_i32_8(&mut o);
+    w_get(&mut o, 6); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 6);
+    // v1
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 6); o.push(0x6a);
+    w_get(&mut o, 11); w_call(&mut o, F_B64_CHAR); w_store_i32_8(&mut o);
+    w_get(&mut o, 6); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 6);
+    // v2 / padding
+    w_get(&mut o, 5); w_i32c(&mut o, 1); o.push(0x6a); w_get(&mut o, 2); o.push(0x48);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 6); o.push(0x6a);
+    w_get(&mut o, 12); w_call(&mut o, F_B64_CHAR); w_store_i32_8(&mut o);
+    o.push(0x05);
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 6); o.push(0x6a);
+    w_i32c(&mut o, 61); w_store_i32_8(&mut o);
+    o.push(0x0b);
+    w_get(&mut o, 6); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 6);
+    // v3 / padding
+    w_get(&mut o, 5); w_i32c(&mut o, 2); o.push(0x6a); w_get(&mut o, 2); o.push(0x48);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 6); o.push(0x6a);
+    w_get(&mut o, 13); w_call(&mut o, F_B64_CHAR); w_store_i32_8(&mut o);
+    o.push(0x05);
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 6); o.push(0x6a);
+    w_i32c(&mut o, 61); w_store_i32_8(&mut o);
+    o.push(0x0b);
+    w_get(&mut o, 6); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 6);
+    w_get(&mut o, 5); w_i32c(&mut o, 3); o.push(0x6a); w_set(&mut o, 5);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 4); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o
+}
+
+fn w_base64_decode_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0；locals: 1 p,2 len,3 maxout,4 obj,5 i,6 out,7 v0,8 v1,9 v2,10 v3
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_i32c(&mut o, 4); o.push(0x6d); w_i32c(&mut o, 3); o.push(0x6c); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_call(&mut o, F_ALLOC); w_set(&mut o, 4);
+    w_i32c(&mut o, 0); w_set(&mut o, 5);
+    w_i32c(&mut o, 0); w_set(&mut o, 6);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 5); w_get(&mut o, 2); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    // 读取四个字符
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 7);
+    w_get(&mut o, 5); w_i32c(&mut o, 1); o.push(0x6a); w_get(&mut o, 2); o.push(0x48);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    w_i32c(&mut o, 1); o.push(0x6a); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 8);
+    o.push(0x05); w_i32c(&mut o, 61); w_set(&mut o, 8); o.push(0x0b);
+    w_get(&mut o, 5); w_i32c(&mut o, 2); o.push(0x6a); w_get(&mut o, 2); o.push(0x48);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    w_i32c(&mut o, 2); o.push(0x6a); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 9);
+    o.push(0x05); w_i32c(&mut o, 61); w_set(&mut o, 9); o.push(0x0b);
+    w_get(&mut o, 5); w_i32c(&mut o, 3); o.push(0x6a); w_get(&mut o, 2); o.push(0x48);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    w_i32c(&mut o, 3); o.push(0x6a); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 10);
+    o.push(0x05); w_i32c(&mut o, 61); w_set(&mut o, 10); o.push(0x0b);
+    // 转换
+    w_get(&mut o, 7); w_call(&mut o, F_B64_INV); w_set(&mut o, 7);
+    w_get(&mut o, 8); w_call(&mut o, F_B64_INV); w_set(&mut o, 8);
+    w_get(&mut o, 9); w_call(&mut o, F_B64_INV); w_set(&mut o, 9);
+    w_get(&mut o, 10); w_call(&mut o, F_B64_INV); w_set(&mut o, 10);
+    w_get(&mut o, 7); w_i32c(&mut o, 0); o.push(0x48);
+    w_get(&mut o, 8); w_i32c(&mut o, 0); o.push(0x48); o.push(0x72);
+    o.push(0x04); o.push(0x40); o.push(0x0c); leb_u32(&mut o, 1); o.push(0x0b);
+    // b0
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 6); o.push(0x6a);
+    w_get(&mut o, 7); w_i32c(&mut o, 2); o.push(0x74); w_get(&mut o, 8); w_i32c(&mut o, 4); o.push(0x76);
+    o.push(0x72); w_store_i32_8(&mut o);
+    w_get(&mut o, 6); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 6);
+    // if v2 >= 0 -> b1
+    w_get(&mut o, 9); w_i32c(&mut o, 0); o.push(0x4e);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 6); o.push(0x6a);
+    w_get(&mut o, 8); w_i32c(&mut o, 15); o.push(0x71); w_i32c(&mut o, 4); o.push(0x74);
+    w_get(&mut o, 9); w_i32c(&mut o, 2); o.push(0x76); o.push(0x72); w_store_i32_8(&mut o);
+    w_get(&mut o, 6); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 6);
+    w_get(&mut o, 10); w_i32c(&mut o, 0); o.push(0x4e);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 6); o.push(0x6a);
+    w_get(&mut o, 9); w_i32c(&mut o, 3); o.push(0x71); w_i32c(&mut o, 6); o.push(0x74);
+    w_get(&mut o, 10); o.push(0x72); w_store_i32_8(&mut o);
+    w_get(&mut o, 6); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 6);
+    o.push(0x0b);
+    o.push(0x0b);
+    w_get(&mut o, 5); w_i32c(&mut o, 4); o.push(0x6a); w_set(&mut o, 5);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 4); w_get(&mut o, 6); o.push(0xad); w_store_i64(&mut o);
+    w_get(&mut o, 4); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
     o
 }
