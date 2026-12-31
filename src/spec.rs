@@ -66,6 +66,15 @@ pub fn json() -> String {
             json_str_list(info.aliases), json_str_list(&rejected),
             if i + 1 == crate::native::TARGETS.len() { "" } else { "," }));
     }
+    s.push_str("  ],\n");
+    s.push_str("  \"diagnostics\": [\n");
+    for (i, info) in crate::diag::DIAGNOSTICS.iter().enumerate() {
+        s.push_str(&format!(
+            "    {{\"code\": {}, \"category\": {}, \"help\": {}, \"fix\": {}}}{}\n",
+            json_escape(info.code), json_escape(info.category),
+            json_escape(info.help), json_escape(info.fix),
+            if i + 1 == crate::diag::DIAGNOSTICS.len() { "" } else { "," }));
+    }
     s.push_str("]\n");
     s.push_str("}\n");
     s

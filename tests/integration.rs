@@ -524,10 +524,48 @@ fn 语言规范可机读() {
     }
     assert!(out.contains("\"std::io::println\""), "spec 缺少内建签名：{}", out);
     assert!(out.contains("linux-x86_64"), "spec 缺少目标信息：{}", out);
+    assert!(out.contains("\"diagnostics\""), "spec 缺少诊断码表：{}", out);
+    assert!(out.contains("\"S010\""), "spec 缺少诊断码：{}", out);
 
     let (ok, text, err) = run_cli(&["spec"]);
     assert!(ok, "{}", err);
     assert!(text.contains("edition ru0.1"), "{}", text);
+}
+
+#[test]
+fn 诊断错误码与JSON输出() {
+    let bad = temp_file("diag_bad_type.ru", "fn main() { let x: int = \"文字\"; }\n");
+    let (ok, out, _) = run_cli(&["check", "--json", bad.to_str().unwrap()]);
+    assert!(!ok, "check --json should fail on type error");
+    assert!(out.contains("\"code\":\"S010\""), "{}", out);
+    assert!(out.contains("\"category\":\"semantic\""), "{}", out);
+    assert!(out.contains("\"help\":"), "{}", out);
+    assert!(out.contains("\"fix\":"), "{}", out);
+    assert!(out.contains("\"line\":1"), "{}", out);
+    assert!(out.contains("\"column\":13"), "{}", out);
+
+    let lex = temp_file("diag_bad_lex.ru", "fn main() { let s = \"unterminated; }\n");
+    let (ok, out, _) = run_cli(&["check", "--json", lex.to_str().unwrap()]);
+    assert!(!ok, "check --json should fail on lexer error");
+    assert!(out.contains("\"category\":\"lexer\""), "{}", out);
+    assert!(out.contains("\"code\":\"L003\""), "{}", out);
+
+    let parse = temp_file("diag_bad_parse.ru", "fn main() { let x = 1 }\n");
+    let (ok, out, _) = run_cli(&["check", "--json", parse.to_str().unwrap()]);
+    assert!(!ok, "check --json should fail on parser error");
+    assert!(out.contains("\"category\":\"parser\""), "{}", out);
+    assert!(out.contains("\"code\":\"P"), "{}", out);
+
+    let good = temp_file("diag_good.ru", "fn main() { }\n");
+    let (ok, out, err) = run_cli(&["check", "--json", good.to_str().unwrap()]);
+    assert!(ok, "check --json should pass on a valid file: {}", err);
+    assert_eq!(out.trim(), "[]");
+
+    let (ok, out, _) = run_cli(&["explain", "S010"]);
+    assert!(ok, "explain should find S010: {}", out);
+    assert!(out.contains("S010") && out.contains("help:"), "{}", out);
+    let (ok, _, _) = run_cli(&["explain", "ZZZ999"]);
+    assert!(!ok, "unknown diagnostic code should fail");
 }
 
 #[test]

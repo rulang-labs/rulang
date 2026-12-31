@@ -146,7 +146,8 @@
 
 - [x] **P7-1** `ruc spec --json`（语法/类型/内建签名/错误码，版本化）。
   - 已完成：`src/spec.rs` + `ruc spec [--json]`，输出 edition、关键字、类型、能力、运算符、内建签名（229 条）、目标表与 `host_target`；集成测试 `语言规范可机读`。诊断错误码（error code）仍待 P7-2。
-- [ ] **P7-2** `ruc check --json` + 稳定错误码 + `help`/`fix` 字段 + `ruc explain`。
+- [x] **P7-2** `ruc check --json` + 稳定错误码 + `help`/`fix` 字段 + `ruc explain`。
+  - 已完成：`src/diag.rs` 诊断码表（`L###` 词法 / `P###` 语法 / `S###` 语义，共 46 条，含 help/fix）；`ruc check --json` 输出 `[{code,category,line,column,message,help,fix}]`；`ruc explain <code>`；`ruc spec --json` 补 `diagnostics` 表。测试：`诊断错误码与JSON输出`。
 - [ ] **P7-3** `ruc doc`（从 `///` 生成）。
 - [ ] **P7-4** 一页速查表、`SKILL.md`、agent 基准。
 - [ ] **P7-5** 验收：只给速查表 + spec，AI 一次写出可编译常见程序。

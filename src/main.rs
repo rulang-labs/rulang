@@ -17,6 +17,7 @@ mod ast;
 mod bc;
 mod codegen;
 mod daemon;
+mod diag;
 mod elf64;
 mod ir_dump;
 mod mc;
@@ -54,7 +55,8 @@ fn usage() {
     println!("  ruc targets                                                         list native targets and std module support");
     println!("  ruc spec [--json]                                                   dump machine-readable language spec");
     println!("  ruc run-bc <file.rubc> [args...]                                    run bytecode");
-    println!("  ruc check <file.ru>                                                 check source");
+    println!("  ruc check [--json] <file.ru>                                        check source");
+    println!("  ruc explain <code>                                                  explain a diagnostic code");
     println!("  ruc ir <file.ru> [--json] [--symbols]                               dump Token/AST/IR");
     println!("  ruc test <file-or-directory>                                        run #[test] functions");
     println!("  ruc serve [--port 7878]                                             start compile server");
@@ -93,6 +95,7 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<(), String> {
         "self-host" => cmd_self_host(args),
         "targets" => cmd_targets(args),
         "spec" => cmd_spec(args),
+        "explain" => cmd_explain(args),
         "-h" | "--help" | "help" => { usage(); Ok(()) }
         _ => Err(format!("unknown subcommand `{}`; run `ruc --help` for usage", cmd)),
     }
@@ -234,20 +237,79 @@ fn cmd_run_bc(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn diagnostic_json(category: &str, line: u32, col: u32, message: &str) -> String {
+    let info = diag::classify(category, message);
+    format!(
+        "{{\"code\":{},\"category\":{},\"line\":{},\"column\":{},\"message\":{},\"help\":{},\"fix\":{}}}",
+        ir_dump::json_escape(info.code), ir_dump::json_escape(category), line, col,
+        ir_dump::json_escape(message), ir_dump::json_escape(info.help), ir_dump::json_escape(info.fix))
+}
+
 fn cmd_check(args: &[String]) -> Result<(), String> {
-    let file = args.first().ok_or("usage: ruc check <file.ru>")?;
+    let json = args.iter().any(|x| x == "--json");
+    let file = args.iter().find(|a| !a.starts_with("--"))
+        .ok_or("usage: ruc check [--json] <file.ru>")?;
     let t0 = Instant::now();
     let src = read_src(file)?;
-    let tokens = lexer::lex(&src).map_err(|e| format!("line {}, column {}: lexer: {}", e.line, e.col, e.message))?;
-    let prog = parser::parse(&tokens).map_err(|e| format!("line {}, column {}: parser: {}", e.line, e.col, e.message))?;
+
+    let mut items: Vec<String> = Vec::new();
+    let mut human: Vec<String> = Vec::new();
+    let tokens = match lexer::lex(&src) {
+        Ok(t) => t,
+        Err(e) => {
+            items.push(diagnostic_json("lexer", e.line, e.col, &e.message));
+            human.push(format!("line {}, column {}: lexer: {}", e.line, e.col, e.message));
+            return emit_check_diags(json, items, human);
+        }
+    };
+    let prog = match parser::parse(&tokens) {
+        Ok(p) => p,
+        Err(e) => {
+            items.push(diagnostic_json("parser", e.line, e.col, &e.message));
+            human.push(format!("line {}, column {}: parser: {}", e.line, e.col, e.message));
+            return emit_check_diags(json, items, human);
+        }
+    };
     let diags = sema::check(&prog, &stdlib::builtin_arities());
     if !diags.is_empty() {
-        return Err(diags.iter().map(|d| format!("line {}, column {}: semantic: {}", d.line, d.col, d.message))
-            .collect::<Vec<_>>().join("\n"));
+        for d in &diags {
+            items.push(diagnostic_json("semantic", d.line, d.col, &d.message));
+            human.push(format!("line {}, column {}: semantic: {}", d.line, d.col, d.message));
+        }
+        return emit_check_diags(json, items, human);
     }
-    println!("check passed: {} ({} tokens, {} top-level items, {} us)",
-        file, tokens.len(), prog.top.len(), t0.elapsed().as_micros());
+    if json {
+        println!("[]");
+    } else {
+        println!("check passed: {} ({} tokens, {} top-level items, {} us)",
+            file, tokens.len(), prog.top.len(), t0.elapsed().as_micros());
+    }
     Ok(())
+}
+
+/// 输出诊断结果：JSON 模式打印数组，人类模式返回错误文本。
+fn emit_check_diags(json: bool, items: Vec<String>, human: Vec<String>) -> Result<(), String> {
+    if json {
+        println!("[{}]", items.join(","));
+        Err(format!("{} diagnostic(s)", items.len()))
+    } else {
+        Err(human.join("\n"))
+    }
+}
+
+fn cmd_explain(args: &[String]) -> Result<(), String> {
+    let code = args.first().ok_or("usage: ruc explain <code>")?;
+    match diag::explain(code) {
+        Some(info) => {
+            println!("{} ({})", info.code, info.category);
+            println!("  help: {}", info.help);
+            if !info.fix.is_empty() {
+                println!("  fix:  {}", info.fix);
+            }
+            Ok(())
+        }
+        None => Err(format!("unknown diagnostic code `{}`; run `ruc spec --json` to list codes", code)),
+    }
 }
 
 fn cmd_ir(args: &[String]) -> Result<(), String> {
