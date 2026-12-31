@@ -260,7 +260,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::fs::write_bytes" => {
             let p = a[0].as_str()?;
             let raw = match &a[1] {
-                Value::Bytes(b) => b.borrow().clone(),
+                Value::Bytes(b) => crate::arena::with_bytes(*b, |v| v.clone()),
                 other => return Err(format!("write_bytes expects bytes, got `{}`", other.type_name())),
             };
             std_fs::write(&p, &raw).map_err(|e| format!("failed to write file `{}`: {}", p, e))?;
@@ -303,7 +303,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         // ── std::str ──
         "std::str::len" => Ok(Value::Int(match &a[0] {
             Value::Str(s) => s.chars().count() as i64,
-            Value::Bytes(b) => b.borrow().len() as i64,
+            Value::Bytes(b) => crate::arena::with_bytes(*b, |v| v.len() as i64),
             Value::List(l) => l.borrow().len() as i64,
             Value::Map(m) => m.borrow().len() as i64,
             other => return Err(format!("`{}` does not support len()", other.type_name())),
@@ -364,10 +364,12 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                     Ok(Value::list(b[st..e].to_vec()))
                 }
                 Value::Bytes(b) => {
-                    let b = b.borrow();
-                    let e = end.min(b.len());
-                    let st = start.min(e);
-                    Ok(Value::bytes(b[st..e].to_vec()))
+                    let out = crate::arena::with_bytes(*b, |b| {
+                        let e = end.min(b.len());
+                        let st = start.min(e);
+                        b[st..e].to_vec()
+                    });
+                    Ok(Value::bytes(out))
                 }
                 other => Err(format!("slice does not support `{}`", other.type_name())),
             }
@@ -391,14 +393,14 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         // ── std::bytes ──
         "std::bytes::from_str" => Ok(Value::bytes(a[0].to_display().into_bytes())),
         "std::bytes::to_str" => match &a[0] {
-            Value::Bytes(b) => Ok(Value::str(String::from_utf8_lossy(&b.borrow()).to_string())),
+            Value::Bytes(b) => Ok(Value::str(String::from_utf8_lossy(&crate::arena::with_bytes(*b, |v| v.clone())).to_string())),
             other => Err(format!("to_str expects bytes, got `{}`", other.type_name())),
         },
         "std::bytes::push" => match &a[0] {
             Value::Bytes(b) => {
                 let v = a[1].as_int()?;
                 if !(0..=255).contains(&v) { return Err("byte value must be in 0..=255".to_string()); }
-                b.borrow_mut().push(v as u8);
+                crate::arena::with_bytes_mut(*b, |buf| buf.push(v as u8));
                 Ok(Value::Unit)
             }
             Value::List(l) => { l.borrow_mut().push(a[1].clone()); Ok(Value::Unit) }
@@ -408,8 +410,8 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::bytes::set" => { index_set(&a[0], &a[1], &a[2])?; Ok(Value::Unit) }
         "std::bytes::concat" => match (&a[0], &a[1]) {
             (Value::Bytes(x), Value::Bytes(y)) => {
-                let mut out = x.borrow().clone();
-                out.extend_from_slice(&y.borrow());
+                let mut out = crate::arena::with_bytes(*x, |v| v.clone());
+                out.extend_from_slice(&crate::arena::with_bytes(*y, |v| v.clone()));
                 Ok(Value::bytes(out))
             }
             (Value::List(x), Value::List(y)) => {
@@ -746,8 +748,8 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 Value::Bytes(b) => {
                     let byte = a[1].as_int()?;
                     if !(0..=255).contains(&byte) { return Err("byte value must be in 0..=255".to_string()); }
-                    b.borrow_mut().push(byte as u8);
-                    Value::Int(b.borrow().len() as i64)
+                    let len = crate::arena::with_bytes_mut(*b, |buf| { buf.push(byte as u8); buf.len() });
+                    Value::Int(len as i64)
                 }
                 other => return Err(format!("push does not support `{}`", other.type_name())),
             };
@@ -1236,7 +1238,7 @@ fn json_stringify(v: &Value) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Int(i) => i.to_string(),
         Value::Str(s) => json_quote(s),
-        Value::Bytes(b) => json_quote(&String::from_utf8_lossy(&b.borrow())),
+        Value::Bytes(b) => json_quote(&String::from_utf8_lossy(&crate::arena::with_bytes(*b, |v| v.clone()))),
         Value::List(l) => {
             let items: Vec<String> = l.borrow().iter().map(json_stringify).collect();
             format!("[{}]", items.join(","))

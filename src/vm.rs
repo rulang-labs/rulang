@@ -377,8 +377,8 @@ impl Vm {
                         (Value::Str(x), _) => Value::str(format!("{}{}", x, b.to_display())),
                         (_, Value::Str(y)) => Value::str(format!("{}{}", a.to_display(), y)),
                         (Value::Bytes(x), Value::Bytes(y)) => {
-                            let mut out = x.borrow().clone();
-                            out.extend_from_slice(&y.borrow());
+                            let mut out = crate::arena::with_bytes(*x, |v| v.clone());
+                            out.extend_from_slice(&crate::arena::with_bytes(*y, |v| v.clone()));
                             Value::bytes(out)
                         }
                         _ => Value::Int(a.as_int()?.checked_add(b.as_int()?)
@@ -432,7 +432,7 @@ impl Vm {
                     let a = pop!();
                     let n = match &a {
                         Value::Str(s) => s.chars().count() as i64,
-                        Value::Bytes(b) => b.borrow().len() as i64,
+                        Value::Bytes(b) => crate::arena::with_bytes(*b, |v| v.len() as i64),
                         Value::List(l) => l.borrow().len() as i64,
                         Value::Map(m) => m.borrow().len() as i64,
                         _ => return Err(format!("`{}` does not support len()", a.type_name())),
@@ -551,11 +551,12 @@ pub fn index_get(target: &Value, idx: &Value) -> Result<Value, String> {
         }
         Value::Bytes(b) => {
             let i = idx.as_int()?;
-            let b = b.borrow();
-            if i < 0 || i as usize >= b.len() {
-                return Err(format!("bytes index {} out of bounds (length {})", i, b.len()));
-            }
-            Ok(Value::Int(b[i as usize] as i64))
+            crate::arena::with_bytes(*b, |b| {
+                if i < 0 || i as usize >= b.len() {
+                    return Err(format!("bytes index {} out of bounds (length {})", i, b.len()));
+                }
+                Ok(Value::Int(b[i as usize] as i64))
+            })
         }
         Value::Map(m) => {
             Ok(idx.with_key(|k| m.borrow().get(k).cloned().unwrap_or(Value::Unit)))
@@ -577,12 +578,14 @@ pub fn index_set(target: &Value, idx: &Value, val: &Value) -> Result<(), String>
         }
         Value::Bytes(b) => {
             let i = idx.as_int()?;
-            let mut b = b.borrow_mut();
-            if i < 0 || i as usize >= b.len() || val.as_int()? < 0 || val.as_int()? > 255 {
-                return Err("bytes write out of bounds or value not in 0..=255".to_string());
-            }
-            b[i as usize] = val.as_int()? as u8;
-            Ok(())
+            let v = val.as_int()?;
+            crate::arena::with_bytes_mut(*b, |b| {
+                if i < 0 || i as usize >= b.len() || v < 0 || v > 255 {
+                    return Err("bytes write out of bounds or value not in 0..=255".to_string());
+                }
+                b[i as usize] = v as u8;
+                Ok(())
+            })
         }
         Value::Map(m) => {
             if let Value::Str(s) = idx {

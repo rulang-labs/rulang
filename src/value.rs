@@ -13,7 +13,7 @@ pub enum Value {
     Int(i64),
     Bool(bool),
     Str(String),
-    Bytes(Rc<RefCell<Vec<u8>>>),
+    Bytes(u32),
     List(Rc<RefCell<Vec<Value>>>),
     Map(Rc<RefCell<BTreeMap<String, Value>>>),
 }
@@ -32,7 +32,7 @@ impl Value {
     }
 
     pub fn bytes(b: Vec<u8>) -> Self {
-        Value::Bytes(Rc::new(RefCell::new(b)))
+        Value::Bytes(crate::arena::alloc_bytes(b))
     }
 
     pub fn type_name(&self) -> &'static str {
@@ -51,7 +51,7 @@ impl Value {
     pub fn deep_clone(&self) -> Value {
         match self {
             Value::Str(s) => Value::Str(s.clone()),
-            Value::Bytes(b) => Value::Bytes(Rc::new(RefCell::new(b.borrow().clone()))),
+            Value::Bytes(b) => Value::bytes(crate::arena::with_bytes(*b, |v| v.clone())),
             Value::List(l) => Value::List(Rc::new(RefCell::new(
                 l.borrow().iter().map(|v| v.deep_clone()).collect()))),
             Value::Map(m) => Value::Map(Rc::new(RefCell::new(
@@ -66,7 +66,7 @@ impl Value {
             Value::Bool(b) => *b,
             Value::Int(i) => *i != 0,
             Value::Str(s) => !s.is_empty(),
-            Value::Bytes(b) => !b.borrow().is_empty(),
+            Value::Bytes(b) => crate::arena::with_bytes(*b, |v| !v.is_empty()),
             Value::List(l) => !l.borrow().is_empty(),
             Value::Map(m) => !m.borrow().is_empty(),
         }
@@ -111,7 +111,7 @@ impl Value {
             Value::Int(i) => i.to_string(),
             Value::Bool(b) => b.to_string(),
             Value::Str(s) => s.clone(),
-            Value::Bytes(b) => format!("<bytes:{}>", b.borrow().len()),
+            Value::Bytes(b) => format!("<bytes:{}>", crate::arena::with_bytes(*b, |v| v.len())),
             Value::List(l) => {
                 let items: Vec<String> = l.borrow().iter().map(|v| v.to_display()).collect();
                 format!("[{}]", items.join(", "))
@@ -132,7 +132,7 @@ impl Value {
             (Value::Int(a), Value::Int(b)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Str(a), Value::Str(b)) => a == b,
-            (Value::Bytes(a), Value::Bytes(b)) => *a.borrow() == *b.borrow(),
+            (Value::Bytes(a), Value::Bytes(b)) => crate::arena::with_bytes(*a, |x| crate::arena::with_bytes(*b, |y| x == y)),
             (Value::List(a), Value::List(b)) => {
                 let aa = a.borrow();
                 let bb = b.borrow();
@@ -177,7 +177,7 @@ impl Value {
             Value::Int(i) => SendValue::Int(*i),
             Value::Bool(b) => SendValue::Bool(*b),
             Value::Str(s) => SendValue::Str(s.clone()),
-            Value::Bytes(b) => SendValue::Bytes(b.borrow().clone()),
+            Value::Bytes(b) => SendValue::Bytes(crate::arena::with_bytes(*b, |v| v.clone())),
             Value::List(l) => SendValue::List(l.borrow().iter().map(|v| v.to_send()).collect()),
             Value::Map(m) => SendValue::Map(
                 m.borrow().iter().map(|(k, v)| (k.clone(), v.to_send())).collect(),

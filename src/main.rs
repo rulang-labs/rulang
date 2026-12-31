@@ -14,6 +14,7 @@
 
 mod archive;
 mod arm64;
+mod arena;
 mod ast;
 mod bc;
 mod bindgen;
