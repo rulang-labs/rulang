@@ -42,6 +42,7 @@ pub enum TokKind {
     Gt,
     Ge,
     AndAnd,
+    Amp,
     OrOr,
     Bang,
     LParen,
@@ -96,6 +97,7 @@ impl TokKind {
             TokKind::Gt => ">",
             TokKind::Ge => ">=",
             TokKind::AndAnd => "&&",
+            TokKind::Amp => "&",
             TokKind::OrOr => "||",
             TokKind::Bang => "!",
             TokKind::LParen => "(",
@@ -501,6 +503,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
             Some(('<', '=')) => (TokKind::Le, 2),
             Some(('>', '=')) => (TokKind::Ge, 2),
             Some(('&', '&')) => (TokKind::AndAnd, 2),
+            Some(('&', _)) => (TokKind::Amp, 1),
             Some(('|', '|')) => (TokKind::OrOr, 2),
             Some(('-', '>')) => (TokKind::Arrow, 2),
             _ => match ch {

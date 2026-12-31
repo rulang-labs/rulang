@@ -9,6 +9,8 @@ pub type NodeId = u32;
 pub enum UnOp {
     Neg,
     Not,
+    Ref,
+    RefMut,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

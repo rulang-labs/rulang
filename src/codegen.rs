@@ -39,6 +39,7 @@ pub fn generate(prog: &Program) -> Bytecode {
         consts: Vec::new(),
         funcs: Vec::new(),
         scopes: Vec::new(),
+        scope_drops: Vec::new(),
         next_slot: 0,
         loop_stack: Vec::new(),
         is_init: false,
@@ -79,6 +80,7 @@ struct Gen<'a> {
     consts: Vec<Const>,
     funcs: Vec<Func>,
     scopes: Vec<HashMap<String, u16>>,
+    scope_drops: Vec<Vec<u16>>,
     next_slot: u16,
     loop_stack: Vec<LoopCtx>,
     is_init: bool,
@@ -118,6 +120,7 @@ impl<'a> Gen<'a> {
             self.intern_str(e);
         }
         self.scopes.clear();
+        self.scope_drops.clear();
         self.next_slot = 0;
         self.loop_stack.clear();
         let mut scope = HashMap::new();
@@ -126,11 +129,13 @@ impl<'a> Gen<'a> {
             self.next_slot += 1;
         }
         self.scopes.push(scope);
+        self.scope_drops.push(Vec::new());
 
         let mut code: Vec<Instr> = Vec::new();
         for &sid in body {
             self.emit_stmt(sid, &mut code);
         }
+        self.emit_scope_drops(&mut code);
         code.push(Instr::new(OP_PUSH_UNIT, 0, 0, 0));
         code.push(Instr::new(OP_RET, 0, 0, 0));
 
@@ -143,6 +148,44 @@ impl<'a> Gen<'a> {
             effects: eff_names,
         });
         self.scopes.clear();
+        self.scope_drops.clear();
+    }
+
+    fn emit_all_drops(&mut self, code: &mut Vec<Instr>) {
+        let mut slots = Vec::new();
+        for scope in &self.scope_drops {
+            slots.extend(scope.iter().copied());
+        }
+        for slot in slots {
+            code.push(Instr::new(OP_LOAD, slot, 0, 0));
+            code.push(Instr::new(OP_DROP, 0, 0, 0));
+        }
+    }
+
+    fn emit_scope_drops(&mut self, code: &mut Vec<Instr>) {
+        if let Some(slots) = self.scope_drops.last() {
+            for &slot in slots {
+                code.push(Instr::new(OP_LOAD, slot, 0, 0));
+                code.push(Instr::new(OP_DROP, 0, 0, 0));
+            }
+        }
+    }
+
+    fn mark_scope_drop(&mut self, slot: u16) {
+        if let Some(slots) = self.scope_drops.last_mut() {
+            slots.push(slot);
+        }
+    }
+
+    fn let_is_owned(&self, ty: Option<&str>, init: NodeId) -> bool {
+        if let Some(t) = ty {
+            if matches!(t, "bytes" | "list" | "map")
+                || (t.starts_with('[') && t.ends_with(']'))
+            {
+                return true;
+            }
+        }
+        matches!(self.prog.get(init), Node::List(_) | Node::Map(_))
     }
 
     fn declare_local(&mut self, name: &str) -> u16 {
@@ -288,13 +331,14 @@ impl<'a> Gen<'a> {
     fn emit_stmt(&mut self, id: NodeId, code: &mut Vec<Instr>) {
         let node = self.prog.get(id).clone();
         match node {
-            Node::Let { name, init, .. } => {
+            Node::Let { name, ty, init, .. } => {
                 self.emit_expr(init, code);
                 // 局部声明总是分配新槽位，包括遮蔽全局名字的情况。
                 let slot = self.declare_local(&name);
                 code.push(Instr::new(OP_STORE, slot, 0, 0));
+                let is_global = self.is_init && self.scopes.len() == 1;
                 // 顶层全局量：记录到全局表，后续引用走 GLOAD/GSTORE
-                if self.is_init && self.scopes.len() == 1 {
+                if is_global {
                     let slot = self.intern_str(&name);
                     self.scopes.last_mut().unwrap().remove(&name);
                     self.globals.insert(name, slot);
@@ -302,6 +346,8 @@ impl<'a> Gen<'a> {
                     let last = code.len() - 1;
                     code[last] = Instr::new(OP_GSTORE, 0, slot, 0);
                     // 初始化函数中的顶层名字属于全局表，后续初始值也应通过全局槽读取。
+                } else if self.let_is_owned(ty.as_deref(), init) {
+                    self.mark_scope_drop(slot);
                 }
             }
             Node::Assign { target, value } => {
@@ -313,9 +359,12 @@ impl<'a> Gen<'a> {
                 let jf = code.len() as u32;
                 code.push(Instr::new(OP_JMP_FALSE, 0, 0, 0));
                 self.scopes.push(HashMap::new());
+                self.scope_drops.push(Vec::new());
                 for s in then_body {
                     self.emit_stmt(s, code);
                 }
+                self.emit_scope_drops(code);
+                self.scope_drops.pop();
                 self.scopes.pop();
                 if else_body.is_empty() {
                     let end = code.len() as u32;
@@ -326,9 +375,12 @@ impl<'a> Gen<'a> {
                     let else_start = code.len() as u32;
                     self.patch(code, jf, else_start);
                     self.scopes.push(HashMap::new());
+                    self.scope_drops.push(Vec::new());
                     for s in else_body {
                         self.emit_stmt(s, code);
                     }
+                    self.emit_scope_drops(code);
+                    self.scope_drops.pop();
                     self.scopes.pop();
                     let end = code.len() as u32;
                     self.patch(code, jend, end);
@@ -344,12 +396,15 @@ impl<'a> Gen<'a> {
                     continue_patches: Vec::new(),
                 });
                 self.scopes.push(HashMap::new());
+                self.scope_drops.push(Vec::new());
                 let isolated = self.body_isolated(&body);
                 if isolated { code.push(Instr::new(OP_REGION_ENTER, 0, 0, 0)); }
                 for s in body {
                     self.emit_stmt(s, code);
                 }
+                self.emit_scope_drops(code);
                 if isolated { code.push(Instr::new(OP_REGION_EXIT, 0, 0, 0)); }
+                self.scope_drops.pop();
                 self.scopes.pop();
                 code.push(Instr::new(OP_JMP, 0, head, 0));
                 let end = code.len() as u32;
@@ -392,12 +447,15 @@ impl<'a> Gen<'a> {
                     continue_patches: Vec::new(),
                 });
                 self.scopes.push(HashMap::new());
+                self.scope_drops.push(Vec::new());
                 let isolated = self.body_isolated(&body);
                 if isolated { code.push(Instr::new(OP_REGION_ENTER, 0, 0, 0)); }
                 for s in body {
                     self.emit_stmt(s, code);
                 }
+                self.emit_scope_drops(code);
                 if isolated { code.push(Instr::new(OP_REGION_EXIT, 0, 0, 0)); }
+                self.scope_drops.pop();
                 self.scopes.pop();
 
                 let inc = code.len() as u32;
@@ -436,6 +494,7 @@ impl<'a> Gen<'a> {
                     Some(v) => self.emit_expr(v, code),
                     None => code.push(Instr::new(OP_PUSH_UNIT, 0, 0, 0)),
                 }
+                self.emit_all_drops(code);
                 code.push(Instr::new(OP_RET, 0, 0, 0));
             }
             Node::ExprStmt(e) => {
@@ -444,9 +503,12 @@ impl<'a> Gen<'a> {
             }
             Node::Unsafe(body) => {
                 self.scopes.push(HashMap::new());
+                self.scope_drops.push(Vec::new());
                 for s in &body {
                     self.emit_stmt(*s, code);
                 }
+                self.emit_scope_drops(code);
+                self.scope_drops.pop();
                 self.scopes.pop();
             }
             _ => {}
@@ -531,11 +593,19 @@ impl<'a> Gen<'a> {
                 code.push(Instr::new(OP_TRY, 0, 0, 0));
             }
             Node::Unary { op, expr } => {
-                self.emit_expr(expr, code);
-                code.push(Instr::new(match op {
-                    UnOp::Neg => OP_NEG,
-                    UnOp::Not => OP_NOT,
-                }, 0, 0, 0));
+                match op {
+                    UnOp::Ref | UnOp::RefMut => {
+                        self.emit_expr(expr, code);
+                    }
+                    _ => {
+                        self.emit_expr(expr, code);
+                        code.push(Instr::new(match op {
+                            UnOp::Neg => OP_NEG,
+                            UnOp::Not => OP_NOT,
+                            _ => OP_NOP,
+                        }, 0, 0, 0));
+                    }
+                }
             }
             Node::Binary { op, lhs, rhs } => {
                 // 短路逻辑：保留左值，条件跳转后弹出副本

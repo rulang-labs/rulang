@@ -450,6 +450,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary(&mut self) -> Result<NodeId, ParseError> {
+        if self.at(TokKind::Amp) {
+            let t = self.bump();
+            let mutable = self.at(TokKind::Ident) && self.peek().lexeme == "mut";
+            if mutable { self.bump(); }
+            let expr = self.parse_unary()?;
+            let op = if mutable { UnOp::RefMut } else { UnOp::Ref };
+            return Ok(self.node(Node::Unary { op, expr }, t.line, t.col));
+        }
         if self.at(TokKind::Minus) || self.at(TokKind::Bang) {
             let t = self.bump();
             let op = if t.kind == TokKind::Minus { UnOp::Neg } else { UnOp::Not };

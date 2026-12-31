@@ -917,10 +917,50 @@ fn resolve_callee(st: map, callee: str) -> str {
 
 fn push_scope(st: map) -> unit {
     push(get(st, "scopes"), {});
+    push(get(st, "drops"), []);
 }
 
 fn pop_scope(st: map) -> unit {
     pop(get(st, "scopes"));
+    pop(get(st, "drops"));
+}
+
+// P1-5c：作用域结束时对容器局部量发射 LOAD + DROP（与 Stage 0 规则一致）。
+fn drop_owned_type(t: str) -> bool {
+    return t == "bytes" || t == "list" || t == "map" || is_array_type(t);
+}
+
+fn init_starts_container(toks: list, at: int) -> bool {
+    if at < 0 || at >= len(toks) { return false; }
+    let k = get(get(toks, at), "k");
+    return k == 27 || k == 29;
+}
+
+fn emit_scope_drops(st: map) -> unit {
+    let drops = get(st, "drops");
+    if len(drops) == 0 { return; }
+    let cur = get(drops, len(drops) - 1);
+    var i = 0;
+    while i < len(cur) {
+        emit(st, 2, get(cur, i), 0, 0);
+        emit(st, 36, 0, 0, 0);
+        i = i + 1;
+    }
+}
+
+fn emit_all_drops(st: map) -> unit {
+    let drops = get(st, "drops");
+    var i = 0;
+    while i < len(drops) {
+        let cur = get(drops, i);
+        var j = 0;
+        while j < len(cur) {
+            emit(st, 2, get(cur, j), 0, 0);
+            emit(st, 36, 0, 0, 0);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
 }
 
 fn declare_local(st: map, name: str) -> int {
@@ -1247,6 +1287,11 @@ fn compile_var_decl(st: map, mutable: bool, is_init_global: bool, at: int) -> un
     // 局部声明始终创建新槽位，允许遮蔽全局名字。
     let slot = declare_local(st, name);
     emit(st, 3, slot, 0, 0);
+    let droppable = (ty != "" && drop_owned_type(ty)) || init_starts_container(get(st, "toks"), lit_start);
+    if !(is_init_global && len(get(st, "scopes")) == 1) && droppable {
+        let drops = get(st, "drops");
+        push(get(drops, len(drops) - 1), slot);
+    }
     if is_init_global && len(get(st, "scopes")) == 1 {
         // 顶层全局量：名字常量入池，把刚生成的 STORE 改写成 GSTORE
         let ci = intern_str(st, name);
@@ -1421,6 +1466,7 @@ fn compile_stmt(st: map) -> unit {
         while !at_op(st, "}") {
             compile_stmt(st);
         }
+        emit_scope_drops(st);
         pop_tscope(st);
         pop_scope(st);
         expect_op(st, "}");
@@ -1433,6 +1479,7 @@ fn compile_stmt(st: map) -> unit {
                 push_scope(st);
                 push_tscope(st);
                 compile_stmt(st);
+                emit_scope_drops(st);
                 pop_tscope(st);
                 pop_scope(st);
             } else {
@@ -1442,6 +1489,7 @@ fn compile_stmt(st: map) -> unit {
                 while !at_op(st, "}") {
                     compile_stmt(st);
                 }
+                emit_scope_drops(st);
                 pop_tscope(st);
                 pop_scope(st);
                 expect_op(st, "}");
@@ -1469,6 +1517,7 @@ fn compile_stmt(st: map) -> unit {
         while !at_op(st, "}") {
             compile_stmt(st);
         }
+        emit_scope_drops(st);
         if iso { emit(st, 38, 0, 0, 0); }
         pop_tscope(st);
         pop_scope(st);
@@ -1527,6 +1576,7 @@ fn compile_stmt(st: map) -> unit {
         while !at_op(st, "}") {
             compile_stmt(st);
         }
+        emit_scope_drops(st);
         if iso { emit(st, 38, 0, 0, 0); }
         pop_tscope(st);
         pop_scope(st);
@@ -1572,6 +1622,7 @@ fn compile_stmt(st: map) -> unit {
             }
         }
         set(st, "has_return", true);
+        emit_all_drops(st);
         emit(st, 28, 0, 0, 0);
     } else if k == 1 && t == "break" {
         bump(st);
@@ -1716,6 +1767,7 @@ fn compile_fn(st: map) -> unit {
     set(st, "code", bytes_of(""));
     set(st, "slots", 0);
     set(st, "scopes", [{}]);
+    set(st, "drops", [[]]);
     set(st, "tscopes", [copy_map(get(st, "sema_globals"))]);
     set(st, "loops", []);
     set(st, "has_return", false);
@@ -1756,6 +1808,7 @@ fn compile_fn(st: map) -> unit {
     if ret_ty != "" && ret_ty != "unit" && !get(st, "has_return") {
         add_diag(st, at, "function `" + name + "` declares return type `" + ret_ty + "` but its body has no `return` statement");
     }
+    emit_scope_drops(st);
     emit(st, 33, 0, 0, 0);
     emit(st, 28, 0, 0, 0);
     push(get(st, "funcs"), {

@@ -3152,6 +3152,83 @@ fn main() {
 }
 
 #[test]
+fn 借用检查与借用逃逸() {
+    let move_bad = temp_file("borrow_move_bad.ru", r#"
+fn main() {
+    let xs = [1, 2];
+    let r = &xs;
+    println(len(r));
+    let ys = xs;
+    println(len(ys));
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", move_bad.to_str().unwrap()]);
+    assert!(!ok, "move while borrowed should be rejected");
+    assert!(err.contains("cannot move `xs` while it is borrowed"), "{}", err);
+
+    let conflict_bad = temp_file("borrow_conflict_bad.ru", r#"
+fn main() {
+    let xs = [1, 2];
+    let a = &xs;
+    let b = &mut xs;
+    println(len(a) + len(b));
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", conflict_bad.to_str().unwrap()]);
+    assert!(!ok, "mutable borrow while shared borrowed should be rejected");
+    assert!(err.contains("cannot mutably borrow `xs` while it is already borrowed"), "{}", err);
+
+    let escape_bad = temp_file("borrow_escape_bad.ru", r#"
+fn f() -> list {
+    let xs = [1, 2];
+    return &xs;
+}
+fn main() { println(len(f())); }
+"#);
+    let (ok, _, err) = run_cli(&["check", escape_bad.to_str().unwrap()]);
+    assert!(!ok, "borrow escape should be rejected");
+    assert!(err.contains("borrow cannot escape"), "{}", err);
+
+    let ok_src = temp_file("borrow_ok.ru", r#"
+fn main() {
+    let xs = [1, 2];
+    if true {
+        let r = &xs;
+        println(len(r));
+    }
+    let ys = xs;
+    println(len(ys));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", ok_src.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert_eq!(out.trim(), "2\n2");
+}
+
+#[test]
+fn 作用域结束插入容器drop() {
+    let src = temp_file("drop_insert.ru", r#"
+fn build() -> int {
+    let xs = [1, 2];
+    let m = {"a": 1};
+    if true {
+        let ys = [3];
+        println(len(ys));
+    }
+    return len(xs) + len(m);
+}
+fn main() { println(build()); }
+"#);
+    let (ok, ir, err) = run_cli(&["ir", src.to_str().unwrap(), "--json"]);
+    assert!(ok, "{}", err);
+    let drops = ir.matches("DROP").count();
+    assert!(drops >= 3, "expected DROP instructions for container locals, got {}", drops);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert_eq!(out.trim(), "1\n3");
+}
+
+#[test]
 fn 循环体区域化与逃逸分析() {
     let isolated = temp_file("region_isolated.ru", r#"
 use std::io;

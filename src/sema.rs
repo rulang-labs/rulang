@@ -139,8 +139,8 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
         match prog.get(id) {
             Node::Let { ty, init, .. } => {
                 let scope: HashMap<String, String> = globals.clone();
-                let moved: HashSet<String> = HashSet::new();
-                let inferred = infer_type(prog, *init, &scope, builtins, &funcs, &uses, &moved, &mut diags);
+                let mut flow = Flow::default();
+                let inferred = infer_type(prog, *init, &scope, builtins, &funcs, &uses, &mut flow, &mut diags);
                 if let (Some(t), Some(it)) = (ty, inferred) {
                     check_int_literal_width(prog, *init, t, &mut diags);
                     check_array_literal(prog, *init, t, &mut diags);
@@ -166,10 +166,10 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
                     scope.insert(p.clone(), t.clone());
                 }
                 let mut has_return = false;
-                let mut moved: HashSet<String> = HashSet::new();
+                let mut flow = Flow::default();
                 for &sid in body {
                     check_stmt(prog, sid as usize, &mut scope, ret.as_deref(), &mut has_return,
-                        builtins, &funcs, &uses, &mut moved, &mut diags);
+                        builtins, &funcs, &uses, &mut flow, &mut diags);
                 }
                 if let Some(r) = ret {
                     if r != "unit" && !has_return {
@@ -274,6 +274,50 @@ fn walk_expr(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<
 
 type FuncTable = HashMap<String, (usize, Vec<(String, String)>, Option<String>)>;
 
+/// P1-5b：局部所有权/借用流状态。借用只在当前作用域内保守生效。
+#[derive(Default)]
+struct Flow {
+    moved: HashSet<String>,
+    shared: HashMap<String, usize>,
+    mutable: HashSet<String>,
+    borrow_vars: HashSet<String>,
+}
+
+impl Flow {
+    fn is_borrowed(&self, name: &str) -> bool {
+        self.shared.get(name).copied().unwrap_or(0) > 0 || self.mutable.contains(name)
+    }
+
+    fn borrow(&mut self, name: &str, mutable: bool, line: u32, col: u32, diags: &mut Vec<Diag>) {
+        if mutable {
+            if self.mutable.contains(name) || self.shared.get(name).copied().unwrap_or(0) > 0 {
+                diags.push(Diag {
+                    line, col,
+                    message: format!("cannot mutably borrow `{}` while it is already borrowed", name),
+                });
+            } else {
+                self.mutable.insert(name.to_string());
+            }
+        } else if self.mutable.contains(name) {
+            diags.push(Diag {
+                line, col,
+                message: format!("cannot borrow `{}` as immutable while it is mutably borrowed", name),
+            });
+        } else {
+            *self.shared.entry(name.to_string()).or_insert(0) += 1;
+        }
+    }
+
+    fn borrow_snapshot(&self) -> (HashMap<String, usize>, HashSet<String>) {
+        (self.shared.clone(), self.mutable.clone())
+    }
+
+    fn restore_borrows(&mut self, snap: (HashMap<String, usize>, HashSet<String>)) {
+        self.shared = snap.0;
+        self.mutable = snap.1;
+    }
+}
+
 fn check_stmt(
     prog: &Program,
     id: usize,
@@ -283,14 +327,14 @@ fn check_stmt(
     builtins: &HashMap<String, (usize, usize)>,
     funcs: &FuncTable,
     uses: &HashSet<String>,
-    moved: &mut HashSet<String>,
+    flow: &mut Flow,
     diags: &mut Vec<Diag>,
 ) {
     let sid = id as u32;
     let (line, col) = prog.span(sid);
     match prog.get(sid) {
         Node::Let { name, ty, init, .. } => {
-            let it = infer_type(prog, *init, scope, builtins, funcs, uses, moved, diags);
+            let it = infer_type(prog, *init, scope, builtins, funcs, uses, flow, diags);
             let init_owned = it.as_deref().map(is_owned_type).unwrap_or(false);
             let declared = match ty {
                 Some(t) => {
@@ -312,22 +356,33 @@ fn check_stmt(
                 None => it.unwrap_or_else(|| "any".to_string()),
             };
             scope.insert(name.clone(), declared);
+            if matches!(prog.get(*init),
+                Node::Unary { op: crate::ast::UnOp::Ref | crate::ast::UnOp::RefMut, .. })
+            {
+                flow.borrow_vars.insert(name.clone());
+            }
             if let Node::Var(src) = prog.get(*init) {
                 if src != name && init_owned {
-                    moved.insert(src.clone());
+                    if flow.is_borrowed(src) {
+                        diags.push(Diag {
+                            line, col,
+                            message: format!("cannot move `{}` while it is borrowed", src),
+                        });
+                    }
+                    flow.moved.insert(src.clone());
                 }
             }
             if let Node::Try { expr } = prog.get(*init) {
                 if let Node::Var(src) = prog.get(*expr) {
-                    moved.insert(src.clone());
+                    flow.moved.insert(src.clone());
                 }
             }
         }
         Node::Assign { target, value } => {
-            infer_type(prog, *target, scope, builtins, funcs, uses, moved, diags);
-            let vt = infer_type(prog, *value, scope, builtins, funcs, uses, moved, diags);
+            infer_type(prog, *target, scope, builtins, funcs, uses, flow, diags);
+            let vt = infer_type(prog, *value, scope, builtins, funcs, uses, flow, diags);
             let value_owned = vt.as_deref().map(is_owned_type).unwrap_or(false);
-            let tt = infer_type(prog, *target, scope, builtins, funcs, uses, moved, diags);
+            let tt = infer_type(prog, *target, scope, builtins, funcs, uses, flow, diags);
             if let (Some(t), Some(v)) = (tt, vt) {
                 check_int_literal_width(prog, *value, &t, diags);
                 check_array_literal(prog, *value, &t, diags);
@@ -338,33 +393,46 @@ fn check_stmt(
             if let Node::Var(src) = prog.get(*value) {
                 let reassign_same = matches!(prog.get(*target), Node::Var(tgt) if tgt == src);
                 if !reassign_same && value_owned {
-                    moved.insert(src.clone());
+                    if flow.is_borrowed(src) {
+                        diags.push(Diag {
+                            line, col,
+                            message: format!("cannot move `{}` while it is borrowed", src),
+                        });
+                    }
+                    flow.moved.insert(src.clone());
                 }
             }
             if let Node::Var(tgt) = prog.get(*target) {
-                moved.remove(tgt);
+                flow.moved.remove(tgt);
             }
         }
         Node::If { cond, then_body, else_body } => {
-            check_expr_type(prog, *cond, scope, "bool", builtins, funcs, uses, moved, diags);
+            check_expr_type(prog, *cond, scope, "bool", builtins, funcs, uses, flow, diags);
             let mut s1 = scope.clone();
+            let snap = flow.borrow_snapshot();
             for &b in then_body {
-                check_stmt(prog, b as usize, &mut s1, ret_ty, has_return, builtins, funcs, uses, moved, diags);
+                check_stmt(prog, b as usize, &mut s1, ret_ty, has_return, builtins, funcs, uses, flow, diags);
             }
+            flow.restore_borrows(snap);
             let mut s2 = scope.clone();
+            let snap = flow.borrow_snapshot();
             for &b in else_body {
-                check_stmt(prog, b as usize, &mut s2, ret_ty, has_return, builtins, funcs, uses, moved, diags);
+                check_stmt(prog, b as usize, &mut s2, ret_ty, has_return, builtins, funcs, uses, flow, diags);
             }
+            flow.restore_borrows(snap);
         }
         Node::While { cond, body } => {
-            check_expr_type(prog, *cond, scope, "bool", builtins, funcs, uses, moved, diags);
+            check_expr_type(prog, *cond, scope, "bool", builtins, funcs, uses, flow, diags);
             let mut s = scope.clone();
+            let snap = flow.borrow_snapshot();
             for &b in body {
-                check_stmt(prog, b as usize, &mut s, ret_ty, has_return, builtins, funcs, uses, moved, diags);
+                check_stmt(prog, b as usize, &mut s, ret_ty, has_return, builtins, funcs, uses, flow, diags);
             }
+            flow.restore_borrows(snap);
         }
         Node::For { var, iter, body } => {
-            let it = infer_type(prog, *iter, scope, builtins, funcs, uses, moved, diags);
+            let it = infer_type(prog, *iter, scope, builtins, funcs, uses, flow, diags);
+            let iter_owned = it.as_deref().map(is_owned_type).unwrap_or(false);
             if let Some(t) = it {
                 if !matches!(t.as_str(), "list" | "str" | "bytes" | "map") && !is_array_type(&t) {
                     diags.push(Diag { line, col, message: format!("`for` can only iterate over list/str/bytes/map, got `{}`", t) });
@@ -372,14 +440,43 @@ fn check_stmt(
             }
             let mut s = scope.clone();
             s.insert(var.clone(), "int".to_string());
-            for &b in body {
-                check_stmt(prog, b as usize, &mut s, ret_ty, has_return, builtins, funcs, uses, moved, diags);
+            let snap = flow.borrow_snapshot();
+            if iter_owned {
+                if let Node::Var(name) = prog.get(*iter) {
+                    flow.borrow(name, false, line, col, diags);
+                }
             }
+            for &b in body {
+                check_stmt(prog, b as usize, &mut s, ret_ty, has_return, builtins, funcs, uses, flow, diags);
+            }
+            flow.restore_borrows(snap);
         }
         Node::Return(val) => {
             *has_return = true;
             if let Some(v) = val {
-                let vt = infer_type(prog, *v, scope, builtins, funcs, uses, moved, diags);
+                if matches!(prog.get(*v),
+                    Node::Unary { op: crate::ast::UnOp::Ref | crate::ast::UnOp::RefMut, .. })
+                {
+                    diags.push(Diag {
+                        line, col,
+                        message: "borrow cannot escape the function".to_string(),
+                    });
+                }
+                if let Node::Var(src) = prog.get(*v) {
+                    if flow.borrow_vars.contains(src) {
+                        diags.push(Diag {
+                            line, col,
+                            message: format!("borrow of `{}` cannot escape the function", src),
+                        });
+                    }
+                    if flow.is_borrowed(src) {
+                        diags.push(Diag {
+                            line, col,
+                            message: format!("cannot move `{}` while it is borrowed", src),
+                        });
+                    }
+                }
+                let vt = infer_type(prog, *v, scope, builtins, funcs, uses, flow, diags);
                 if let (Some(expected), Some(actual)) = (ret_ty, vt) {
                     check_int_literal_width(prog, *v, expected, diags);
                     check_array_literal(prog, *v, expected, diags);
@@ -393,17 +490,23 @@ fn check_stmt(
             }
         }
         Node::ExprStmt(e) => {
-            infer_type(prog, *e, scope, builtins, funcs, uses, moved, diags);
+            infer_type(prog, *e, scope, builtins, funcs, uses, flow, diags);
             if let Node::Call { callee, args } = prog.get(*e) {
                 if resolve_callee(callee, uses) == "std::task::send" && args.len() == 2 {
                     if let Node::Var(src) = prog.get(args[1]) {
-                        moved.insert(src.clone());
+                        if flow.is_borrowed(src) {
+                            diags.push(Diag { line, col, message: format!("cannot move `{}` while it is borrowed", src) });
+                        }
+                        flow.moved.insert(src.clone());
                     }
                 }
                 // C 内存所有权：free(p) 消费 p，之后再使用 p 会被 move 检查拦下。
                 if crate::stdlib::canonical_name(&resolve_callee(callee, uses)) == "std::core::free" && args.len() == 1 {
                     if let Node::Var(src) = prog.get(args[0]) {
-                        moved.insert(src.clone());
+                        if flow.is_borrowed(src) {
+                            diags.push(Diag { line, col, message: format!("cannot move `{}` while it is borrowed", src) });
+                        }
+                        flow.moved.insert(src.clone());
                     }
                 }
             }
@@ -411,7 +514,7 @@ fn check_stmt(
         Node::Unsafe(body) => {
             let mut s = scope.clone();
             for &b in body {
-                check_stmt(prog, b as usize, &mut s, ret_ty, has_return, builtins, funcs, uses, moved, diags);
+                check_stmt(prog, b as usize, &mut s, ret_ty, has_return, builtins, funcs, uses, flow, diags);
             }
         }
         _ => {}
@@ -426,11 +529,11 @@ fn check_expr_type(
     builtins: &HashMap<String, (usize, usize)>,
     funcs: &FuncTable,
     uses: &HashSet<String>,
-    moved: &HashSet<String>,
+    flow: &mut Flow,
     diags: &mut Vec<Diag>,
 ) {
     let (line, col) = prog.span(id);
-    if let Some(actual) = infer_type(prog, id, scope, builtins, funcs, uses, moved, diags) {
+    if let Some(actual) = infer_type(prog, id, scope, builtins, funcs, uses, flow, diags) {
         if !type_compatible(expected, &actual) {
             diags.push(Diag {
                 line, col,
@@ -447,7 +550,7 @@ fn infer_type(
     builtins: &HashMap<String, (usize, usize)>,
     funcs: &FuncTable,
     uses: &HashSet<String>,
-    moved: &HashSet<String>,
+    flow: &mut Flow,
     diags: &mut Vec<Diag>,
 ) -> Option<String> {
     let (line, col) = prog.span(id);
@@ -455,7 +558,7 @@ fn infer_type(
         Node::Int(_) => Some("int".to_string()),
         Node::Range { .. } => Some("list".to_string()), // 区间展开为整数列表
         Node::Try { expr } => {
-            let inner = infer_type(prog, *expr, scope, builtins, funcs, uses, moved, diags);
+            let inner = infer_type(prog, *expr, scope, builtins, funcs, uses, flow, diags);
             if let Some(t) = inner {
                 if t != "option" && t != "result" && t != "any" {
                     diags.push(Diag {
@@ -471,7 +574,7 @@ fn infer_type(
         Node::List(_) => Some("list".to_string()),
         Node::Map(_) => Some("map".to_string()),
         Node::Var(name) => {
-            if moved.contains(name) {
+            if flow.moved.contains(name) {
                 diags.push(Diag {
                     line, col,
                     message: format!("use of moved value `{}` (use clone() to make an independent copy)", name),
@@ -486,7 +589,7 @@ fn infer_type(
             }
         }
         Node::Index { target, .. } => {
-            let t = infer_type(prog, *target, scope, builtins, funcs, uses, moved, diags);
+            let t = infer_type(prog, *target, scope, builtins, funcs, uses, flow, diags);
             if t.as_deref() == Some("str") {
                 Some("str".to_string()) // 字符索引得到单字符字符串
             } else {
@@ -494,16 +597,21 @@ fn infer_type(
             }
         }
         Node::Unary { op, expr } => {
-            let t = infer_type(prog, *expr, scope, builtins, funcs, uses, moved, diags);
+            if matches!(op, crate::ast::UnOp::Ref | crate::ast::UnOp::RefMut) {
+                if let Node::Var(name) = prog.get(*expr) {
+                    flow.borrow(name, matches!(op, crate::ast::UnOp::RefMut), line, col, diags);
+                }
+            }
+            let t = infer_type(prog, *expr, scope, builtins, funcs, uses, flow, diags);
             match op {
                 crate::ast::UnOp::Neg => Some("int".to_string()),
                 crate::ast::UnOp::Not => Some("bool".to_string()),
+                crate::ast::UnOp::Ref | crate::ast::UnOp::RefMut => t,
             }
-            .filter(|_| t.is_some())
         }
         Node::Binary { op, lhs, rhs } => {
-            let lt = infer_type(prog, *lhs, scope, builtins, funcs, uses, moved, diags);
-            infer_type(prog, *rhs, scope, builtins, funcs, uses, moved, diags);
+            let lt = infer_type(prog, *lhs, scope, builtins, funcs, uses, flow, diags);
+            infer_type(prog, *rhs, scope, builtins, funcs, uses, flow, diags);
             match op {
                 crate::ast::BinOp::Add => {
                     if lt.as_deref() == Some("str") { Some("str".to_string()) } else { Some("int".to_string()) }
@@ -515,7 +623,7 @@ fn infer_type(
         }
         Node::Call { callee, args } => {
             for a in args {
-                infer_type(prog, *a, scope, builtins, funcs, uses, moved, diags);
+                infer_type(prog, *a, scope, builtins, funcs, uses, flow, diags);
             }
             let resolved = resolve_callee(callee, uses);
             if let Some((_, params, ret)) = funcs.get(&resolved) {
