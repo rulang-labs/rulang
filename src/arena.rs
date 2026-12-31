@@ -146,3 +146,19 @@ mod list_map_tests {
         assert_eq!(mp2, mp, "map slots are reused after rollback");
     }
 }
+
+/// 当前 arena 的近似占用字节数（bytes 数据 + 容器槽位）。
+pub fn used_bytes() -> usize {
+    ARENA.with(|a| {
+        let a = a.borrow();
+        let mut total = 0usize;
+        for b in &a.bytes {
+            total += b.len();
+        }
+        for l in &a.lists {
+            total += l.len() * 16;
+        }
+        total += a.maps.len() * 16;
+        total
+    })
+}

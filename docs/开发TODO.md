@@ -68,7 +68,7 @@
   - 已完成 P1-5b/5c：新增 `&`/`&mut` 借用表达式与局部借用检查（借用期间禁止 move、共享/可变借用冲突、借用不得逃逸）；Stage 0 与 Stage 1 同步在块结束和 `return` 前对容器局部量插入 `LOAD; DROP`。测试 `借用检查与借用逃逸`、`作用域结束插入容器drop`。
 - [x] **P1-6 内存回归测试**：循环分配有界、容器递归 drop、返回值不泄漏、长跑 `ruc serve` 内存不增长。
   - 已完成：`循环体区域化与逃逸分析`（断言生成 REGION_ENTER/EXIT）。
-  - 已完成：`std::testing::arena_used()` 内省（原生返回 arena 已用字节数，VM 返回 0）+ 测试 `循环内存有界测量`（区域化循环 delta=0，外层累积对照组 delta>0）。
+  - 已完成：`std::testing::arena_used()` 内省（原生返回 arena 已用字节数；VM 返回 arena 近似占用量 via `arena::used_bytes`，测试 `vm的arena占用可自省`）+ 测试 `循环内存有界测量`（区域化循环 delta=0，外层累积对照组 delta>0）。
   - 已完成：长跑 `ruc serve` 内存不增长——内存 VFS 改为带上限的 LRU（64 条目 / 4 MiB，按最久未使用淘汰），单测 `vfs_entries_are_bounded` / `vfs_bytes_are_bounded` / `vfs_reload_same_file_is_a_hit`。
   - 已完成：容器递归 drop——VM 单测 `drop_releases_nested_containers_recursively`（嵌套 list/map 丢弃外层后内层引用计数归零）。
   - 已完成：返回值不泄漏——集成测试 `返回值不泄漏`（被调函数 80 字节临时串在返回后回收，arena 只留 4 字节结果）。

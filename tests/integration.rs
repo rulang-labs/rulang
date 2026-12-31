@@ -4374,3 +4374,22 @@ fn 裸机每核栈读取MPIDR() {
     }
     assert!(found, "bare-metal prologue must read MPIDR_EL1 for per-core stack");
 }
+
+#[test]
+fn vm的arena占用可自省() {
+    let src = temp_file("vm_arena_used.ru", r#"
+use std::io;
+use std::testing;
+fn main() {
+    needs { std::io, std::testing }
+    let before = testing::arena_used();
+    let xs = [1, 2, 3];
+    let after = testing::arena_used();
+    println(str(after - before));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "{}{}", out, err);
+    let delta: i64 = out.lines().find_map(|l| l.trim().parse().ok()).unwrap_or(0);
+    assert!(delta > 0, "VM arena_used should reflect container allocations: {}", out);
+}

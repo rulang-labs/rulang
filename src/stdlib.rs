@@ -503,7 +503,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             Ok(Value::Unit)
         }
         // VM 没有 arena（值由 Rc 管理），该内省只对原生后端有意义；VM 恒返回 0。
-        "std::testing::arena_used" => Ok(Value::Int(0)),
+        "std::testing::arena_used" => Ok(Value::Int(crate::arena::used_bytes() as i64)),
 
         // ── std::hash / std::encoding ──
         "std::hash::fnv1a" => {
