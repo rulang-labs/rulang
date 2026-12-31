@@ -381,8 +381,6 @@ fn read_map_type(kind: str, key: str, consts: list) -> str {
         let field = field_name(key, consts);
         let table = field_table(kind);
         if !has(table, field) {
-            let id = str(root_record(int(slice(kind, 7, len(kind)))));
-            if !has(open_record, id) { panic("record is missing field " + field); }
             set(table, field, new_type_variable());
         }
         return get(table, field);
