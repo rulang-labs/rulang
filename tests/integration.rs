@@ -1037,6 +1037,31 @@ fn wasm字符串与数学运行时() {
 }
 
 #[test]
+fn wasm文件系统扩展() {
+    let src = temp_file("wasm_fs_ext.ru",
+        "use std::io;\nuse std::fs;\nuse std::str;\nfn main() {\n    mkdir(\"sub\");\n    write_file(\"a.txt\", \"hello\");\n    append_file(\"a.txt\", \" world\");\n    println(read_file(\"a.txt\"));\n    write_bytes(\"b.bin\", bytes_of(\"xy\"));\n    let b = fs::read_bytes(\"b.bin\");\n    println(len(b));\n    println(text_of(b));\n    let names = list_dir(\".\");\n    println(str::join(names, \",\"));\n    remove_file(\"a.txt\");\n    fs::remove(\"b.bin\");\n    fs::remove(\"sub\");\n    println(file_exists(\"a.txt\"));\n    println(file_exists(\"sub\"));\n}\n");
+    let out_path = root().join(".ruc").join("test").join("fs_ext.wasm");
+    let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
+        src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "wasm build failed: {}", err);
+    if let Ok(ver) = Command::new("wasmtime").arg("--version").output() {
+        if ver.status.success() {
+            let dir = std::env::temp_dir().join(format!("ruc_wasm_fsext_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let _ = fs::create_dir_all(&dir);
+            let run = Command::new("wasmtime")
+                .current_dir(&dir)
+                .args(["--dir", dir.to_str().unwrap(), out_path.to_str().unwrap()])
+                .output().unwrap();
+            let _ = fs::remove_dir_all(&dir);
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            assert_eq!(String::from_utf8_lossy(&run.stdout),
+                "hello world\n2\nxy\na.txt,b.bin,sub\nfalse\nfalse\n");
+        }
+    }
+}
+
+#[test]
 fn wasm文件系统基础() {
     let src = temp_file("wasm_fs.ru",
         "use std::io;\nuse std::fs;\nfn main() {\n    write_file(\"wasm_fs_test.txt\", \"hello-wasm-fs\");\n    println(file_exists(\"wasm_fs_test.txt\"));\n    println(read_file(\"wasm_fs_test.txt\"));\n}\n");
