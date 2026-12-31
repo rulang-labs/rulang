@@ -710,7 +710,7 @@ fn init_builtins() -> map {
         ["std::core::to_i64", 1, 1], ["std::core::to_u64", 1, 1]
     ];
     for sp in specs {
-        set(m, get(sp, 0), {"min": get(sp, 1), "max": get(sp, 2)});
+        set(m, get(sp, 0), {"min": get(sp, 1), "max": get(sp, 2), "canon": get(sp, 0)});
     }
     let aliases = [
         ["print", "std::io::print"], ["println", "std::io::println"],
@@ -764,15 +764,18 @@ fn init_builtins() -> map {
         let full = get(al, 1);
         if has(m, full) {
             let spec = get(m, full);
-            set(m, get(al, 0), {"min": get(spec, "min"), "max": get(spec, "max")});
+            set(m, get(al, 0), {"min": get(spec, "min"), "max": get(spec, "max"), "canon": full});
         }
     }
     return m;
 }
 
-// 与 Stage 0 sema::infer_type 的返回类型分支严格对齐（仅规范名命中，短别名回落 any）
+// 与 Stage 0 sema::infer_type 的返回类型分支严格对齐（调用方传 canon 规范名）
 fn builtin_ret_type(name: str) -> str {
     if name == "std::fs::read_bytes" { return "bytes"; }
+    if name == "std::str::split" || name == "std::str::chars" || name == "std::core::keys" {
+        return "list";
+    }
     if name == "std::str::join" || name == "std::encoding::hex_encode"
         || name == "std::core::to_str" || name == "std::encoding::base64_encode"
         || name == "std::hash::sha256" || name == "std::hash::fnv1a"
@@ -1132,7 +1135,7 @@ fn compile_prefix(st: map) -> str {
                         if mn == mx { expect = "" + str(mn); } else { expect = "" + str(mn) + ".." + str(mx); }
                         add_diag(st, at, "built-in `" + name + "` expects " + expect + " args, got " + str(argc));
                     }
-                    ty = builtin_ret_type(resolved);
+                    ty = builtin_ret_type(get(sp, "canon"));
                 } else {
                     add_diag(st, at, "undefined function `" + name + "` (use `ruc ir --symbols` to inspect available functions)");
                     ty = "";

@@ -415,8 +415,9 @@ fn infer_type(
                         message: format!("built-in `{}` expects {} arguments, got {}", callee, expect, args.len()),
                     });
                 }
-                return match resolved.as_str() {
+                return match crate::stdlib::canonical_name(&resolved) {
                     "std::fs::read_bytes" => Some("bytes".to_string()),
+                    "std::str::split" | "std::str::chars" | "std::core::keys" => Some("list".to_string()),
                     "std::str::join" | "std::encoding::hex_encode" | "std::core::to_str"
                     | "std::encoding::base64_encode" | "std::hash::sha256" | "std::hash::fnv1a"
                     | "std::json::stringify" | "std::time::format_utc" => Some("str".to_string()),

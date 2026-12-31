@@ -634,6 +634,37 @@ fn 速查表示例可编译() {
 }
 
 #[test]
+fn agent基准参考实现() {
+    let cases = [
+        ("t1.ru", "Hello, rulang!"),
+        ("t2.ru", "55"),
+        ("t3.ru", "10"),
+        ("t4.ru", "a|b|c"),
+        ("t5.ru", "a=2 b=1"),
+        ("t8.ru", "3 [1,2,3]"),
+        ("t9.ru", "42"),
+        ("t10.ru", "ok"),
+    ];
+    for (file, expected) in cases {
+        let p = root().join("tests").join("benchmark").join(file);
+        let (ok, out, err) = run_cli(&["run", p.to_str().unwrap()]);
+        assert!(ok, "benchmark {} failed: {}", file, err);
+        assert_eq!(out.trim(), expected, "benchmark {} output mismatch", file);
+    }
+    // t6 / t7 使用 option/result 与 `?`，目前只有原生后端支持（VM 无 option/result）
+    for (file, expected) in [("t6.ru", "7"), ("t7.ru", "3")] {
+        let p = root().join("tests").join("benchmark").join(file);
+        let out_path = root().join(".ruc").join("test").join(format!("bench_{}", file.replace(".ru", ".bin")));
+        let (ok, _, err) = run_cli(&["build", "--native", p.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+        assert!(ok, "benchmark {} native build failed: {}", file, err);
+        make_executable(&out_path);
+        let out = Command::new(&out_path).output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected, "benchmark {} output mismatch", file);
+    }
+}
+
+#[test]
 fn 目标平台矩阵() {
     let (ok, out, err) = run_cli(&["targets"]);
     assert!(ok, "ruc targets 失败：{}", err);

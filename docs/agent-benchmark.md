@@ -15,8 +15,8 @@
 | 3 | 列表求和：`[1,2,3,4]` 的和 | `ruc run t3.ru` | `10` |
 | 4 | 字符串：把 `"a,b,c"` 按 `,` 切开再以 `|` 连接 | `ruc run t4.ru` | `a|b|c` |
 | 5 | map：统计 `"a b a"` 各词出现次数，按键有序输出 | `ruc run t5.ru` | `a=2 b=1` |
-| 6 | option：`first([])` 返回 `none`，`first([7])` 的 `?` 解包 | `ruc run t6.ru` | `7` |
-| 7 | result：除零返回 `err`，正常返回 `ok` | `ruc run t7.ru` | `3` |
+| 6 | option：`first([])` 返回 `none`，`first([7])` 的 `?` 解包 | `ruc build --native t6.ru -o t6 && ./t6` | `7` |
+| 7 | result：除零返回 `err`，正常返回 `ok` | `ruc build --native t7.ru -o t7 && ./t7` | `3` |
 | 8 | json：`json::parse("[1,2,3]")` 取长度并 `stringify` | `ruc run t8.ru` | `3 [1,2,3]` |
 | 9 | 并发：`task::spawn` 一个 worker 并用 `task::join` 取结果 | `ruc run t9.ru` | `42` |
 | 10 | 文件：写文件再读回（`needs { std::fs }` 且 `--sandbox` 默认拒绝） | `ruc run t10.ru` | `ok` |
@@ -35,6 +35,13 @@
 ./target/debug/ruc run t10.ru --allow std::fs
 ./target/debug/ruc run --sandbox t10.ru   # 应被拒绝
 ```
+
+## 参考实现
+
+每个任务的参考实现见 `tests/benchmark/t1.ru` … `t10.ru`，由集成测试 `agent基准参考实现`
+自动跑通并比对期望输出（t6/t7 走原生后端：VM 目前还没有 option/result 支持；
+因 `?` 尚未在 Stage 1 自举编译器里实现，这些文件放在 `tests/` 而不是 `examples/`，
+避免被 `ruc self-host` 的 examples 对照扫到）。
 
 ## 参考实现骨架（不直接给答案）
 

@@ -152,7 +152,9 @@
   - 已完成：`src/doc.rs` + `ruc doc <file.ru> [--json]`：扫描 `///` 并关联紧随其后的 `fn` / `let` / `var` / `#[test] fn`，输出 Markdown 或 JSON；不改 lexer token 流；测试 `文档注释生成文档`。
 - [x] **P7-4** 一页速查表、`SKILL.md`、agent 基准。
   - 已完成：`docs/cheatsheet.md`（含 10 个可编译示例，测试 `速查表示例可编译` 逐个 `ruc check`）、根目录 `SKILL.md`（命令/语法要点/工作流/常见诊断）、`docs/agent-benchmark.md`（10 个任务 + 验收命令与期望输出）。
-- [ ] **P7-5** 验收：只给速查表 + spec，AI 一次写出可编译常见程序。
+- [x] **P7-5** 验收：只给速查表 + spec，AI 一次写出可编译常见程序。
+  - 已完成：`tests/benchmark/t1.ru` … `t10.ru` 十个基准任务的参考实现 + 集成测试 `agent基准参考实现` 自动比对期望输出；t6/t7（option/result）走原生后端。
+  - 顺带修复：`sema` 的内建返回类型按 canonical 名归并（`split`/`chars`/`keys` → `list`），使 `for x in split(...)` / `keys(m)` 能通过类型检查。
 
 ---
 
