@@ -51,7 +51,8 @@
 - [ ] **P1-2 VM 区域栈 + drop**：VM 值改为所有权语义（去掉 `Rc<RefCell>` 共享别名）；块/循环/函数调用压 mark，退出回滚；`OP_DROP` 递归释放容器。
   - 已完成：`region_stack` + `REGION_ENTER/EXIT` + `OP_DROP` 基础（`src/vm.rs`，单测 `p1_region_tests`）。
   - 已完成：语义层所有权（move/`clone()`）与 `?` 的移动。
-  - 待做：运行时内部仍为 Rc 实现（对外语义已按所有权检查）。
+  - 已完成：`Value::Str` 由 `Rc<String>` 改为拥有型 `String`（不可变字符串无需共享别名）。
+  - 待做：`List`/`Map`/`Bytes` 仍需可变共享别名（`push`/`set` 原地修改），下一步改为 arena 句柄（无 `Rc`）。
 - [x] **P1-3 原生区域栈**：`native_rt` 的 arena 改为区域栈（`mark/restore`，`OFF_COUNT` 同步回滚）；`OP_REGION_ENTER/EXIT/DROP` 发射机器码。
   - 已完成：`OFF_REGION_SP` + `region_used/region_count` 数组 + `rt_region_enter/exit`；`OP_REGION_*` 机器码；`OP_DROP` 语义（arena 回滚）；单测 `native::p1_region_tests`。
   - 已完成：codegen 与 Stage 1 同步对自包含循环体发射 REGION_ENTER/EXIT（P1-4c）。
@@ -85,9 +86,9 @@
 - [x] **P2-2 能力与授权**：`needs { ffi "lib" }`；`--allow ffi:lib`；`--sandbox` 默认拒绝；第三方包不能声明 FFI。
   - 已完成：`needs { ffi "libc" }` 解析（Stage 0 与 Stage 1 同步）；`extern` 调用必须由所在函数声明任意 `ffi:` 能力，否则报语义错误；VM 沙箱在进入声明了 `ffi:*` 的函数时校验 `--allow ffi:<lib>`，未授权默认拒绝。测试 `ffi能力声明与沙箱授权`。
   - 说明：第三方包不能声明 FFI 的约束将在包管理器（P5）落地后统一执行。
-- [ ] **P2-3 原生代码生成**：C ABI 调用约定（x86-64 SysV/Win64、AArch64 AAPCS）；外部函数调用（PLT/GOT 或导入表）。
+- [x] **P2-3 原生代码生成**：C ABI 调用约定（x86-64 SysV/Win64、AArch64 AAPCS）；外部函数调用（PLT/GOT 或导入表）。
   - 已完成：Linux x86-64 extern 经 GOT 槽 + 动态链接（`src/elf64.rs`）；Windows PE 目标 `PeBuilder::add_extern_slot` 生成 IAT 槽并在 `build()` 追加 `msvcrt.dll` 导入描述符/hint-name/INT 表；Win64 extern 调用前预留 32B shadow space（`shadow_space`）；macOS Mach-O 的 extern 通过 `LC_LOAD_DYLIB` + `LC_DYLD_INFO_ONLY` bind 实现。测试 `windows目标extern生成导入表`、`macos目标extern生成dyld_bind`。
-  - 限制：AArch64（AAPCS 动态链接）extern 仍未支持。
+  - 已完成：AArch64 extern —— ELF64 动态链接按 `EM_AARCH64` 生成解释器 `/lib/ld-linux-aarch64.so.1` 与 `R_AARCH64_JUMP_SLOT`（1026）重定位，GOT 槽经 `add_extern_slot`；测试 `aarch64的elf外部调用结构`（校验 machine=183、interp 与重定位类型）。
 - [x] **P2-4 链接**：Linux ELF 动态链接（先做 x86-64）、静态 `.a`；Windows PE 导入表；macOS dyld。
   - 已完成：ELF 额外共享库 `--link <soname>`（追加 `DT_NEEDED`，可链接多库）；macOS Mach-O `LC_LOAD_DYLIB`（libSystem）+ `LC_DYLD_INFO_ONLY` bind opcodes（`MachOBuilder::add_extern_slot`）；`ar` 静态归档解析（`src/archive.rs`：`!<arch>` 头、长文件名表、ELF64 对象 `.symtab` 符号提取）与 `ruc ar <file.a> [--json]`。
   - 已完成：静态 `.a` 链接（`src/link.rs` + `ruc build --native --static-lib <file.a>`）——按外部符号闭包选对象，把可执行段并入 `.text`、其余可分配段并入 `.data`，应用 `R_X86_64_64/PC32/PLT32/32/32S/PC64` 重定位，回填 GOT 槽；静态链接使用固定基址 ET_EXEC 布局（`LAYOUT_X86_64_STATIC`），未解析符号报 `unresolved static symbol`。
@@ -122,7 +123,8 @@
   - 已完成：`std::time::format_utc` 后端支持（civil_from_days 日期换算与 20 字节 UTC 字符串），测试 `原生编译器支持time_format_utc`；重建原生种子。
   - 已完成：动态 `any` 支持（显式 `any` 形参装箱、调用边界转换、`type_of`/`str`/`len`/`print` 动态分发），测试 `原生编译器支持动态any`；重建原生种子。
   - 已完成：任务/通道基础支持（`spawn` 入队、`join`/`wait_all`/`recv` 协作式确定性执行，通道 FIFO），测试 `原生编译器支持任务与通道`；`examples/channels.ru`、`examples/concurrency.ru` 可原生构建运行；重建原生种子。
-  - 待做：真 OS 线程调度、诊断文本对齐。
+  - 已完成：诊断文本对齐——`native_compiler` 的整数宽度诊断（含 `(range lo..=hi)` 与字面量列号）与数组长度诊断（字面量列号）与 Stage 0 一致；重建原生种子 `bootstrap/native_seed/linux-x86_64/ruc`（SHA-256 `8fa8f4aa…`）；测试 `原生编译器诊断与Stage0对齐`。
+  - 待做：真 OS 线程调度。
 - [x] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
   - 已完成：Stage 1 新增 `new`、`bench`、`self-host`；`run`（编译后执行）、`run-bc`（内嵌 rulang 版 VM）、`test`（`#[test]` 测试）；`serve`（`std::net::tcp_serve` 监听 127.0.0.1，`serve_handler` 处理 `PING` / `COMPILEHEX <path>`）、`remote`（`tcp_connect` + `COMPILEHEX`，十六进制解码写回 `.rubc`）。
   - 完成：新增标准库内建 `std::net::tcp_serve(port, handler, max_requests)`（VM 内部起监听循环，每个请求用子 VM 调 handler）；Stage 0 `ruc serve` 增加文本协议 `COMPILEHEX`。

@@ -585,7 +585,7 @@ pub fn index_set(target: &Value, idx: &Value, val: &Value) -> Result<(), String>
                 if let Some(old) = b.get_mut(s.as_str()) {
                     *old = val.clone();
                 } else {
-                    b.insert((**s).clone(), val.clone());
+                    b.insert(s.clone(), val.clone());
                 }
             } else {
                 m.borrow_mut().insert(idx.as_key(), val.clone());

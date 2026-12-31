@@ -579,7 +579,7 @@ fn check_literal_width(st: map, start: int, end: int, ty: str, at: int) -> unit 
     }
     let v = int(text);
     if v < get(bounds, 0) || v > get(bounds, 1) {
-        add_diag(st, at, "integer literal " + text + " does not fit in `" + ty + "`");
+        add_diag(st, start, "integer literal " + text + " does not fit in `" + ty + "` (range " + str(get(bounds, 0)) + "..=" + str(get(bounds, 1)) + ")");
     }
 }
 
@@ -617,7 +617,7 @@ fn check_literal_array(st: map, start: int, end: int, ty: str, at: int) -> unit 
     let expected = int(get(parts, 1));
     let actual = count_list_items(st, start, end);
     if actual >= 0 && actual != expected {
-        add_diag(st, at, "array type expects " + str(expected) + " elements, got " + str(actual));
+        add_diag(st, start, "array type expects " + str(expected) + " elements, got " + str(actual));
     }
 }
 

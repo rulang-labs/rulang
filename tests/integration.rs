@@ -4022,3 +4022,69 @@ fn main() {
     assert!(!ok, "missing symbol must fail");
     assert!(err.contains("unresolved static symbol"), "{}", err);
 }
+
+#[test]
+fn aarch64的elf外部调用结构() {
+    let src = temp_file("extern_arm64.ru", r#"
+use std::io;
+
+extern "C" {
+    fn abs(x: int) -> int;
+}
+
+fn main() {
+    needs { std::io, ffi "libc" }
+    unsafe {
+        println(str(abs(-5)));
+    }
+}
+"#);
+    let out = root().join(".ruc").join("test").join("extern_arm64.elf");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--target", "linux-aarch64", src.to_str().unwrap(), "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "aarch64 extern build failed: {}", err);
+    let bytes = fs::read(&out).unwrap();
+    let machine = u16::from_le_bytes(bytes[18..20].try_into().unwrap());
+    assert_eq!(machine, 183, "ELF machine must be AArch64");
+    let has_interp = bytes.windows(b"ld-linux-aarch64.so.1".len()).any(|w| w == b"ld-linux-aarch64.so.1");
+    assert!(has_interp, "AArch64 PT_INTERP path missing");
+    // 动态重定位表中必须出现 R_AARCH64_JUMP_SLOT（1026 = 0x402）
+    let needle = 1026u32.to_le_bytes();
+    let mut found = false;
+    let mut j = 0usize;
+    while j + 16 < bytes.len() {
+        if bytes[j + 8..j + 12] == needle {
+            found = true;
+            break;
+        }
+        j += 8;
+    }
+    assert!(found, "R_AARCH64_JUMP_SLOT relocation not found");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器诊断与Stage0对齐() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.is_file() {
+        return;
+    }
+    let cases = [
+        "fn main() { let x: u8 = 300; }\n",
+        "fn main() { var x: u8 = 1; x = 300; }\n",
+        "fn f() -> u8 { return 300; } fn main() {}\n",
+        "fn main() { let xs: [u8; 3] = [1, 2]; }\n",
+    ];
+    for (i, src) in cases.iter().enumerate() {
+        let p = temp_file(&format!("diag_align_{}.ru", i), src);
+        let (_, s0_out, s0_err) = run_cli(&["check", p.to_str().unwrap()]);
+        let native = Command::new(&seed).current_dir(root())
+            .args(["check", p.to_str().unwrap()]).output().unwrap();
+        let s0 = format!("{}{}", s0_out, s0_err);
+        let ns = format!("{}{}", String::from_utf8_lossy(&native.stdout), String::from_utf8_lossy(&native.stderr));
+        let s0_line = s0.lines().next().unwrap_or("").trim_start_matches("error: ");
+        let ns_line = ns.lines().next().unwrap_or("");
+        assert_eq!(s0_line, ns_line, "diagnostic mismatch for case {}", i);
+    }
+}

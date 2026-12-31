@@ -12,7 +12,7 @@ pub enum Value {
     Unit,
     Int(i64),
     Bool(bool),
-    Str(Rc<String>),
+    Str(String),
     Bytes(Rc<RefCell<Vec<u8>>>),
     List(Rc<RefCell<Vec<Value>>>),
     Map(Rc<RefCell<BTreeMap<String, Value>>>),
@@ -20,7 +20,7 @@ pub enum Value {
 
 impl Value {
     pub fn str(s: impl Into<String>) -> Self {
-        Value::Str(Rc::new(s.into()))
+        Value::Str(s.into())
     }
 
     pub fn list(items: Vec<Value>) -> Self {
@@ -50,7 +50,7 @@ impl Value {
     /// 显式 `clone()`：深拷贝可变容器，得到互不影响的新值。
     pub fn deep_clone(&self) -> Value {
         match self {
-            Value::Str(s) => Value::Str(Rc::new((**s).clone())),
+            Value::Str(s) => Value::Str(s.clone()),
             Value::Bytes(b) => Value::Bytes(Rc::new(RefCell::new(b.borrow().clone()))),
             Value::List(l) => Value::List(Rc::new(RefCell::new(
                 l.borrow().iter().map(|v| v.deep_clone()).collect()))),
@@ -82,14 +82,14 @@ impl Value {
 
     pub fn as_str(&self) -> Result<String, String> {
         match self {
-            Value::Str(s) => Ok((**s).clone()),
+            Value::Str(s) => Ok(s.clone()),
             _ => Err(format!("expected str, got `{}`", self.type_name())),
         }
     }
 
     pub fn as_key(&self) -> String {
         match self {
-            Value::Str(s) => (**s).clone(),
+            Value::Str(s) => s.clone(),
             Value::Int(i) => i.to_string(),
             Value::Bool(b) => b.to_string(),
             other => other.to_display(),
@@ -110,7 +110,7 @@ impl Value {
             Value::Unit => "unit".to_string(),
             Value::Int(i) => i.to_string(),
             Value::Bool(b) => b.to_string(),
-            Value::Str(s) => (**s).clone(),
+            Value::Str(s) => s.clone(),
             Value::Bytes(b) => format!("<bytes:{}>", b.borrow().len()),
             Value::List(l) => {
                 let items: Vec<String> = l.borrow().iter().map(|v| v.to_display()).collect();
@@ -176,7 +176,7 @@ impl Value {
             Value::Unit => SendValue::Unit,
             Value::Int(i) => SendValue::Int(*i),
             Value::Bool(b) => SendValue::Bool(*b),
-            Value::Str(s) => SendValue::Str((**s).clone()),
+            Value::Str(s) => SendValue::Str(s.clone()),
             Value::Bytes(b) => SendValue::Bytes(b.borrow().clone()),
             Value::List(l) => SendValue::List(l.borrow().iter().map(|v| v.to_send()).collect()),
             Value::Map(m) => SendValue::Map(

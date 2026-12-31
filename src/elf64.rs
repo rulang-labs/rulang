@@ -96,7 +96,7 @@ impl Elf64Builder {
     }
 
     pub fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> {
-        if self.layout.machine != 62 {
+        if self.layout.machine != 62 && self.layout.machine != 183 {
             return Err("FFI extern calls currently support only linux-x86_64".to_string());
         }
         if let Some((_, off)) = self.externs.iter().find(|(n, _)| n == name) {
@@ -147,11 +147,11 @@ impl Elf64Builder {
         let mut dynamic_off = 0usize;
         let mut dynamic_len = 0usize;
         if !self.externs.is_empty() && !self.statically_linked {
-            if l.machine != 62 {
+            if l.machine != 62 && l.machine != 183 {
                 return Err("FFI extern calls currently support only linux-x86_64".to_string());
             }
             interp_off = text.len();
-            let interp = b"/lib64/ld-linux-x86-64.so.2\0";
+            let interp: &[u8] = if l.machine == 183 { b"/lib/ld-linux-aarch64.so.1\0" } else { b"/lib64/ld-linux-x86-64.so.2\0" };
             text.extend_from_slice(interp);
             interp_len = interp.len();
             let data_off = file_text_off + align_up(text.len(), l.align);
@@ -200,7 +200,8 @@ impl Elf64Builder {
             let rela_off = data.len();
             for (i, (_, got_off)) in self.externs.iter().enumerate() {
                 let r_offset = (l.data_rva + got_off) as u64;
-                let r_info: u64 = (((i as u64) + 1) << 32) | 7; // R_X86_64_JUMP_SLOT
+                let rtype: u64 = if l.machine == 183 { 1026 } else { 7 }; // R_AARCH64_JUMP_SLOT / R_X86_64_JUMP_SLOT
+                let r_info: u64 = (((i as u64) + 1) << 32) | rtype;
                 data.extend_from_slice(&r_offset.to_le_bytes());
                 data.extend_from_slice(&r_info.to_le_bytes());
                 data.extend_from_slice(&0u64.to_le_bytes());
