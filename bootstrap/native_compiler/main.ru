@@ -3301,6 +3301,10 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 if c != 1 { panic("rand::bytes expects one argument"); }
                 take_type(stack, "int");
                 push(stack, "bytes");
+            } else if name == "list_dir" || name == "std::fs::list_dir" {
+                if c != 1 { panic("list_dir expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "list:str");
             } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
                 if c != 1 { panic("hex_encode expects one argument"); }
                 let kind = take_type(stack, "any");
@@ -4206,6 +4210,10 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 } else if name == "rand_bytes" || name == "std::rand::bytes" {
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -85);
+                    push(code, 80);
+                } else if name == "list_dir" || name == "std::fs::list_dir" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -86);
                     push(code, 80);
                 } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
@@ -6710,6 +6718,137 @@ fn emit_rand_bytes(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [195]);                         // ret
 }
 
+// std::fs::list_dir(path)：使用 getdents64 列举目录名，过滤 . 与 ..，并按字节序排序。
+fn emit_list_dir(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [83]);                                  // push rbx
+    emit_bytes(code, [72, 129, 236, 64, 32, 0, 0]);          // sub rsp, 0x2040
+    emit_bytes(code, [72, 139, 8]);                          // mov rcx, [rax] (len)
+    emit_bytes(code, [72, 129, 249, 0, 16, 0, 0]);           // cmp rcx, 4096
+    add_relocation(relocations, emit_branch(code, [15, 141]), -2); // jge fail
+    emit_bytes(code, [72, 141, 176, 8, 0, 0, 0]);            // lea rsi, [rax+8]
+    emit_bytes(code, [72, 141, 188, 36, 0, 16, 0, 0]);       // lea rdi, [rsp+4096]
+    emit_bytes(code, [72, 137, 200]);                        // mov rax, rcx
+    emit_bytes(code, [243, 164]);                            // rep movsb
+    emit_bytes(code, [198, 7, 0]);                           // mov byte [rdi], 0
+    emit_bytes(code, [184, 1, 1, 0, 0]);                     // mov eax, 257 (openat)
+    emit_bytes(code, [191, 156, 255, 255, 255]);             // mov edi, -100 (AT_FDCWD)
+    emit_bytes(code, [72, 141, 180, 36, 0, 16, 0, 0]);       // lea rsi, [rsp+4096]
+    emit_bytes(code, [186, 0, 0, 9, 0]);                     // mov edx, 0x90000 (O_RDONLY|O_DIRECTORY|O_CLOEXEC)
+    emit_bytes(code, [69, 49, 210]);                         // xor r10d, r10d
+    emit_bytes(code, [15, 5]);                               // syscall
+    emit_bytes(code, [133, 192]);                            // test eax, eax
+    add_relocation(relocations, emit_branch(code, [15, 136]), -2); // js fail
+    emit_bytes(code, [72, 137, 132, 36, 0, 32, 0, 0]);       // mov [rsp+8192], rax (fd)
+    emit_bytes(code, [49, 192]);                             // xor eax, eax
+    add_relocation(relocations, emit_branch(code, [232]), -11);    // call new_list
+    emit_bytes(code, [72, 137, 132, 36, 8, 32, 0, 0]);       // mov [rsp+8200], rax (list)
+    let getdents = len(code);
+    emit_bytes(code, [184, 217, 0, 0, 0]);                   // mov eax, 217 (getdents64)
+    emit_bytes(code, [72, 139, 188, 36, 0, 32, 0, 0]);       // mov rdi, [rsp+8192]
+    emit_bytes(code, [72, 137, 230]);                        // mov rsi, rsp
+    emit_bytes(code, [186, 0, 16, 0, 0]);                    // mov edx, 4096
+    emit_bytes(code, [15, 5]);                               // syscall
+    emit_bytes(code, [72, 133, 192]);                        // test rax, rax
+    let finished = emit_branch(code, [15, 142]);             // jle done
+    emit_bytes(code, [72, 141, 28, 4]);                      // lea rbx, [rsp+rax]
+    emit_bytes(code, [72, 137, 156, 36, 32, 32, 0, 0]);      // mov [rsp+8224], rbx (end)
+    emit_bytes(code, [72, 137, 164, 36, 24, 32, 0, 0]);      // mov [rsp+8216], rsp (cursor)
+    let entry = len(code);
+    emit_bytes(code, [72, 139, 156, 36, 24, 32, 0, 0]);      // mov rbx, [rsp+8216]
+    emit_bytes(code, [72, 59, 156, 36, 32, 32, 0, 0]);       // cmp rbx, [rsp+8224]
+    let back_getdents = emit_branch(code, [15, 131]);        // jae getdents
+    patch_branch(code, back_getdents, getdents);
+    emit_bytes(code, [15, 183, 67, 16]);                     // movzx eax, word [rbx+16]
+    emit_bytes(code, [72, 141, 20, 3]);                      // lea rdx, [rbx+rax]
+    emit_bytes(code, [72, 137, 148, 36, 24, 32, 0, 0]);      // mov [rsp+8216], rdx
+    emit_bytes(code, [72, 141, 115, 19]);                    // lea rsi, [rbx+19]
+    emit_bytes(code, [138, 6]);                              // mov al, [rsi]
+    emit_bytes(code, [60, 46]);                              // cmp al, '.'
+    let not_dot = emit_branch(code, [15, 133]);              // jne keep
+    emit_bytes(code, [138, 70, 1]);                          // mov al, [rsi+1]
+    emit_bytes(code, [132, 192]);                            // test al, al
+    let skip_one = emit_branch(code, [15, 132]);             // jz entry
+    emit_bytes(code, [60, 46]);                              // cmp al, '.'
+    let not_dot2 = emit_branch(code, [15, 133]);             // jne keep
+    emit_bytes(code, [138, 70, 2]);                          // mov al, [rsi+2]
+    emit_bytes(code, [132, 192]);                            // test al, al
+    let skip_two = emit_branch(code, [15, 132]);             // jz entry
+    let keep = len(code);
+    patch_branch(code, not_dot, keep);
+    patch_branch(code, not_dot2, keep);
+    emit_bytes(code, [49, 201]);                             // xor ecx, ecx
+    let name_len = len(code);
+    emit_bytes(code, [128, 60, 14, 0]);                      // cmp byte [rsi+rcx], 0
+    let name_done = emit_branch(code, [15, 132]);            // je
+    emit_bytes(code, [72, 255, 193]);                        // inc rcx
+    let name_back = emit_branch(code, [233]);
+    patch_branch(code, name_back, name_len);
+    patch_branch(code, name_done, len(code));
+    emit_bytes(code, [76, 137, 232]);                        // mov rax, r13
+    emit_bytes(code, [72, 131, 192, 8]);                     // add rax, 8
+    emit_bytes(code, [72, 1, 200]);                          // add rax, rcx
+    emit_bytes(code, [76, 57, 240]);                         // cmp rax, r14
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2); // ja fail
+    emit_bytes(code, [73, 137, 77, 0]);                      // mov [r13], rcx
+    emit_bytes(code, [73, 141, 125, 8]);                     // lea rdi, [r13+8]
+    emit_bytes(code, [243, 164]);                            // rep movsb
+    emit_bytes(code, [77, 137, 239]);                        // mov r15, r13
+    emit_bytes(code, [73, 137, 197]);                        // mov r13, rax
+    emit_bytes(code, [72, 139, 132, 36, 8, 32, 0, 0]);       // mov rax, [rsp+8200]
+    emit_bytes(code, [76, 137, 249]);                        // mov rcx, r15
+    add_relocation(relocations, emit_branch(code, [232]), -12);    // call list_push
+    let keep_back = emit_branch(code, [233]);
+    patch_branch(code, keep_back, entry);
+    let skip_one_at = len(code);
+    patch_branch(code, skip_one, skip_one_at);
+    patch_branch(code, skip_two, skip_one_at);
+    let kept_skip_to = emit_branch(code, [233]);
+    patch_branch(code, kept_skip_to, entry);
+    let done = len(code);
+    patch_branch(code, finished, done);
+    emit_bytes(code, [72, 139, 188, 36, 0, 32, 0, 0]);       // mov rdi, [rsp+8192]
+    emit_bytes(code, [184, 3, 0, 0, 0]);                     // mov eax, 3 (close)
+    emit_bytes(code, [15, 5]);                               // syscall
+    emit_bytes(code, [72, 139, 156, 36, 8, 32, 0, 0]);       // mov rbx, [rsp+8200] (list)
+    emit_bytes(code, [76, 139, 99, 16]);                     // mov r12, [rbx+16]
+    emit_bytes(code, [76, 139, 59]);                         // mov r15, [rbx]
+    emit_bytes(code, [73, 131, 255, 2]);                     // cmp r15, 2
+    let sorted0 = emit_branch(code, [15, 130]);              // jb sorted
+    emit_bytes(code, [65, 187, 1, 0, 0, 0]);                 // mov r11d, 1
+    let outer = len(code);
+    emit_bytes(code, [77, 57, 251]);                         // cmp r11, r15
+    let sorted1 = emit_branch(code, [15, 131]);              // jae sorted
+    emit_bytes(code, [79, 139, 12, 220]);                    // mov r9, [r12+r11*8]
+    emit_bytes(code, [77, 137, 218]);                        // mov r10, r11
+    let inner = len(code);
+    emit_bytes(code, [77, 133, 210]);                        // test r10, r10
+    let to_place = emit_branch(code, [15, 132]);             // jz place
+    emit_bytes(code, [75, 139, 68, 212, 248]);               // mov rax, [r12+r10*8-8]
+    emit_bytes(code, [76, 137, 201]);                        // mov rcx, r9
+    add_relocation(relocations, emit_branch(code, [232]), -7);     // call str_cmp
+    emit_bytes(code, [72, 131, 248, 0]);                     // cmp rax, 0
+    let to_place2 = emit_branch(code, [15, 142]);            // jle place
+    emit_bytes(code, [75, 139, 68, 212, 248]);               // mov rax, [r12+r10*8-8]
+    emit_bytes(code, [75, 137, 4, 212]);                     // mov [r12+r10*8], rax
+    emit_bytes(code, [73, 255, 202]);                        // dec r10
+    let inner_back = emit_branch(code, [233]);
+    patch_branch(code, inner_back, inner);
+    let place = len(code);
+    patch_branch(code, to_place, place);
+    patch_branch(code, to_place2, place);
+    emit_bytes(code, [79, 137, 12, 220]);                    // mov [r12+r11*8], r9
+    emit_bytes(code, [73, 255, 195]);                        // inc r11
+    let outer_back = emit_branch(code, [233]);
+    patch_branch(code, outer_back, outer);
+    let sorted2 = len(code);
+    patch_branch(code, sorted0, sorted2);
+    patch_branch(code, sorted1, sorted2);
+    emit_bytes(code, [72, 139, 132, 36, 8, 32, 0, 0]);       // mov rax, [rsp+8200]
+    emit_bytes(code, [72, 129, 196, 64, 32, 0, 0]);          // add rsp, 0x2040
+    emit_bytes(code, [91]);                                  // pop rbx
+    emit_bytes(code, [195]);                                 // ret
+}
+
 // 把 UTF-8 字节编码为固定小写十六进制文本。
 fn generate_hex_encode(code: bytes, links: list) -> unit {
     emit_bytes(code, [83, 65, 84, 65, 87, 72, 137, 195, 72, 139, 11, 72, 141, 115, 8]);
@@ -7062,6 +7201,8 @@ fn nx_compile_program(program: map) -> bytes {
     emit_rand_int(code, relocations);
     let rand_bytes_entry = len(code);
     emit_rand_bytes(code, relocations);
+    let list_dir_entry = len(code);
+    emit_list_dir(code, relocations);
     let hex_encode_entry = len(code);
     generate_hex_encode(code, relocations);
     let hex_decode_entry = len(code);
@@ -7171,6 +7312,7 @@ fn nx_compile_program(program: map) -> bytes {
         else if target == -83 { offset = sha_entry; }
         else if target == -84 { offset = rand_int_entry; }
         else if target == -85 { offset = rand_bytes_entry; }
+        else if target == -86 { offset = list_dir_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;

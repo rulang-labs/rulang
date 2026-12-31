@@ -278,3 +278,37 @@ fn 自托管整数后端支持安全随机数() {
         assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "true\n8\ntrue");
     }
 }
+
+#[test]
+fn 自托管整数后端支持list_dir() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_listdir");
+    let data = dir.join("data");
+    fs::create_dir_all(data.join("cdir")).unwrap();
+    fs::write(data.join("b.txt"), "b").unwrap();
+    fs::write(data.join("a.txt"), "a").unwrap();
+    fs::write(data.join(".hidden"), "h").unwrap();
+    let target = data.to_string_lossy().replace('\\', "/");
+    let src = dir.join("input.ru");
+    let bc = dir.join("input.rubc");
+    let elf = dir.join("out.elf");
+    fs::write(&src, format!(
+        "use std::io;\nuse std::fs;\nfn main() {{\n    needs {{ std::io, std::fs }}\n    let xs = fs::list_dir(\"{}\");\n    var i = 0;\n    while i < len(xs) {{\n        println(xs[i]);\n        i = i + 1;\n    }}\n    println(\"count=\" + str(len(xs)));\n}}\n", target)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "bootstrap/native_x64/main.ru", "--", bc.to_str().unwrap(), elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&elf, fs::Permissions::from_mode(0o755)).unwrap();
+        let native = Command::new(&elf).output().unwrap();
+        let reference = Command::new(env!("CARGO_BIN_EXE_ruc"))
+            .args(["run-bc", bc.to_str().unwrap()]).output().unwrap();
+        assert!(native.status.success());
+        assert_eq!(native.stdout, reference.stdout);
+        assert_eq!(String::from_utf8_lossy(&native.stdout).trim(),
+            ".hidden\na.txt\nb.txt\ncdir\ncount=4");
+    }
+}
