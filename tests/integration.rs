@@ -3952,3 +3952,73 @@ fn Stage1远程编译与服务() {
     let _ = server1.kill();
     let _ = server1.wait();
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 静态归档链接C函数() {
+    let gcc_ok = Command::new("gcc").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+    if !gcc_ok {
+        return; // 没有 gcc 时跳过
+    }
+    let dir = root().join(".ruc").join("test").join("static_link");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("add42.c"), "int add42(int x) { return x + 42; }\n").unwrap();
+    let ok = Command::new("gcc")
+        .current_dir(&dir)
+        .args(["-c", "-O2", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-fno-ident",
+               "add42.c", "-o", "add42.o"])
+        .status().unwrap().success();
+    assert!(ok, "gcc -c failed");
+    let ok = Command::new("ar").current_dir(&dir).args(["rcs", "libadd42.a", "add42.o"]).status().unwrap().success();
+    assert!(ok, "ar failed");
+    let src = dir.join("main.ru");
+    fs::write(&src, r#"
+use std::io;
+
+extern "C" {
+    fn add42(x: int) -> int;
+}
+
+fn main() {
+    needs { std::io, ffi "add42" }
+    unsafe {
+        println(str(add42(8)));
+    }
+}
+"#).unwrap();
+    let out = dir.join("main.bin");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--static-lib", dir.join("libadd42.a").to_str().unwrap(),
+        src.to_str().unwrap(), "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "static link build failed: {}", err);
+    make_executable(&out);
+    let res = Command::new(&out).output().unwrap();
+    assert!(res.status.success(), "static linked binary failed: {:?}", res);
+    assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), "50");
+
+    // 归档里没有该符号时应报未解析错误
+    let src2 = dir.join("missing.ru");
+    fs::write(&src2, r#"
+use std::io;
+
+extern "C" {
+    fn no_such_symbol(x: int) -> int;
+}
+
+fn main() {
+    needs { std::io, ffi "x" }
+    unsafe {
+        println(str(no_such_symbol(1)));
+    }
+}
+"#).unwrap();
+    let out2 = dir.join("missing.bin");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--static-lib", dir.join("libadd42.a").to_str().unwrap(),
+        src2.to_str().unwrap(), "-o", out2.to_str().unwrap(),
+    ]);
+    assert!(!ok, "missing symbol must fail");
+    assert!(err.contains("unresolved static symbol"), "{}", err);
+}

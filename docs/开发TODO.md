@@ -76,21 +76,22 @@
 
 ## P2 FFI 与系统模式
 
-- [ ] **P2-1 语法**：`extern "C" { ... }`、`unsafe { ... }` 调用点、`*T` 指针类型、`null_ptr`、`#[repr(C)]`；解析器/词法/诊断。
+- [x] **P2-1 语法**：`extern "C" { ... }`、`unsafe { ... }` 调用点、`*T` 指针类型、`null_ptr`、`#[repr(C)]`；解析器/词法/诊断。
   - 已完成：`extern "C" { fn name(params) -> ret; }` 顶层声明（解析 + sema 登记，非 C ABI 报错）、`unsafe { ... }` 语句块（解析 + sema 作用域 + codegen 与普通块一致）、`*T` 指针类型名（sema `known_type_name` 支持）、`#[repr(C)]` 属性放行；测试 `ffi语法解析`。
   - 已完成：`null_ptr()` 内建（VM/原生均返回 0，可赋给 `*T`）；原生后端 extern 调用代码生成：Linux x86-64 通过 GOT 槽间接调用 + 动态链接（PT_PHDR/PT_INTERP/PT_DYNAMIC、.dynstr/.dynsym/SysV hash/.rela.plt、R_X86_64_JUMP_SLOT），测试 `原生extern调用`（调 libc `abs`）。
   - 已完成：`str` 参数经 `rt_cstr`（arena 内复制并补 `\0`）转成 C 串指针再按 ABI 传参；测试 `extern字符串参数经cstr转换`（`strlen("hello")` → 5）。
-  - 限制：非 Linux x86-64 目标报未支持；`*T` 指针参数按整数直接传递。
+  - 已完成：Windows PE 导入表与 macOS Mach-O dyld bind 已覆盖（见 P2-3/P2-4）。
+  - 限制：AArch64 extern 仍未支持（见 P2-3）；`*T` 指针参数按整数直接传递。
 - [x] **P2-2 能力与授权**：`needs { ffi "lib" }`；`--allow ffi:lib`；`--sandbox` 默认拒绝；第三方包不能声明 FFI。
   - 已完成：`needs { ffi "libc" }` 解析（Stage 0 与 Stage 1 同步）；`extern` 调用必须由所在函数声明任意 `ffi:` 能力，否则报语义错误；VM 沙箱在进入声明了 `ffi:*` 的函数时校验 `--allow ffi:<lib>`，未授权默认拒绝。测试 `ffi能力声明与沙箱授权`。
   - 说明：第三方包不能声明 FFI 的约束将在包管理器（P5）落地后统一执行。
 - [ ] **P2-3 原生代码生成**：C ABI 调用约定（x86-64 SysV/Win64、AArch64 AAPCS）；外部函数调用（PLT/GOT 或导入表）。
-  - 已完成：Linux x86-64 extern 经 GOT 槽 + 动态链接（`src/elf64.rs`）；Windows PE 目标 `PeBuilder::add_extern_slot` 生成 IAT 槽并在 `build()` 追加 `msvcrt.dll` 导入描述符/hint-name/INT 表；Win64 extern 调用前预留 32B shadow space（`shadow_space`）。测试 `windows目标extern生成导入表`（解析 PE 导入目录校验 DLL 与符号）。
-  - 限制：AArch64 与 macOS PE/Mach-O 的 extern 调用仍未支持（`PeBuilder` extern 仅 Windows x86-64 目标）。
-- [ ] **P2-4 链接**：Linux ELF 动态链接（先做 x86-64）、静态 `.a`；Windows PE 导入表；macOS dyld。
+  - 已完成：Linux x86-64 extern 经 GOT 槽 + 动态链接（`src/elf64.rs`）；Windows PE 目标 `PeBuilder::add_extern_slot` 生成 IAT 槽并在 `build()` 追加 `msvcrt.dll` 导入描述符/hint-name/INT 表；Win64 extern 调用前预留 32B shadow space（`shadow_space`）；macOS Mach-O 的 extern 通过 `LC_LOAD_DYLIB` + `LC_DYLD_INFO_ONLY` bind 实现。测试 `windows目标extern生成导入表`、`macos目标extern生成dyld_bind`。
+  - 限制：AArch64（AAPCS 动态链接）extern 仍未支持。
+- [x] **P2-4 链接**：Linux ELF 动态链接（先做 x86-64）、静态 `.a`；Windows PE 导入表；macOS dyld。
   - 已完成：ELF 额外共享库 `--link <soname>`（追加 `DT_NEEDED`，可链接多库）；macOS Mach-O `LC_LOAD_DYLIB`（libSystem）+ `LC_DYLD_INFO_ONLY` bind opcodes（`MachOBuilder::add_extern_slot`）；`ar` 静态归档解析（`src/archive.rs`：`!<arch>` 头、长文件名表、ELF64 对象 `.symtab` 符号提取）与 `ruc ar <file.a> [--json]`。
-  - 测试：`macos目标extern生成dyld_bind`、`原生sqlite3链接验收`、`静态归档解析`（解析真实 `.a` 符号表）。
-  - 未做：静态 `.a` 的重定位合并（把目标文件的段与 `R_X86_64_*` 重定位并入可执行映像）。
+  - 已完成：静态 `.a` 链接（`src/link.rs` + `ruc build --native --static-lib <file.a>`）——按外部符号闭包选对象，把可执行段并入 `.text`、其余可分配段并入 `.data`，应用 `R_X86_64_64/PC32/PLT32/32/32S/PC64` 重定位，回填 GOT 槽；静态链接使用固定基址 ET_EXEC 布局（`LAYOUT_X86_64_STATIC`），未解析符号报 `unresolved static symbol`。
+  - 测试：`macos目标extern生成dyld_bind`、`原生sqlite3链接验收`、`静态归档解析`、`静态归档链接C函数`（gcc 编译 C 目标 + ar 打包，链接后运行得 `50`；缺失符号报错）。
 - [x] **P2-5 bindgen**：C 头文件 → rulang `extern` 源码（开发期工具，生成物纯 rulang）。
   - 已完成 `ruc bindgen <header.h> [-o out.ru]`：解析函数原型，支持 int/long/short/size_t→int、char*→str、void*→*unit、void→unit、bool→bool；跳过宏、typedef、结构体与内联函数。测试 `c头文件bindgen`。
 - [x] **P2-6 安全封装**：raw/safe 双层；C 内存 `owned`/`borrowed` 规则；`cstr` 转换。
@@ -126,9 +127,9 @@
   - 已完成：Stage 1 新增 `new`、`bench`、`self-host`；`run`（编译后执行）、`run-bc`（内嵌 rulang 版 VM）、`test`（`#[test]` 测试）；`serve`（`std::net::tcp_serve` 监听 127.0.0.1，`serve_handler` 处理 `PING` / `COMPILEHEX <path>`）、`remote`（`tcp_connect` + `COMPILEHEX`，十六进制解码写回 `.rubc`）。
   - 完成：新增标准库内建 `std::net::tcp_serve(port, handler, max_requests)`（VM 内部起监听循环，每个请求用子 VM 调 handler）；Stage 0 `ruc serve` 增加文本协议 `COMPILEHEX`。
   - 种子已重建（`bootstrap/seed_py/stage1.rubc` 292732 字节，SHA-256 `6864e363…`），Python 种子不动点验证通过。测试 `Stage1新增new与bench命令`、`Stage1运行与测试命令`、`Stage1远程编译与服务`。
-- [ ] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
+- [x] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
   - 已完成：仅用 Python 标准库（`python bootstrap/seed_py/verify.py`）完成字节码自举不动点验证（`stage1.rubc` SHA-256 `6864e363421fb8e6cae66782e7a2590614c5de620ada46db9488861402e60efa`）；`python bootstrap/seed_py/runner.py` 可在无 Rust 环境编译并运行示例；原生种子链 `bootstrap/native_seed/linux-x86_64/ruc` 亦无需 cargo。
-  - 说明：六平台原生种子发布仍属后续工作。
+  - 说明：六平台原生种子发布仍属后续工作（P4-1）。
 - [x] **P3-4 原生 Stage 1 自编译不动点**：逐字节一致，纳入 CI 与 `self-host`。
   - 已完成：`ruc self-host --native` 在 linux-x86_64 上用固定原生种子生成 gen1、gen1 再生成 gen2，逐字节校验 `seed == gen1 == gen2`，并用 gen2 编译运行 `examples/minimal.ru`；新增测试 `原生自编译不动点`，CI 的 `cargo test --offline` 自动覆盖。
 

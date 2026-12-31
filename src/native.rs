@@ -3889,9 +3889,9 @@ fn check_target_support(bc: &Bytecode, target: Target) -> Result<(), String> {
     Ok(())
 }
 
-fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
+fn compile_with_img<I: Image, A: TargetAbi, M: MachineCode>(
     bc: &Bytecode, mut img: I, abi: A, str_limit: i64, externs: &HashMap<String, Ty>,
-) -> Result<Vec<u8>, String> {
+) -> Result<I, String> {
     let analysis = analyze_with_externs(bc, externs)?;
     let rt = RuntimeLayout::new(&mut img, &bc.consts, &bc.funcs, analysis.globals.len(), str_limit)?;
     let l = emit_runtime::<I, A, M>(&mut img, &rt, &abi);
@@ -3938,7 +3938,14 @@ fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
             .ok_or_else(|| format!("function `{}` jump target PC={} is out of bounds or not generated yet", fname, target_pc))?;
         M::patch_code(g.img.text_mut(), patch, target as i64);
     }
-    g.img.build()
+    Ok(g.img)
+}
+
+fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
+    bc: &Bytecode, img: I, abi: A, str_limit: i64, externs: &HashMap<String, Ty>,
+) -> Result<Vec<u8>, String> {
+    let img = compile_with_img::<I, A, M>(bc, img, abi, str_limit, externs)?;
+    img.build()
 }
 
 /// 把 16B IR 编译为指定平台的可直接执行字节流（零外部工具链）。
@@ -3955,6 +3962,13 @@ pub fn compile_target_with(bc: &Bytecode, target: Target, externs: &[ExternSig])
 pub fn compile_target_with_libs(
     bc: &Bytecode, target: Target, externs: &[ExternSig], libs: &[String],
 ) -> Result<Vec<u8>, String> {
+    compile_target_with_link(bc, target, externs, libs, &[])
+}
+
+/// 额外支持静态归档（`.a`）链接：把对象段并入映像并回填 GOT 槽（x86-64 Linux）。
+pub fn compile_target_with_link(
+    bc: &Bytecode, target: Target, externs: &[ExternSig], libs: &[String], archives: &[Vec<u8>],
+) -> Result<Vec<u8>, String> {
     use crate::arm64::Arm64Asm;
     use crate::x64::Asm;
     check_target_support(bc, target)?;
@@ -3969,7 +3983,15 @@ pub fn compile_target_with_libs(
             for l in libs {
                 img.add_needed(l);
             }
-            compile_with::<_, _, Asm>(bc, img, SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map)
+            if archives.is_empty() {
+                compile_with::<_, _, Asm>(bc, img, SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map)
+            } else {
+                let static_img = Elf64Builder::with_layout(crate::elf64::LAYOUT_X86_64_STATIC);
+                let mut img = compile_with_img::<Elf64Builder, SysVLinuxAbi, Asm>(
+                    bc, static_img, SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map)?;
+                crate::link::link_static(&mut img, archives)?;
+                img.build()
+            }
         }
         Target::LinuxAarch64 =>
             compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64(), SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map),

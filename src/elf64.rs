@@ -41,6 +41,17 @@ pub const LAYOUT_X86_64: ElfLayout = ElfLayout {
     image_base: 0,
 };
 
+/// 静态链接（`.a`）用固定基址 ET_EXEC：GOT 槽里写的是绝对地址，不能配合 PIE 的随机基址。
+pub const LAYOUT_X86_64_STATIC: ElfLayout = ElfLayout {
+    machine: 62,
+    align: 0x1000,
+    text_rva: 0x401000,
+    data_rva: 0x600000,
+    text_vsize: 0x1F0000,
+    et_exec: true,
+    image_base: 0x400000,
+};
+
 pub const LAYOUT_AARCH64: ElfLayout = ElfLayout {
     machine: 183,      // EM_AARCH64
     align: 0x10000,    // 兼容 64 KB 页内核
@@ -71,6 +82,8 @@ pub struct Elf64Builder {
     pub externs: Vec<(String, usize)>,
     /// 额外 `DT_NEEDED` 共享库（如 `libsqlite3.so.0`）
     pub needed: Vec<String>,
+    /// 静态链接（`.a` 归档已解析并回填 GOT 槽）：跳过动态链接表生成
+    pub statically_linked: bool,
 }
 
 impl Elf64Builder {
@@ -79,7 +92,7 @@ impl Elf64Builder {
     pub fn for_aarch64_none() -> Self { Self::with_layout(LAYOUT_AARCH64_NONE) }
 
     pub fn with_layout(layout: ElfLayout) -> Self {
-        Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, layout, externs: Vec::new(), needed: Vec::new() }
+        Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, layout, externs: Vec::new(), needed: Vec::new(), statically_linked: false }
     }
 
     pub fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> {
@@ -133,7 +146,7 @@ impl Elf64Builder {
         let mut interp_len = 0usize;
         let mut dynamic_off = 0usize;
         let mut dynamic_len = 0usize;
-        if !self.externs.is_empty() {
+        if !self.externs.is_empty() && !self.statically_linked {
             if l.machine != 62 {
                 return Err("FFI extern calls currently support only linux-x86_64".to_string());
             }

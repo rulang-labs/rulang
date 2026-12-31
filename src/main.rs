@@ -26,6 +26,7 @@ mod elf64;
 mod ir_dump;
 mod mc;
 mod lexer;
+mod link;
 mod macho;
 mod manifest;
 mod native;
@@ -320,6 +321,7 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
     };
     let mut rest: Vec<String> = Vec::new();
     let mut link_libs: Vec<String> = Vec::new();
+    let mut static_libs: Vec<Vec<u8>> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let x = &args[i];
@@ -327,6 +329,12 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
         if x == "--target" { i += 2; continue; }
         if x == "--link" || x == "-l" {
             link_libs.push(args.get(i + 1).ok_or("--link requires a library name")?.clone());
+            i += 2;
+            continue;
+        }
+        if x == "--static-lib" {
+            let p = args.get(i + 1).ok_or("--static-lib requires a path")?.clone();
+            static_libs.push(fs::read(&p).map_err(|e| format!("failed to read `{}`: {}", p, e))?);
             i += 2;
             continue;
         }
@@ -346,7 +354,7 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
     };
     let bytes = if native {
         let externs = collect_externs(file)?;
-        native::compile_target_with_libs(&bc, target, &externs, &link_libs)?
+        native::compile_target_with_link(&bc, target, &externs, &link_libs, &static_libs)?
     } else {
         bc.encode()
     };
