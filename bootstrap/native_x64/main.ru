@@ -868,6 +868,9 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 if c != 1 { panic("format_utc expects one argument"); }
                 take_type(stack, "int");
                 push(stack, "str");
+            } else if name == "cwd" || name == "std::env::cwd" {
+                if c != 0 { panic("env::cwd takes no arguments"); }
+                push(stack, "str");
             } else if name == "input" || name == "std::io::input" {
                 if c > 1 { panic("input accepts at most one prompt string"); }
                 if c == 1 { take_type(stack, "str"); }
@@ -1520,6 +1523,22 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 } else if name == "std::time::format_utc" || name == "format_utc" {
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -68);
+                    push(code, 80);
+                } else if name == "cwd" || name == "std::env::cwd" {
+                    emit_bytes(code, [72, 129, 236, 0, 16, 0, 0]);
+                    emit_bytes(code, [72, 137, 231, 190, 0, 16, 0, 0, 184, 79, 0, 0, 0, 15, 5]);
+                    emit_bytes(code, [72, 133, 192]);
+                    let bad = emit_branch(code, [15, 136]);
+                    add_relocation(relocations, bad, -2);
+                    emit_bytes(code, [72, 255, 200]);
+                    emit_bytes(code, [72, 141, 72, 8, 76, 137, 234, 72, 1, 202]);
+                    emit_bytes(code, [76, 57, 242]);
+                    let oom = emit_branch(code, [15, 135]);
+                    add_relocation(relocations, oom, -2);
+                    emit_bytes(code, [73, 137, 69, 0]);
+                    emit_bytes(code, [73, 141, 125, 8, 72, 137, 230, 72, 137, 193, 243, 164]);
+                    emit_bytes(code, [76, 137, 233, 76, 137, 235, 72, 137, 200]);
+                    emit_bytes(code, [72, 129, 196, 0, 16, 0, 0]);
                     push(code, 80);
                 } else if name == "input" || name == "std::io::input" {
                     if c == 1 {

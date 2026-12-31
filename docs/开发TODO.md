@@ -105,7 +105,8 @@
   - 已完成：Stage 1 与 native_compiler 的前端支持 `?` 与 option/result（`?` token、`OP_TRY`、option/result 内建表与返回类型、`option`/`result` 类型名与 `std::option`/`std::result` 能力名）；`tests/benchmark/t6.ru`、`t7.ru` 的 Stage 0/Stage 1 字节码逐字节一致（并入 `原生Stage1字节码与Stage0一致` 测试）。
   - 已完成：`native_compiler` 后端支持 `OP_TRY` 与 option/result 运行时（二元组 (tag,payload) 表示、some/none/ok/err/is_*/unwrap*/unwrap_or 代码生成、`?` 提前返回）；重建原生种子 `bootstrap/native_seed/linux-x86_64/ruc` + SHA256SUMS，新增测试 `原生编译器支持问号与option`。
   - 已完成：native_compiler 前端同步所有权 move 检查（`let y = x` / `y = x` / `free(x)` / `task::send` 后使用报 `use of moved value`）与 P2 FFI 前端（`extern "C"` 声明、`unsafe { ... }` 块、`*T` 指针类型、`#[repr(C)]`、`null_ptr`/`cstr`/`malloc`/`free` 内建、unsafe 外调用 extern 报错）；重建原生种子；测试 `原生编译器所有权与FFI前端`。
-  - 待做：`native_x64/main.ru` 独立后端同步；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
+  - 已完成：`native_x64` 后端补齐 `std::time::format_utc` 与 `std::env::cwd`（Pipe seed 编译并在 Debian WSL 运行验证）。
+  - 待做：native_x64 其余 std 同步；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
   - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。
   - 已完成：`std::testing::seed` 后端 no-op 支持，重建原生种子。
@@ -132,7 +133,8 @@
   - 已完成 WASM-3 基础：容器（list/map 构造、索引、读写、len、push/pop）、bytes（from_str/to_str/get/set/push/slice/len）、JSON（parse/stringify 标量与嵌套容器）、hash（fnv1a/sha256）、encoding（hex/base64 encode/decode）、fs（file_exists/read_file/write_file/append_file/read_bytes/write_bytes/list_dir/mkdir/remove 经 WASI path_open/fd_read/fd_write/path_create_directory/path_unlink_file/path_remove_directory/fd_readdir）、完整 str（len/find/contains/starts_with/ends_with/slice/split/join/replace/upper/lower/trim/chars/ord/chr）、math（abs/min/max/pow/sqrt/gcd/clamp）、time（now_ms/now_sec/sleep_ms/format_utc）与 env（get/set/cwd/all，影子表）已实现；net/task 在 wasm32-wasi 明确拒绝；测试 `wasm容器JSON哈希编码`、`wasm文件系统基础`、`wasm文件系统扩展`、`wasm字符串与数学运行时`、`wasm字符串UTF8语义`、`wasm时间与环境运行时`、`wasm拒绝网络与任务`。
   - 已完成 WASM-4：`.github/workflows/ci.yml` 新增 `wasm-wasi` job，安装 wasmtime v52.0.1 并执行 `cargo test --offline --test integration wasm`，实际运行 wasmtime 校验输出。
   - 已完成 WASM-3 UTF-8 字符语义对齐：`len`/`slice`/`chars`/`ord`/`chr` 按 Unicode 标量处理，空分隔符 `split` 与 `replace` 按字符迭代；测试 `wasm字符串UTF8语义`（`upper`/`lower`/`trim` 仍为 ASCII 语义）。
-- [ ] **P4-3** 嵌入式 E1：定长数组静态内存布局（替换 bytes 的 arena 方案）+ 索引/写入/len/越界测试。
+- [x] **P4-3** 嵌入式 E1：定长数组静态内存布局（替换 bytes 的 arena 方案）+ 索引/写入/len/越界测试。
+  - 已完成：`原生定长数组静态布局与边界检查` 覆盖静态布局、索引/写入、len 与越界检查；`examples/fixed_array.ru` 通过。
 - [ ] **P4-4** 嵌入式 E2：`#[interrupt]`、向量表、MMIO 样例与 QEMU 回归。
 - [ ] **P4-5** 嵌入式 E3：Cortex-M 与 RISC-V 后端；**E4**：BSP 源码层。
 
