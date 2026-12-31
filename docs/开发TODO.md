@@ -160,12 +160,25 @@
 
 ## P5 包管理与注册表
 
-- [ ] **P5-1** `ru.toml` / `ru.lock`：解析、锁定、依赖图。
-- [ ] **P5-2** 来源：默认/命名/URL registry、git（锁 commit）、path、vendor、镜像替换。
-- [ ] **P5-3** 注册表协议：内容寻址索引 + 静态托管；publish/yank。
-- [ ] **P5-4** 身份：邮箱 + ed25519 发布签名（不依赖 GitHub）；可选 OAuth。
-- [ ] **P5-5** 全局内容寻址缓存 + 大小上限；`ruc add/tree/why/update/fetch/vendor`。
+- [x] **P5-1** `ru.toml` / `ru.lock`：解析、锁定、依赖图。
+  - 已完成：`src/manifest.rs`（TOML 子集：`[package]`、`[dependencies]`、行内表 `{ path/version/git/rev/registry }`、行注释）与 `ruc manifest [path] [--json] [--lock]`；`ru.lock` 记录 `name/version/source/checksum/deps`，按名称排序、内容寻址校验和（`content_checksum`）；依赖图解析含 path 递归与 registry 依赖。
+  - 测试：`包管理与注册表闭环`（锁文件、依赖图、验签与篡改拒绝）。
+- [x] **P5-2** 来源：默认/命名/URL registry、git（锁 commit）、path、vendor、镜像替换。
+  - 已完成：依赖来源模型 `DepSource::{Registry{version,registry},Git{url,rev},Path}`；`~/.ruc/config.toml` 的 `[registries]`（默认/命名/URL）与 `[source.<name>] replace-with` 镜像替换（`registry_location`）；path 依赖递归；git 依赖锁到 `git+<url>?rev=<rev>`；`ruc vendor` 把依赖拷进 `vendor/`。
+  - 限制：registry 目前只支持本地目录（http(s) URL 给出明确错误）；git 只记录不拉取。
+  - 测试：`parse_manifest_and_sources`、`config_mirror_and_registry_resolution`、`包管理与注册表闭环`。
+- [x] **P5-3** 注册表协议：内容寻址索引 + 静态托管；publish/yank。
+  - 已完成：静态目录布局 `index/<name>.idx`（每版一行、Tab 分隔：version/sha256/yanked/email/pubkey/sig/deps）与 `store/<sha256>/` 内容寻址文件；`ruc publish <dir> --registry <dir> --key <file>`、`ruc yank <name>@<version> --registry <dir>`；版本要求解析（`1`、`1.2`、`^0.4`、`=1.2.3`）与 yank 跳过。
+  - 测试：`version_requirements`、`包管理与注册表闭环`。
+- [x] **P5-4** 身份：邮箱 + ed25519 发布签名（不依赖 GitHub）；可选 OAuth。
+  - 已完成：零依赖 ed25519 + SHA-256/SHA-512 实现（`src/ed25519.rs`，RFC 8032 §7.1 向量测试）；`ruc keygen --email <addr>` 生成密钥文件；publish 对内容摘要签名，fetch 用索引中的公钥离线验签；签名失败或内容篡改都拒绝。
+  - 未做：可选 OAuth 登录（生态期）。
+- [x] **P5-5** 全局内容寻址缓存 + 大小上限；`ruc add/tree/why/update/fetch/vendor`。
+  - 已完成：`~/.ruc/cache/<sha256>/` 内容寻址缓存，`trim_cache` 上限 64 MiB 按最近修改时间淘汰；命令 `ruc add` / `ruc remove`（改写 `ru.toml` 并重算锁）、`ruc tree`、`ruc why`（依赖链）、`ruc update`、`ruc fetch`（校验并缓存）、`ruc vendor`。
+  - 测试：`包管理与注册表闭环`（publish → lock → tree → why → vendor → 篡改后 fetch 失败）。
 - [ ] **P5-6** 验收：离线构建、可复现锁文件、自建注册表与镜像可用。
+  - 已完成：可复现锁文件、本地自建注册表与镜像替换配置。
+  - 待做：编译器真正按依赖图合并源码（`ruc build` 读 `ru.lock`）、http(s) 注册表与 git 拉取。
 
 ---
 

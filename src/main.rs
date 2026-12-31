@@ -20,11 +20,13 @@ mod codegen;
 mod daemon;
 mod diag;
 mod doc;
+mod ed25519;
 mod elf64;
 mod ir_dump;
 mod mc;
 mod lexer;
 mod macho;
+mod manifest;
 mod native;
 mod native_rt;
 mod opcode;
@@ -68,6 +70,14 @@ fn usage() {
     println!("  ruc bench <directory> [--threads 8]                                 benchmark parallel compilation");
     println!("  ruc new <project-name>                                              create a project");
     println!("  ruc bindgen <header.h> [-o out.ru]                                   generate extern C bindings");
+    println!("  ruc manifest [path] [--json] [--lock]                                parse ru.toml / generate ru.lock");
+    println!("  ruc add <name> [--path d|--git u --rev r|--registry n] [dir]         add a dependency and relock");
+    println!("  ruc remove <name> [dir]                                             remove a dependency and relock");
+    println!("  ruc tree [dir] / ruc why <name> [dir]                               inspect the dependency graph");
+    println!("  ruc fetch [dir] / ruc update [dir] / ruc vendor [dir]               populate cache / relock / copy deps to vendor/");
+    println!("  ruc keygen --email <addr> [-o file]                                 generate an ed25519 publishing key");
+    println!("  ruc publish <dir> --registry <dir> --key <file>                     publish a package to a registry");
+    println!("  ruc yank <name>@<version> --registry <dir>                          yank a published version");
     println!("  ruc self-host [--native]                                            verify compiler fixed point");
 }
 
@@ -98,6 +108,17 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<(), String> {
         "bench" => cmd_bench(args),
         "new" => cmd_new(args),
         "bindgen" => cmd_bindgen(args),
+        "manifest" => cmd_manifest(args),
+        "add" => cmd_add(args),
+        "remove" => cmd_remove(args),
+        "tree" => cmd_tree(args),
+        "why" => cmd_why(args),
+        "fetch" => cmd_fetch(args),
+        "update" => cmd_update(args),
+        "vendor" => cmd_vendor(args),
+        "publish" => cmd_publish(args),
+        "yank" => cmd_yank(args),
+        "keygen" => cmd_keygen(args),
         "self-host" => cmd_self_host(args),
         "targets" => cmd_targets(args),
         "spec" => cmd_spec(args),
@@ -562,6 +583,523 @@ fn cmd_bindgen(args: &[String]) -> Result<(), String> {
         print!("{}", generated);
     }
     Ok(())
+}
+
+fn project_dir(target: &str) -> PathBuf {
+    let p = Path::new(target);
+    if p.is_dir() {
+        p.to_path_buf()
+    } else {
+        p.parent().unwrap_or_else(|| Path::new(".")).to_path_buf()
+    }
+}
+
+fn cmd_manifest(args: &[String]) -> Result<(), String> {
+    let mut path: Option<String> = None;
+    let mut json = false;
+    let mut lock = false;
+    for a in args {
+        match a.as_str() {
+            "--json" => json = true,
+            "--lock" => lock = true,
+            x if x.starts_with('-') => return Err(format!("unknown manifest option `{}`", x)),
+            x => path = Some(x.to_string()),
+        }
+    }
+    let target = path.unwrap_or_else(|| ".".to_string());
+    let manifest_path = manifest::manifest_path(Path::new(&target));
+    let root = manifest::load(&manifest_path)?;
+    let dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let cfg = manifest::load_config();
+    if lock {
+        let text = manifest::lock_text(&cfg, &root, dir)?;
+        let lock_path = dir.join("ru.lock");
+        fs::write(&lock_path, text).map_err(|e| format!("failed to write `{}`: {}", lock_path.display(), e))?;
+        println!("wrote {}", lock_path.display());
+        return Ok(());
+    }
+    let packages = manifest::resolve_packages(&cfg, &root, dir, false)?;
+    if json {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut deps = Vec::new();
+        for (name, dep) in &root.dependencies {
+            let value = match dep {
+                manifest::DepSource::Registry { version, registry } => {
+                    let reg = match registry {
+                        Some(r) => format!(",\"registry\":\"{}\"", esc(r)),
+                        None => String::new(),
+                    };
+                    format!("{{\"version\":\"{}\"{}}}", esc(version), reg)
+                }
+                manifest::DepSource::Path(p) => format!("{{\"path\":\"{}\"}}", esc(p)),
+                manifest::DepSource::Git { url, rev } => format!("{{\"git\":\"{}\",\"rev\":\"{}\"}}", esc(url), esc(rev)),
+            };
+            deps.push(format!("\"{}\":{}", esc(name), value));
+        }
+        let mut pkgs = Vec::new();
+        for p in &packages {
+            pkgs.push(format!(
+                "{{\"name\":\"{}\",\"version\":\"{}\",\"source\":\"{}\",\"checksum\":\"{}\"}}",
+                esc(&p.name), esc(&p.version), esc(&p.source), esc(&p.checksum)
+            ));
+        }
+        println!("{{\"name\":\"{}\",\"version\":\"{}\",\"edition\":\"{}\",\"entry\":\"{}\",\"dependencies\":{{{}}},\"packages\":[{}]}}",
+            esc(&root.name), esc(&root.version), esc(&root.edition), esc(&root.entry), deps.join(","), pkgs.join(","));
+        return Ok(());
+    }
+    println!("name = {}", root.name);
+    println!("version = {}", root.version);
+    if !root.edition.is_empty() { println!("edition = {}", root.edition); }
+    if !root.entry.is_empty() { println!("entry = {}", root.entry); }
+    for (name, dep) in &root.dependencies {
+        match dep {
+            manifest::DepSource::Registry { version, registry } => {
+                let reg = registry.as_deref().unwrap_or("default");
+                println!("dependency {} = version {} (registry {})", name, version, reg);
+            }
+            manifest::DepSource::Path(p) => println!("dependency {} = path {}", name, p),
+            manifest::DepSource::Git { url, rev } => println!("dependency {} = git {} rev {}", name, url, rev),
+        }
+    }
+    for p in &packages {
+        println!("package {} {} [{}]", p.name, p.version, p.source);
+    }
+    Ok(())
+}
+
+fn cmd_keygen(args: &[String]) -> Result<(), String> {
+    let mut email = String::new();
+    let mut out: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--email" | "-e" => {
+                i += 1;
+                email = args.get(i).cloned().ok_or("--email needs a value")?;
+            }
+            "--out" | "-o" => {
+                i += 1;
+                out = Some(args.get(i).cloned().ok_or("--out needs a value")?);
+            }
+            x => return Err(format!("unknown keygen option `{}`", x)),
+        }
+        i += 1;
+    }
+    if email.is_empty() {
+        return Err("keygen requires --email <address>".to_string());
+    }
+    let seed = random_seed()?;
+    let pk = ed25519::public_key(&seed);
+    let path = out.unwrap_or_else(|| manifest::ruc_home().join("keys").join(format!("{}.key", email)).display().to_string());
+    if let Some(parent) = Path::new(&path).parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let text = format!("email = \"{}\"\nseed = \"{}\"\n", email, ed25519::hex(&seed));
+    fs::write(&path, text).map_err(|e| format!("failed to write `{}`: {}", path, e))?;
+    println!("key {}", path);
+    println!("email {}", email);
+    println!("public_key {}", ed25519::hex(&pk));
+    Ok(())
+}
+
+fn random_seed() -> Result<[u8; 32], String> {
+    use std::io::Read;
+    if let Ok(mut f) = fs::File::open("/dev/urandom") {
+        let mut buf = [0u8; 32];
+        f.read_exact(&mut buf).map_err(|e| e.to_string())?;
+        return Ok(buf);
+    }
+    // 无 /dev/urandom（Windows）时退化为时间 + 进程号哈希；仅用于本地开发密钥。
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut material = Vec::new();
+    material.extend_from_slice(&nanos.to_le_bytes());
+    material.extend_from_slice(&std::process::id().to_le_bytes());
+    Ok(ed25519::sha256(&material))
+}
+
+fn cmd_update(args: &[String]) -> Result<(), String> {
+    let dir = args.first().cloned().unwrap_or_else(|| ".".to_string());
+    let dir_path = Path::new(&dir);
+    let manifest_path = dir_path.join("ru.toml");
+    let root = manifest::load(&manifest_path)?;
+    let cfg = manifest::load_config();
+    let lock = manifest::lock_text(&cfg, &root, dir_path)?;
+    let lock_path = dir_path.join("ru.lock");
+    fs::write(&lock_path, &lock).map_err(|e| format!("failed to write `{}`: {}", lock_path.display(), e))?;
+    println!("updated {}", lock_path.display());
+    Ok(())
+}
+
+fn parse_key_file(path: &Path) -> Result<(String, [u8; 32]), String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("failed to read `{}`: {}", path.display(), e))?;
+    let mut email = String::new();
+    let mut seed = [0u8; 32];
+    let mut has_seed = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("email") {
+            email = v.trim().trim_start_matches('=').trim().trim_matches('"').to_string();
+        } else if let Some(v) = line.strip_prefix("seed") {
+            let hex = v.trim().trim_start_matches('=').trim().trim_matches('"');
+            let bytes = ed25519::unhex(hex).ok_or("invalid seed hex")?;
+            if bytes.len() != 32 {
+                return Err("seed must be 32 bytes".to_string());
+            }
+            seed.copy_from_slice(&bytes);
+            has_seed = true;
+        }
+    }
+    if !has_seed {
+        return Err(format!("`{}` has no seed", path.display()));
+    }
+    Ok((email, seed))
+}
+
+fn cmd_publish(args: &[String]) -> Result<(), String> {
+    let mut dir: Option<String> = None;
+    let mut registry: Option<String> = None;
+    let mut key: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--registry" => {
+                i += 1;
+                registry = Some(args.get(i).cloned().ok_or("--registry needs a value")?);
+            }
+            "--key" => {
+                i += 1;
+                key = Some(args.get(i).cloned().ok_or("--key needs a value")?);
+            }
+            x if x.starts_with('-') => return Err(format!("unknown publish option `{}`", x)),
+            x => dir = Some(x.to_string()),
+        }
+        i += 1;
+    }
+    let dir = dir.unwrap_or_else(|| ".".to_string());
+    let registry = registry.ok_or("publish requires --registry <directory>")?;
+    let key = key.ok_or("publish requires --key <keyfile>")?;
+    let manifest_path = Path::new(&dir).join("ru.toml");
+    let m = manifest::load(&manifest_path)?;
+    let checksum = manifest::content_checksum(Path::new(&dir))?;
+    let mut deps = Vec::new();
+    for (name, src) in &m.dependencies {
+        if let manifest::DepSource::Registry { version, .. } = src {
+            deps.push((name.clone(), version.clone()));
+        }
+    }
+    let (email, seed) = parse_key_file(Path::new(&key))?;
+    let pk = ed25519::public_key(&seed);
+    let digest = ed25519::unhex(&checksum).ok_or("invalid checksum")?;
+    let sig = ed25519::sign(&seed, &digest);
+    let reg_dir = Path::new(&registry);
+    let store_dest = reg_dir.join("store").join(&checksum);
+    if !store_dest.exists() {
+        fs::create_dir_all(&store_dest).map_err(|e| e.to_string())?;
+        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == ".git" || name == "target" || name == ".ruc" || name == "ru.lock" {
+                continue;
+            }
+            let src = entry.path();
+            let dst = store_dest.join(&name);
+            if src.is_dir() {
+                copy_dir_all(&src, &dst)?;
+            } else {
+                fs::copy(&src, &dst).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    let mut entries = manifest::read_index(reg_dir, &m.name).unwrap_or_default();
+    entries.retain(|e| e.version != m.version);
+    entries.push(manifest::IndexEntry {
+        version: m.version.clone(),
+        sha256: checksum.clone(),
+        yanked: false,
+        email,
+        pubkey: ed25519::hex(&pk),
+        sig: ed25519::hex(&sig),
+        deps,
+    });
+    manifest::write_index(reg_dir, &m.name, &entries)?;
+    println!("published {} {} sha256:{}", m.name, m.version, checksum);
+    Ok(())
+}
+
+fn copy_dir_all(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
+        let p = entry.path();
+        let dst = to.join(entry.file_name());
+        if p.is_dir() {
+            copy_dir_all(&p, &dst)?;
+        } else {
+            fs::copy(&p, &dst).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn cmd_yank(args: &[String]) -> Result<(), String> {
+    let mut spec: Option<String> = None;
+    let mut registry: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--registry" => {
+                i += 1;
+                registry = Some(args.get(i).cloned().ok_or("--registry needs a value")?);
+            }
+            x if x.starts_with('-') => return Err(format!("unknown yank option `{}`", x)),
+            x => spec = Some(x.to_string()),
+        }
+        i += 1;
+    }
+    let spec = spec.ok_or("yank requires <name>@<version>")?;
+    let registry = registry.ok_or("yank requires --registry <directory>")?;
+    let mut it = spec.splitn(2, '@');
+    let name = it.next().unwrap_or("");
+    let version = it.next().ok_or("expected <name>@<version>")?;
+    let reg_dir = Path::new(&registry);
+    let mut entries = manifest::read_index(reg_dir, name)?;
+    let mut found = false;
+    for e in entries.iter_mut() {
+        if e.version == version {
+            e.yanked = true;
+            found = true;
+        }
+    }
+    if !found {
+        return Err(format!("`{}` version `{}` not found in registry", name, version));
+    }
+    manifest::write_index(reg_dir, name, &entries)?;
+    println!("yanked {}@{}", name, version);
+    Ok(())
+}
+
+fn cmd_tree(args: &[String]) -> Result<(), String> {
+    let dir = args.first().cloned().unwrap_or_else(|| ".".to_string());
+    let manifest_path = Path::new(&dir).join("ru.toml");
+    let root = manifest::load(&manifest_path)?;
+    let cfg = manifest::load_config();
+    let packages = manifest::resolve_packages(&cfg, &root, Path::new(&dir), false)?;
+    println!("{} {} [root]", root.name, root.version);
+    for p in &packages {
+        if p.source == "path:." && p.name == root.name {
+            continue;
+        }
+        println!("  {} {} [{}]", p.name, p.version, p.source);
+        if !p.deps.is_empty() {
+            println!("    deps: {}", p.deps.join(", "));
+        }
+    }
+    Ok(())
+}
+
+fn cmd_why(args: &[String]) -> Result<(), String> {
+    let name = args.first().cloned().ok_or("why requires <package>")?;
+    let dir = args.get(1).cloned().unwrap_or_else(|| ".".to_string());
+    let manifest_path = Path::new(&dir).join("ru.toml");
+    let root = manifest::load(&manifest_path)?;
+    let cfg = manifest::load_config();
+    let packages = manifest::resolve_packages(&cfg, &root, Path::new(&dir), false)?;
+    let mut edges: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    edges.insert(root.name.clone(), root.dependencies.keys().cloned().collect());
+    for p in &packages {
+        edges.insert(p.name.clone(), p.deps.clone());
+    }
+    // BFS 找从根到目标的路径
+    let mut queue: std::collections::VecDeque<(String, Vec<String>)> = std::collections::VecDeque::new();
+    queue.push_back((root.name.clone(), vec![root.name.clone()]));
+    let mut visited: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    while let Some((cur, path)) = queue.pop_front() {
+        if cur == name {
+            println!("{}", path.join(" -> "));
+            return Ok(());
+        }
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        if let Some(next) = edges.get(&cur) {
+            for n in next {
+                let mut p = path.clone();
+                p.push(n.clone());
+                queue.push_back((n.clone(), p));
+            }
+        }
+    }
+    Err(format!("package `{}` is not in the dependency graph", name))
+}
+
+fn cmd_fetch(args: &[String]) -> Result<(), String> {
+    let dir = args.first().cloned().unwrap_or_else(|| ".".to_string());
+    let manifest_path = Path::new(&dir).join("ru.toml");
+    let root = manifest::load(&manifest_path)?;
+    let cfg = manifest::load_config();
+    let packages = manifest::resolve_packages(&cfg, &root, Path::new(&dir), true)?;
+    println!("fetched {} packages (cache {} bytes)", packages.len(), manifest::cache_size_bytes());
+    Ok(())
+}
+
+fn cmd_vendor(args: &[String]) -> Result<(), String> {
+    let dir = args.first().cloned().unwrap_or_else(|| ".".to_string());
+    let root_dir = Path::new(&dir);
+    let manifest_path = root_dir.join("ru.toml");
+    let root = manifest::load(&manifest_path)?;
+    let cfg = manifest::load_config();
+    let packages = manifest::resolve_packages(&cfg, &root, root_dir, true)?;
+    let vendor_dir = root_dir.join("vendor");
+    let mut count = 0;
+    for p in &packages {
+        if p.source == "path:." {
+            continue;
+        }
+        let dest = vendor_dir.join(&p.name);
+        if let Some(rel) = p.source.strip_prefix("path:") {
+            let src = root_dir.join(rel);
+            if src.is_dir() {
+                copy_dir_all(&src, &dest)?;
+                count += 1;
+            }
+        } else if let Some(sha) = p.checksum.strip_prefix("sha256:") {
+            let src = manifest::cache_dir().join(sha);
+            if src.is_dir() {
+                copy_dir_all(&src, &dest)?;
+                count += 1;
+            }
+        }
+    }
+    println!("vendored {} packages into {}", count, vendor_dir.display());
+    Ok(())
+}
+
+fn cmd_add(args: &[String]) -> Result<(), String> {
+    let mut name: Option<String> = None;
+    let mut version: Option<String> = None;
+    let mut path: Option<String> = None;
+    let mut git: Option<String> = None;
+    let mut rev: Option<String> = None;
+    let mut registry: Option<String> = None;
+    let mut dir: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--version" | "-v" => {
+                i += 1;
+                version = Some(args.get(i).cloned().ok_or("--version needs a value")?);
+            }
+            "--path" => {
+                i += 1;
+                path = Some(args.get(i).cloned().ok_or("--path needs a value")?);
+            }
+            "--git" => {
+                i += 1;
+                git = Some(args.get(i).cloned().ok_or("--git needs a value")?);
+            }
+            "--rev" => {
+                i += 1;
+                rev = Some(args.get(i).cloned().ok_or("--rev needs a value")?);
+            }
+            "--registry" => {
+                i += 1;
+                registry = Some(args.get(i).cloned().ok_or("--registry needs a value")?);
+            }
+            x if x.starts_with('-') => return Err(format!("unknown add option `{}`", x)),
+            x => {
+                if name.is_none() {
+                    name = Some(x.to_string());
+                } else {
+                    dir = Some(x.to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+    let name = name.ok_or("add requires <name>")?;
+    let dir = dir.unwrap_or_else(|| ".".to_string());
+    let manifest_path = Path::new(&dir).join("ru.toml");
+    let text = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("failed to read `{}`: {}", manifest_path.display(), e))?;
+    let entry = if let Some(p) = &path {
+        format!("{} = {{ path = \"{}\" }}", name, p)
+    } else if let Some(g) = &git {
+        let r = rev.clone().unwrap_or_else(|| "main".to_string());
+        format!("{} = {{ git = \"{}\", rev = \"{}\" }}", name, g, r)
+    } else {
+        let v = version.clone().unwrap_or_else(|| "*".to_string());
+        match &registry {
+            Some(r) => format!("{} = {{ version = \"{}\", registry = \"{}\" }}", name, v, r),
+            None => format!("{} = \"{}\"", name, v),
+        }
+    };
+    let new_text = set_dependency_line(&text, &name, Some(&entry));
+    fs::write(&manifest_path, new_text).map_err(|e| e.to_string())?;
+    println!("added {}", entry);
+    let root = manifest::load(&manifest_path)?;
+    let cfg = manifest::load_config();
+    let lock = manifest::lock_text(&cfg, &root, Path::new(&dir))?;
+    fs::write(Path::new(&dir).join("ru.lock"), lock).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn cmd_remove(args: &[String]) -> Result<(), String> {
+    let name = args.first().cloned().ok_or("remove requires <name>")?;
+    let dir = args.get(1).cloned().unwrap_or_else(|| ".".to_string());
+    let manifest_path = Path::new(&dir).join("ru.toml");
+    let text = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("failed to read `{}`: {}", manifest_path.display(), e))?;
+    let new_text = set_dependency_line(&text, &name, None);
+    fs::write(&manifest_path, new_text).map_err(|e| e.to_string())?;
+    println!("removed {}", name);
+    let root = manifest::load(&manifest_path)?;
+    let cfg = manifest::load_config();
+    let lock = manifest::lock_text(&cfg, &root, Path::new(&dir))?;
+    fs::write(Path::new(&dir).join("ru.lock"), lock).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 在 ru.toml 文本里替换/删除 `[dependencies]` 下的某个依赖行。
+fn set_dependency_line(text: &str, name: &str, entry: Option<&str>) -> String {
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let mut in_deps = false;
+    let mut deps_idx: Option<usize> = None;
+    let mut insert_at: Option<usize> = None;
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            in_deps = t == "[dependencies]";
+            if in_deps {
+                deps_idx = Some(i);
+            }
+            continue;
+        }
+        if in_deps && t.starts_with(name) && t[name.len()..].trim_start().starts_with('=') {
+            insert_at = Some(i);
+        }
+    }
+    match entry {
+        Some(e) => {
+            if let Some(i) = insert_at {
+                lines[i] = e.to_string();
+            } else if let Some(i) = deps_idx {
+                lines.insert(i + 1, e.to_string());
+            } else {
+                lines.push(String::new());
+                lines.push("[dependencies]".to_string());
+                lines.push(e.to_string());
+            }
+        }
+        None => {
+            if let Some(i) = insert_at {
+                lines.remove(i);
+            }
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
 }
 
 fn cmd_self_host(args: &[String]) -> Result<(), String> {

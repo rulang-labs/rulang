@@ -3540,3 +3540,91 @@ fn main() {
     assert!(ok, "{}", err);
     assert!(out.contains("5"), "{}", out);
 }
+
+fn run_cli_env(args: &[&str], envs: &[(&str, &str)]) -> (bool, String, String) {
+    let mut cmd = Command::new(bin());
+    cmd.current_dir(root());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let out = cmd.args(args).output().expect("cannot start ruc");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+#[test]
+fn 包管理与注册表闭环() {
+    let base = root().join(".ruc").join("test").join("pm");
+    let _ = fs::remove_dir_all(&base);
+    let lib = base.join("lib");
+    let app = base.join("app");
+    let reg = base.join("reg");
+    let home = base.join("home");
+    fs::create_dir_all(&lib).unwrap();
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&reg).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(lib.join("ru.toml"), "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::write(lib.join("lib.ru"), "fn answer() -> int { return 42; }\n").unwrap();
+    fs::write(
+        app.join("ru.toml"),
+        "[package]\nname = \"app\"\nversion = \"1.0.0\"\n\n[dependencies]\nlib = \"0.1\"\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join("config.toml"),
+        format!("[registries]\ndefault = {{ url = \"{}\" }}\n", reg.display()),
+    )
+    .unwrap();
+    let home_str = home.to_str().unwrap();
+    let env = [("RUC_HOME", home_str)];
+
+    let key = base.join("key.txt");
+    let (ok, out, err) = run_cli_env(&["keygen", "--email", "dev@example.com", "--out", key.to_str().unwrap()], &env);
+    assert!(ok, "keygen failed: {}", err);
+    assert!(out.contains("public_key"), "{}", out);
+
+    let (ok, out, err) = run_cli_env(
+        &["publish", lib.to_str().unwrap(), "--registry", reg.to_str().unwrap(), "--key", key.to_str().unwrap()],
+        &env,
+    );
+    assert!(ok, "publish failed: {}", err);
+    assert!(out.contains("published lib 0.1.0"), "{}", out);
+
+    let index = fs::read_to_string(reg.join("index").join("lib.idx")).unwrap();
+    assert!(index.contains("dev@example.com"), "signed index must record identity: {}", index);
+    let sig_field: Vec<&str> = index.trim_end_matches('\n').split('\t').collect();
+    assert_eq!(sig_field.len(), 7, "index line must be tab-separated: {}", index);
+    assert_eq!(sig_field[5].len(), 128, "ed25519 signature must be 128 hex chars");
+
+    let (ok, out, err) = run_cli_env(&["manifest", app.to_str().unwrap(), "--lock"], &env);
+    assert!(ok, "lock failed: {}", err);
+    assert!(out.contains("ru.lock"), "{}", out);
+    let lock = fs::read_to_string(app.join("ru.lock")).unwrap();
+    assert!(lock.contains("name = \"lib\""), "{}", lock);
+    assert!(lock.contains("source = \"registry+"), "{}", lock);
+    assert!(lock.contains(&format!("sha256:{}", sig_field[1])), "{}", lock);
+
+    let (ok, out, err) = run_cli_env(&["tree", app.to_str().unwrap()], &env);
+    assert!(ok, "tree failed: {}", err);
+    assert!(out.contains("lib 0.1.0"), "{}", out);
+
+    let (ok, out, err) = run_cli_env(&["why", "lib", app.to_str().unwrap()], &env);
+    assert!(ok, "why failed: {}", err);
+    assert!(out.trim() == "app -> lib", "{}", out);
+
+    let (ok, out, err) = run_cli_env(&["vendor", app.to_str().unwrap()], &env);
+    assert!(ok, "vendor failed: {}", err);
+    assert!(out.contains("vendored 1"), "{}", out);
+    assert!(app.join("vendor").join("lib").join("lib.ru").is_file());
+
+    // 篡改注册表内容后 fetch 必须失败（内容寻址 + 签名校验）
+    let store_file = reg.join("store").join(sig_field[1]).join("lib.ru");
+    fs::write(&store_file, "fn answer() -> int { return 7; }\n").unwrap();
+    let (ok, _, err) = run_cli_env(&["fetch", app.to_str().unwrap()], &env);
+    assert!(!ok, "tampered content must be rejected");
+    assert!(err.contains("checksum mismatch"), "{}", err);
+}
