@@ -399,3 +399,57 @@ fn main() {
             "3\nint\nstr\nbool\n1\ntwo\ntrue\nint\nx");
     }
 }
+
+#[test]
+fn 自托管整数后端支持动态any算术与比较() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_dynop");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    let bc = dir.join("input.rubc");
+    let elf = dir.join("out.elf");
+    fs::write(&src, r#"use std::io;
+fn main() {
+    needs { std::io }
+    let xs = [];
+    push(xs, 9);
+    push(xs, 4);
+    push(xs, "ab");
+    push(xs, "cd");
+    let a = xs[0];
+    let b = xs[1];
+    println(str(a + b));
+    println(str(a - b));
+    println(str(a * b));
+    println(str(a / b));
+    println(str(a % b));
+    println(str(a == b));
+    println(str(a > b));
+    println(str(a <= b));
+    let s = xs[2];
+    let t = xs[3];
+    println(str(s + t));
+    println(str(s < t));
+    println(str(s == t));
+    let c = xs[0] + xs[1];
+    println(str(c));
+}
+"#).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "bootstrap/native_x64/main.ru", "--", bc.to_str().unwrap(), elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&elf, fs::Permissions::from_mode(0o755)).unwrap();
+        let native = Command::new(&elf).output().unwrap();
+        let reference = Command::new(env!("CARGO_BIN_EXE_ruc"))
+            .args(["run-bc", bc.to_str().unwrap()]).output().unwrap();
+        assert!(native.status.success());
+        assert_eq!(native.stdout, reference.stdout);
+        assert_eq!(String::from_utf8_lossy(&native.stdout).trim(),
+            "13\n5\n36\n2\n1\nfalse\ntrue\nfalse\nabcd\ntrue\nfalse\n13");
+    }
+}

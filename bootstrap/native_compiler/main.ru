@@ -2974,31 +2974,54 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
         else if op == 8 {
             let right = take_type(stack, "any");
             let left = take_type(stack, "any");
-            if left == "str" || right == "str" {
+            if left == "any" || right == "any" {
+                push(stack, "any");
+            } else if left == "str" || right == "str" {
                 if (left != "str" && left != "int" && left != "bool" && !starts_with(left, "@"))
                     || (right != "str" && right != "int" && right != "bool" && !starts_with(right, "@")) {
                     panic("string concatenation does not support " + left + " and " + right + ", at " + merge_context);
                 }
                 push(stack, "str");
             } else {
-                if left != "int" || right != "int" { panic("addition requires int"); }
+                merge_types(left, "int");
+                merge_types(right, "int");
                 push(stack, "int");
             }
         }
         else if op >= 9 && op <= 12 {
-            take_type(stack, "int"); take_type(stack, "int"); push(stack, "int");
+            let right = take_type(stack, "any");
+            let left = take_type(stack, "any");
+            if left == "any" || right == "any" { push(stack, "any"); }
+            else {
+                merge_types(left, "int");
+                merge_types(right, "int");
+                push(stack, "int");
+            }
         }
-        else if op == 13 { take_type(stack, "int"); push(stack, "int"); }
+        else if op == 13 {
+            let operand = take_type(stack, "any");
+            if operand == "any" { push(stack, "any"); }
+            else { push(stack, "int"); }
+        }
         else if op == 14 || op == 15 {
             let right = take_type(stack, "any");
-            take_type(stack, right);
-            if right != "int" && right != "bool" && right != "str" { panic("native backend does not support comparison: " + right + ", at " + merge_context); }
-            push(stack, "bool");
+            let left = take_type(stack, "any");
+            if left == "any" || right == "any" { push(stack, "bool"); }
+            else {
+                if right != "int" && right != "bool" && right != "str" && !starts_with(right, "@") { panic("native backend does not support comparison: " + right + ", at " + merge_context); }
+                merge_types(left, right);
+                push(stack, "bool");
+            }
         }
         else if op >= 16 && op <= 19 {
             let right = take_type(stack, "any");
-            if right != "int" && right != "str" { panic("ordered comparison requires int or str"); }
-            take_type(stack, right); push(stack, "bool");
+            let left = take_type(stack, "any");
+            if left == "any" || right == "any" { push(stack, "bool"); }
+            else {
+                if right != "int" && right != "str" && !starts_with(right, "@") { panic("ordered comparison requires int or str"); }
+                merge_types(left, right);
+                push(stack, "bool");
+            }
         }
         else if op == 20 { take_type(stack, "bool"); push(stack, "bool"); }
         else if op == 21 {
@@ -3472,7 +3495,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
         else if op == 28 {
             let return_kind = take_type(stack, "any");
             if len(stack) != 0 { panic("operand stack is unbalanced at return"); }
-            if return_type != "" { return_type = merge_types(return_type, return_kind); }
+            if return_type != "" { return_type = merge_element_types(return_type, return_kind); }
             else { return_type = return_kind; }
             continue;
         }
@@ -3860,8 +3883,18 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 push(code, 80);
             }
             else if op >= 8 && op <= 12 {
+                let type_stack = normalize_stack(get(reachable, str(pc)));
+                let lhs_kind = get(type_stack, len(type_stack) - 2);
+                let rhs_kind = get(type_stack, len(type_stack) - 1);
                 emit_bytes(code, [89, 88]); // pop rcx，pop rax
-                if op == 8 { emit_bytes(code, [72, 1, 200]); emit_overflow_check(code, relocations); }
+                if lhs_kind == "any" || rhs_kind == "any" {
+                    var target = -89;
+                    if op == 9 { target = -90; }
+                    else if op == 10 { target = -91; }
+                    else if op == 11 { target = -92; }
+                    else if op == 12 { target = -93; }
+                    add_relocation(relocations, emit_branch(code, [232]), target);
+                } else if op == 8 { emit_bytes(code, [72, 1, 200]); emit_overflow_check(code, relocations); }
                 else if op == 9 { emit_bytes(code, [72, 41, 200]); emit_overflow_check(code, relocations); }
                 else if op == 10 { emit_bytes(code, [72, 15, 175, 193]); emit_overflow_check(code, relocations); }
                 else {
@@ -3885,18 +3918,27 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
             }
             else if op >= 14 && op <= 19 {
                 let type_stack = normalize_stack(get(reachable, str(pc)));
-                if get(type_stack, len(type_stack) - 1) == "str" {
-                    emit_bytes(code, [89, 88]);
-                    add_relocation(relocations, emit_branch(code, [232]), -7);
-                    emit_bytes(code, [72, 133, 192]);
-                } else { emit_bytes(code, [89, 88, 72, 57, 200]); }
+                let lhs_kind = get(type_stack, len(type_stack) - 2);
+                let rhs_kind = get(type_stack, len(type_stack) - 1);
                 var cc = 148;
                 if op == 15 { cc = 149; }
                 if op == 16 { cc = 156; }
                 if op == 17 { cc = 158; }
                 if op == 18 { cc = 159; }
                 if op == 19 { cc = 157; }
-                emit_bytes(code, [15, cc, 192, 15, 182, 192, 80]); // setcc al，零扩展
+                if lhs_kind == "any" || rhs_kind == "any" {
+                    emit_bytes(code, [89, 88]);
+                    add_relocation(relocations, emit_branch(code, [232]), -94);
+                    emit_bytes(code, [72, 131, 248, 0]); // cmp rax, 0
+                    emit_bytes(code, [15, cc, 192, 15, 182, 192, 80]);
+                } else {
+                    if get(type_stack, len(type_stack) - 1) == "str" {
+                        emit_bytes(code, [89, 88]);
+                        add_relocation(relocations, emit_branch(code, [232]), -7);
+                        emit_bytes(code, [72, 133, 192]);
+                    } else { emit_bytes(code, [89, 88, 72, 57, 200]); }
+                    emit_bytes(code, [15, cc, 192, 15, 182, 192, 80]); // setcc al，零扩展
+                }
             }
             else if op == 20 { emit_bytes(code, [88, 72, 133, 192, 15, 148, 192, 15, 182, 192, 80]); }
             else if op == 24 { push(jump, [emit_branch(code, [233]), b]); }
@@ -3911,17 +3953,18 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     let target = get(index_table, name);
                     let call_types = normalize_stack(get(reachable, str(pc)));
                     let formal_types = signature_param_types(signatures, target);
-                    var box_index = c;
-                    while box_index > 0 {
-                        box_index = box_index - 1;
+                    var box_index = 0;
+                    while box_index < c {
                         let actual_kind = get(call_types, len(call_types) - c + box_index);
                         if get(formal_types, box_index) == "any" && actual_kind != "any" {
-                            push(code, 88);                       // 弹出实参
-                            emit_bytes(code, [72, 199, 193]);     // mov rcx, 标签
+                            let offset = (c - 1 - box_index) * 8;
+                            emit_bytes(code, [72, 139, 68, 36, offset]);   // mov rax, [rsp+offset]
+                            emit_bytes(code, [72, 199, 193]);              // mov rcx, 标签
                             write_integer(code, any_tag_for(actual_kind), 4);
                             add_relocation(relocations, emit_branch(code, [232]), -72);
-                            push(code, 80);                       // 压回装箱后的 any
+                            emit_bytes(code, [72, 137, 68, 36, offset]);   // mov [rsp+offset], rax
                         }
+                        box_index = box_index + 1;
                     }
                     add_relocation(relocations, emit_branch(code, [232]), target);
                     emit_bytes(code, [72, 129, 196]);
@@ -6070,6 +6113,90 @@ fn emit_any_len(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 139, 2, 72, 209, 232, 195]);               // mov rax,[rdx]; shr rax,1; ret
 }
 
+// 动态 any 算术：入参 rax=左盒，rcx=右盒，返回 rax=结果盒。
+// op: 8=加 9=减 10=乘 11=除 12=取模；加号支持字符串拼接。
+fn emit_any_arith(code: bytes, relocations: list, op: int) -> unit {
+    emit_bytes(code, [72, 131, 56, 0]);              // cmp qword [rax], 0
+    let not_int = emit_branch(code, [15, 133]);      // jne
+    emit_bytes(code, [72, 131, 57, 0]);              // cmp qword [rcx], 0
+    let not_int2 = emit_branch(code, [15, 133]);
+    emit_bytes(code, [72, 139, 64, 8]);              // mov rax, [rax+8]
+    emit_bytes(code, [72, 139, 73, 8]);              // mov rcx, [rcx+8]
+    if op == 8 {
+        emit_bytes(code, [72, 1, 200]);
+        emit_overflow_check(code, relocations);
+    } else if op == 9 {
+        emit_bytes(code, [72, 41, 200]);
+        emit_overflow_check(code, relocations);
+    } else if op == 10 {
+        emit_bytes(code, [72, 15, 175, 193]);
+        emit_overflow_check(code, relocations);
+    } else {
+        emit_bytes(code, [72, 133, 201]);            // test rcx, rcx
+        add_relocation(relocations, emit_branch(code, [15, 132]), -2);
+        emit_bytes(code, [72, 131, 249, 255]);       // cmp rcx, -1
+        let normal = emit_branch(code, [15, 133]);
+        emit_bytes(code, [72, 186]);
+        write_integer(code, -9223372036854775807 - 1, 8);
+        emit_bytes(code, [72, 57, 208]);
+        add_relocation(relocations, emit_branch(code, [15, 132]), -2);
+        patch_branch(code, normal, len(code));
+        emit_bytes(code, [72, 153, 72, 247, 249]);   // cqo; idiv rcx
+        if op == 12 { emit_bytes(code, [72, 137, 208]); }
+    }
+    emit_bytes(code, [49, 201]);                     // xor ecx, ecx (int 标签)
+    add_relocation(relocations, emit_branch(code, [232]), -72);   // any_box
+    emit_bytes(code, [195]);                         // ret
+    patch_branch(code, not_int, len(code));
+    patch_branch(code, not_int2, len(code));
+    if op == 8 {
+        emit_bytes(code, [81]);                      // push rcx（右盒）
+        add_relocation(relocations, emit_branch(code, [232]), -73);   // any_to_str(左)
+        emit_bytes(code, [80]);                      // push rax（左串）
+        emit_bytes(code, [72, 139, 68, 36, 8]);      // mov rax, [rsp+8]（右盒）
+        add_relocation(relocations, emit_branch(code, [232]), -73);   // any_to_str(右)
+        emit_bytes(code, [72, 137, 193]);            // mov rcx, rax（右串）
+        emit_bytes(code, [88]);                      // pop rax（左串）
+        emit_bytes(code, [72, 131, 196, 8]);         // add rsp, 8
+        add_relocation(relocations, emit_branch(code, [232]), -5);    // concat
+        emit_bytes(code, [185, 2, 0, 0, 0]);         // mov ecx, 2 (str 标签)
+        add_relocation(relocations, emit_branch(code, [232]), -72);   // any_box
+        emit_bytes(code, [195]);
+    } else {
+        add_relocation(relocations, emit_branch(code, [233]), -2);    // jmp fail
+    }
+}
+
+// 动态 any 比较：入参 rax=左盒，rcx=右盒；返回 rax ∈ {-1,0,1}。
+fn emit_any_cmp_ord(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 139, 16]);                 // mov rdx, [rax]（标签）
+    emit_bytes(code, [76, 139, 1]);                  // mov r8, [rcx]
+    emit_bytes(code, [72, 131, 250, 1]);             // cmp rdx, 1
+    let not_num1 = emit_branch(code, [15, 135]);     // ja str 路径
+    emit_bytes(code, [73, 131, 248, 1]);             // cmp r8, 1
+    let not_num2 = emit_branch(code, [15, 135]);
+    emit_bytes(code, [72, 139, 64, 8]);              // mov rax, [rax+8]
+    emit_bytes(code, [72, 139, 73, 8]);              // mov rcx, [rcx+8]
+    emit_bytes(code, [72, 57, 200]);                 // cmp rax, rcx
+    emit_bytes(code, [186, 0, 0, 0, 0]);             // mov edx, 0（不改标志位）
+    emit_bytes(code, [15, 159, 194]);                // setg dl
+    emit_bytes(code, [65, 185, 0, 0, 0, 0]);         // mov r9d, 0
+    emit_bytes(code, [65, 15, 156, 193]);            // setl r9b
+    emit_bytes(code, [72, 137, 208]);                // mov rax, rdx
+    emit_bytes(code, [76, 41, 200]);                 // sub rax, r9
+    emit_bytes(code, [195]);                         // ret
+    patch_branch(code, not_num1, len(code));
+    patch_branch(code, not_num2, len(code));
+    emit_bytes(code, [72, 131, 250, 2]);             // cmp rdx, 2 (str)
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [73, 131, 248, 2]);
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [72, 139, 64, 8]);
+    emit_bytes(code, [72, 139, 73, 8]);
+    add_relocation(relocations, emit_branch(code, [232]), -7);     // str_cmp
+    emit_bytes(code, [195]);
+}
+
 // 协作式确定性任务：spawn 入队，join/wait_all/recv 按需执行。
 fn emit_task_chan(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [49, 192]);                                     // xor eax,eax
@@ -8110,6 +8237,18 @@ fn nx_compile_program(program: map) -> bytes {
     emit_any_type_of(code, relocations);
     let any_len_entry = len(code);
     emit_any_len(code, relocations);
+    let any_add_entry = len(code);
+    emit_any_arith(code, relocations, 8);
+    let any_sub_entry = len(code);
+    emit_any_arith(code, relocations, 9);
+    let any_mul_entry = len(code);
+    emit_any_arith(code, relocations, 10);
+    let any_div_entry = len(code);
+    emit_any_arith(code, relocations, 11);
+    let any_mod_entry = len(code);
+    emit_any_arith(code, relocations, 12);
+    let any_cmp_entry = len(code);
+    emit_any_cmp_ord(code, relocations);
     let task_run_entry = len(code);
     emit_task_run(code, relocations, len(global_slots));
     let task_wait_entry = len(code);
@@ -8194,6 +8333,12 @@ fn nx_compile_program(program: map) -> bytes {
         else if target == -86 { offset = list_dir_entry; }
         else if target == -87 { offset = json_parse_entry; }
         else if target == -88 { offset = json_stringify_entry; }
+        else if target == -89 { offset = any_add_entry; }
+        else if target == -90 { offset = any_sub_entry; }
+        else if target == -91 { offset = any_mul_entry; }
+        else if target == -92 { offset = any_div_entry; }
+        else if target == -93 { offset = any_mod_entry; }
+        else if target == -94 { offset = any_cmp_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
