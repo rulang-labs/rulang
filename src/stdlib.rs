@@ -304,8 +304,8 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::str::len" => Ok(Value::Int(match &a[0] {
             Value::Str(s) => s.chars().count() as i64,
             Value::Bytes(b) => crate::arena::with_bytes(*b, |v| v.len() as i64),
-            Value::List(l) => l.borrow().len() as i64,
-            Value::Map(m) => m.borrow().len() as i64,
+            Value::List(l) => crate::arena::with_list(*l, |v| v.len() as i64),
+            Value::Map(m) => crate::arena::with_map(*m, |v| v.len() as i64),
             other => return Err(format!("`{}` does not support len()", other.type_name())),
         })),
         "std::str::split" => {
@@ -321,7 +321,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::str::join" => {
             let sep = a[1].as_str()?;
             let items = match &a[0] {
-                Value::List(l) => l.borrow().iter().map(|v| v.to_display()).collect::<Vec<_>>(),
+                Value::List(l) => crate::arena::with_list(*l, |v| v.iter().map(|x| x.to_display()).collect::<Vec<_>>()),
                 other => return Err(format!("join expects a list as its first argument, got `{}`", other.type_name())),
             };
             Ok(Value::str(items.join(&sep)))
@@ -331,8 +331,8 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let s = a[0].as_str()?;
             let sub = a[1].as_str()?;
             let ok = match &a[0] {
-                Value::List(l) => l.borrow().iter().any(|v| v.value_eq(&a[1])),
-                Value::Map(m) => a[1].with_key(|k| m.borrow().contains_key(k)),
+                Value::List(l) => crate::arena::with_list(*l, |v| v.iter().any(|x| x.value_eq(&a[1]))),
+                Value::Map(m) => a[1].with_key(|k| crate::arena::with_map(*m, |mm| mm.contains_key(k))),
                 _ => s.contains(&sub),
             };
             Ok(Value::Bool(ok))
@@ -358,10 +358,12 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                     Ok(Value::str(cs[st..e].iter().collect::<String>()))
                 }
                 Value::List(l) => {
-                    let b = l.borrow();
-                    let e = end.min(b.len());
-                    let st = start.min(e);
-                    Ok(Value::list(b[st..e].to_vec()))
+                    let out = crate::arena::with_list(*l, |b| {
+                        let e = end.min(b.len());
+                        let st = start.min(e);
+                        b[st..e].to_vec()
+                    });
+                    Ok(Value::list(out))
                 }
                 Value::Bytes(b) => {
                     let out = crate::arena::with_bytes(*b, |b| {
@@ -403,7 +405,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 crate::arena::with_bytes_mut(*b, |buf| buf.push(v as u8));
                 Ok(Value::Unit)
             }
-            Value::List(l) => { l.borrow_mut().push(a[1].clone()); Ok(Value::Unit) }
+            Value::List(l) => { crate::arena::with_list_mut(*l, |v| v.push(a[1].clone())); Ok(Value::Unit) }
             other => Err(format!("push does not support `{}`", other.type_name())),
         },
         "std::bytes::get" => index_get(&a[0], &a[1]),
@@ -415,8 +417,8 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 Ok(Value::bytes(out))
             }
             (Value::List(x), Value::List(y)) => {
-                let mut out = x.borrow().clone();
-                out.extend(y.borrow().iter().cloned());
+                let mut out = crate::arena::with_list(*x, |v| v.clone());
+                out.extend(crate::arena::with_list(*y, |v| v.iter().cloned().collect::<Vec<_>>()));
                 Ok(Value::list(out))
             }
             _ => Err("concat expects bytes or list values of the same type".to_string()),
@@ -477,11 +479,10 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         }
         "std::rand::shuffle" => match &a[0] {
             Value::List(l) => {
-                let mut v = l.borrow_mut();
-                let len = v.len();
+                let len = crate::arena::with_list(*l, |v| v.len());
                 for i in (1..len).rev() {
                     let j = random_below((i + 1) as u64)? as usize;
-                    v.swap(i, j);
+                    crate::arena::with_list_mut(*l, |v| v.swap(i, j));
                 }
                 Ok(Value::Unit)
             }
@@ -489,9 +490,10 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         },
         "std::rand::pick" => match &a[0] {
             Value::List(l) => {
-                let v = l.borrow();
-                if v.is_empty() { return Err("pick cannot select from an empty list".to_string()); }
-                Ok(v[random_below(v.len() as u64)? as usize].clone())
+                let len = crate::arena::with_list(*l, |v| v.len());
+                if len == 0 { return Err("pick cannot select from an empty list".to_string()); }
+                let idx = random_below(len as u64)? as usize;
+                Ok(crate::arena::with_list(*l, |v| v[idx].clone()))
             }
             other => Err(format!("pick expects a list, got `{}`", other.type_name())),
         },
@@ -623,7 +625,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::task::spawn" => {
             let fname = a[0].as_str()?;
             let fargs: Vec<SendValue> = match &a[1] {
-                Value::List(l) => l.borrow().iter().map(|v| v.to_send()).collect(),
+                Value::List(l) => crate::arena::with_list(*l, |v| v.iter().map(|x| x.to_send()).collect()),
                 other => return Err(format!("spawn expects a list as its second argument, got `{}`", other.type_name())),
             };
             let bc = vm.bc_snapshot.clone()
@@ -740,10 +742,13 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::core::to_bool" => Ok(Value::Bool(a[0].truthy())),
         "std::core::push" => {
             let v = match &a[0] {
-                Value::List(l) => { l.borrow_mut().push(a[1].clone()); Value::Int(l.borrow().len() as i64) }
+                Value::List(l) => {
+                    let len = crate::arena::with_list_mut(*l, |v| { v.push(a[1].clone()); v.len() });
+                    Value::Int(len as i64)
+                }
                 Value::Map(m) => {
-                    m.borrow_mut().insert(a[1].as_key(), a[1].clone());
-                    Value::Int(m.borrow().len() as i64)
+                    let len = crate::arena::with_map_mut(*m, |v| { v.insert(a[1].as_key(), a[1].clone()); v.len() });
+                    Value::Int(len as i64)
                 }
                 Value::Bytes(b) => {
                     let byte = a[1].as_int()?;
@@ -756,7 +761,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             Ok(v)
         }
         "std::core::pop" => match &a[0] {
-            Value::List(l) => Ok(l.borrow_mut().pop().unwrap_or(Value::Unit)),
+            Value::List(l) => Ok(crate::arena::with_list_mut(*l, |v| v.pop().unwrap_or(Value::Unit))),
             other => Err(format!("pop does not support `{}`", other.type_name())),
         },
         "std::core::get" => index_get(&a[0], &a[1]),
@@ -764,21 +769,21 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::core::slice" => call_builtin(vm, "std::str::slice", a),
         "std::core::keys" => match &a[0] {
             Value::Map(m) => Ok(Value::list(
-                m.borrow().keys().map(|k| Value::str(k.clone())).collect()
+                crate::arena::with_map(*m, |v| v.keys().map(|k| Value::str(k.clone())).collect())
             )),
             other => Err(format!("keys expects a map, got `{}`", other.type_name())),
         },
         "std::core::has" => {
             let ok = match &a[0] {
-                Value::Map(m) => a[1].with_key(|k| m.borrow().contains_key(k)),
-                Value::List(l) => l.borrow().iter().any(|v| v.value_eq(&a[1])),
+                Value::Map(m) => a[1].with_key(|k| crate::arena::with_map(*m, |mm| mm.contains_key(k))),
+                Value::List(l) => crate::arena::with_list(*l, |v| v.iter().any(|x| x.value_eq(&a[1]))),
                 Value::Str(s) => s.contains(&a[1].as_str()?),
                 _ => false,
             };
             Ok(Value::Bool(ok))
         }
         "std::core::del" => match &a[0] {
-            Value::Map(m) => { m.borrow_mut().remove(&a[1].as_key()); Ok(Value::Unit) }
+            Value::Map(m) => { crate::arena::with_map_mut(*m, |v| { v.remove(&a[1].as_key()); }); Ok(Value::Unit) }
             other => Err(format!("del does not support `{}`", other.type_name())),
         },
         "std::core::concat" => call_builtin(vm, "std::bytes::concat", a),
@@ -1240,14 +1245,13 @@ fn json_stringify(v: &Value) -> String {
         Value::Str(s) => json_quote(s),
         Value::Bytes(b) => json_quote(&String::from_utf8_lossy(&crate::arena::with_bytes(*b, |v| v.clone()))),
         Value::List(l) => {
-            let items: Vec<String> = l.borrow().iter().map(json_stringify).collect();
+            let items: Vec<String> = crate::arena::with_list(*l, |v| v.iter().map(json_stringify).collect());
             format!("[{}]", items.join(","))
         }
         Value::Map(m) => {
-            // BTreeMap 保证键序确定
-            let items: Vec<String> = m.borrow().iter()
-                .map(|(k, v)| format!("{}:{}", json_quote(k), json_stringify(v)))
-                .collect();
+            let items: Vec<String> = crate::arena::with_map(*m, |v| v.iter()
+                .map(|(k, x)| format!("{}:{}", json_quote(k), json_stringify(x)))
+                .collect());
             format!("{{{}}}", items.join(","))
         }
     }

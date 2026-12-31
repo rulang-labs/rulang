@@ -57,6 +57,8 @@ pub struct Vm {
     pub channels: Arc<Mutex<ChannelTable>>,
     /// P1：区域栈（记录每个作用域进入时的操作数栈深度 mark）。
     pub region_stack: Vec<usize>,
+    /// P1：区域进入时的 arena mark，退出时回滚回收容器负载。
+    pub arena_marks: Vec<crate::arena::Mark>,
     /// 函数名 → 函数表下标缓存，避免每次 CALL 线性扫描函数表。
     func_index: HashMap<String, usize>,
 }
@@ -78,6 +80,7 @@ impl Vm {
             fuel_limit: 0,
             channels: Arc::new(Mutex::new(ChannelTable { next_id: 1, map: BTreeMap::new() })),
             region_stack: Vec::new(),
+            arena_marks: Vec::new(),
             func_index: HashMap::new(),
         }
     }
@@ -279,6 +282,7 @@ impl Vm {
             if ins.op == OP_REGION_ENTER {
                 self.frames.last_mut().unwrap().pc += 1;
                 self.region_stack.push(self.stack.len());
+                self.arena_marks.push(crate::arena::mark());
                 continue;
             }
             if ins.op == OP_REGION_EXIT {
@@ -289,11 +293,17 @@ impl Vm {
                     return Err("region exit stack underflow".to_string());
                 }
                 self.stack.truncate(mark);
+                if let Some(am) = self.arena_marks.pop() {
+                    crate::arena::rollback(am);
+                }
                 continue;
             }
             if ins.op == OP_PROMOTE {
-                // VM 的值是 Rc 托管的，区域回滚只截断栈，提升即无操作。
+                // 提升：把当前区域的 arena mark 推进到当前末尾，使该对象不被区域回滚回收。
                 self.frames.last_mut().unwrap().pc += 1;
+                if let Some(last) = self.arena_marks.last_mut() {
+                    *last = crate::arena::mark();
+                }
                 continue;
             }
             if ins.op == OP_DROP {
@@ -433,8 +443,8 @@ impl Vm {
                     let n = match &a {
                         Value::Str(s) => s.chars().count() as i64,
                         Value::Bytes(b) => crate::arena::with_bytes(*b, |v| v.len() as i64),
-                        Value::List(l) => l.borrow().len() as i64,
-                        Value::Map(m) => m.borrow().len() as i64,
+                        Value::List(l) => crate::arena::with_list(*l, |v| v.len() as i64),
+                        Value::Map(m) => crate::arena::with_map(*m, |v| v.len() as i64),
                         _ => return Err(format!("`{}` does not support len()", a.type_name())),
                     };
                     push!(Value::Int(n));
@@ -535,11 +545,12 @@ pub fn index_get(target: &Value, idx: &Value) -> Result<Value, String> {
     match target {
         Value::List(l) => {
             let i = idx.as_int()?;
-            let b = l.borrow();
-            if i < 0 || i as usize >= b.len() {
-                return Err(format!("list index {} out of bounds (length {})", i, b.len()));
-            }
-            Ok(b[i as usize].clone())
+            crate::arena::with_list(*l, |b| {
+                if i < 0 || i as usize >= b.len() {
+                    return Err(format!("list index {} out of bounds (length {})", i, b.len()));
+                }
+                Ok(b[i as usize].clone())
+            })
         }
         Value::Str(s) => {
             let i = idx.as_int()?;
@@ -559,7 +570,7 @@ pub fn index_get(target: &Value, idx: &Value) -> Result<Value, String> {
             })
         }
         Value::Map(m) => {
-            Ok(idx.with_key(|k| m.borrow().get(k).cloned().unwrap_or(Value::Unit)))
+            Ok(idx.with_key(|k| crate::arena::with_map(*m, |v| v.get(k).cloned().unwrap_or(Value::Unit))))
         }
         _ => Err(format!("`{}` does not support indexing", target.type_name())),
     }
@@ -569,12 +580,13 @@ pub fn index_set(target: &Value, idx: &Value, val: &Value) -> Result<(), String>
     match target {
         Value::List(l) => {
             let i = idx.as_int()?;
-            let mut b = l.borrow_mut();
-            if i < 0 || i as usize >= b.len() {
-                return Err(format!("list index {} out of bounds (length {})", i, b.len()));
-            }
-            b[i as usize] = val.clone();
-            Ok(())
+            crate::arena::with_list_mut(*l, |b| {
+                if i < 0 || i as usize >= b.len() {
+                    return Err(format!("list index {} out of bounds (length {})", i, b.len()));
+                }
+                b[i as usize] = val.clone();
+                Ok(())
+            })
         }
         Value::Bytes(b) => {
             let i = idx.as_int()?;
@@ -589,14 +601,15 @@ pub fn index_set(target: &Value, idx: &Value, val: &Value) -> Result<(), String>
         }
         Value::Map(m) => {
             if let Value::Str(s) = idx {
-                let mut b = m.borrow_mut();
-                if let Some(old) = b.get_mut(s.as_str()) {
-                    *old = val.clone();
-                } else {
-                    b.insert(s.clone(), val.clone());
-                }
+                crate::arena::with_map_mut(*m, |b| {
+                    if let Some(old) = b.get_mut(s.as_str()) {
+                        *old = val.clone();
+                    } else {
+                        b.insert(s.clone(), val.clone());
+                    }
+                });
             } else {
-                m.borrow_mut().insert(idx.as_key(), val.clone());
+                crate::arena::with_map_mut(*m, |b| { b.insert(idx.as_key(), val.clone()); });
             }
             Ok(())
         }
@@ -669,21 +682,19 @@ mod p1_region_tests {
 
     #[test]
     fn drop_releases_nested_containers_recursively() {
-        // 嵌套容器的释放必须是递归的：丢掉外层 list 后，内层容器也随之释放。
+        // arena 化的容器：区域回滚（rollback）后嵌套容器占用的槽位全部回收。
+        let m = crate::arena::mark();
         let inner = Value::list(vec![Value::Int(1)]);
-        let inner_rc = match &inner { Value::List(l) => std::rc::Rc::clone(l), _ => unreachable!() };
         let outer = Value::list(vec![inner]);
-        assert_eq!(std::rc::Rc::strong_count(&inner_rc), 2, "outer list should hold the inner container");
-        drop(outer);
-        assert_eq!(std::rc::Rc::strong_count(&inner_rc), 1, "dropping outer must release the inner container");
-
-        // 容器里套 map、map 里再套 list，同样递归释放。
         let deep = Value::list(vec![Value::Int(2)]);
-        let deep_rc = match &deep { Value::List(l) => std::rc::Rc::clone(l), _ => unreachable!() };
         let map = Value::map(vec![("k".to_string(), deep)]);
         let outer2 = Value::list(vec![map]);
-        assert_eq!(std::rc::Rc::strong_count(&deep_rc), 2);
-        drop(outer2);
-        assert_eq!(std::rc::Rc::strong_count(&deep_rc), 1);
+        crate::arena::rollback(m);
+        let _ = (outer, outer2);
+        let reused = Value::list(vec![Value::Int(9)]);
+        match reused {
+            Value::List(h) => assert_eq!(h as usize, m.lists, "rollback should free list slots for reuse"),
+            _ => unreachable!(),
+        }
     }
 }

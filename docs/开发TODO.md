@@ -53,7 +53,8 @@
   - 已完成：语义层所有权（move/`clone()`）与 `?` 的移动。
   - 已完成：`Value::Str` 由 `Rc<String>` 改为拥有型 `String`（不可变字符串无需共享别名）。
   - 已完成（部分）：新增 `src/arena.rs`（线程本地 arena，含 `mark`/`rollback`），`Value::Bytes` 改为 arena 句柄 `u32`（`alloc_bytes`/`with_bytes`/`with_bytes_mut`），VM 与 stdlib 的 bytes 读写改走 arena；单测 `bytes_alloc_and_rollback`。
-  - 待做：`List`/`Map`/`Bytes` 仍需可变共享别名（`push`/`set` 原地修改），下一步改为 arena 句柄（无 `Rc`）。
+  - 已完成（部分）：`Value::List`/`Value::Map` 也改为 arena 句柄 `u32`（`alloc_list`/`with_list(_mut)`、`alloc_map`/`with_map(_mut)`），`Value` 不再含 `Rc<RefCell<...>>`；VM 区域栈用 `arena::mark`/`rollback` 真正回收槽位，`OP_PROMOTE` 推进当前 mark；单测 `list_map_alloc_and_rollback`、`drop_releases_nested_containers_recursively` 改为 arena 语义。
+  - 待做：区域化之外的垃圾回收策略（当前 arena 只随区域回滚回收）。
 - [x] **P1-3 原生区域栈**：`native_rt` 的 arena 改为区域栈（`mark/restore`，`OFF_COUNT` 同步回滚）；`OP_REGION_ENTER/EXIT/DROP` 发射机器码。
   - 已完成：`OFF_REGION_SP` + `region_used/region_count` 数组 + `rt_region_enter/exit`；`OP_REGION_*` 机器码；`OP_DROP` 语义（arena 回滚）；单测 `native::p1_region_tests`。
   - 已完成：codegen 与 Stage 1 同步对自包含循环体发射 REGION_ENTER/EXIT（P1-4c）。

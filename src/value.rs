@@ -1,11 +1,11 @@
 //! VM 运行时值表示。
 //!
-//! Seed 阶段采用引用计数托管值（Rc<RefCell<...>>），简单确定、无需 GC 暂停；
+//! 容器（bytes/list/map）负载放在线程本地 arena（`src/arena.rs`），值本身是指号句柄；
 //! 后续将引入区域所有权（无生命周期参数，参考 Blood）以降低间接开销。
 
-use std::cell::RefCell;
+
 use std::collections::BTreeMap;
-use std::rc::Rc;
+
 
 #[derive(Clone)]
 pub enum Value {
@@ -14,8 +14,8 @@ pub enum Value {
     Bool(bool),
     Str(String),
     Bytes(u32),
-    List(Rc<RefCell<Vec<Value>>>),
-    Map(Rc<RefCell<BTreeMap<String, Value>>>),
+    List(u32),
+    Map(u32),
 }
 
 impl Value {
@@ -24,11 +24,11 @@ impl Value {
     }
 
     pub fn list(items: Vec<Value>) -> Self {
-        Value::List(Rc::new(RefCell::new(items)))
+        Value::List(crate::arena::alloc_list(items))
     }
 
     pub fn map(pairs: Vec<(String, Value)>) -> Self {
-        Value::Map(Rc::new(RefCell::new(pairs.into_iter().collect())))
+        Value::Map(crate::arena::alloc_map(pairs.into_iter().collect()))
     }
 
     pub fn bytes(b: Vec<u8>) -> Self {
@@ -52,10 +52,8 @@ impl Value {
         match self {
             Value::Str(s) => Value::Str(s.clone()),
             Value::Bytes(b) => Value::bytes(crate::arena::with_bytes(*b, |v| v.clone())),
-            Value::List(l) => Value::List(Rc::new(RefCell::new(
-                l.borrow().iter().map(|v| v.deep_clone()).collect()))),
-            Value::Map(m) => Value::Map(Rc::new(RefCell::new(
-                m.borrow().iter().map(|(k, v)| (k.clone(), v.deep_clone())).collect()))),
+            Value::List(l) => Value::list(crate::arena::with_list(*l, |v| v.iter().map(|x| x.deep_clone()).collect())),
+            Value::Map(m) => Value::map(crate::arena::with_map(*m, |v| v.iter().map(|(k, x)| (k.clone(), x.deep_clone())).collect())),
             other => other.clone(),
         }
     }
@@ -67,8 +65,8 @@ impl Value {
             Value::Int(i) => *i != 0,
             Value::Str(s) => !s.is_empty(),
             Value::Bytes(b) => crate::arena::with_bytes(*b, |v| !v.is_empty()),
-            Value::List(l) => !l.borrow().is_empty(),
-            Value::Map(m) => !m.borrow().is_empty(),
+            Value::List(l) => crate::arena::with_list(*l, |v| !v.is_empty()),
+            Value::Map(m) => crate::arena::with_map(*m, |v| !v.is_empty()),
         }
     }
 
@@ -113,13 +111,13 @@ impl Value {
             Value::Str(s) => s.clone(),
             Value::Bytes(b) => format!("<bytes:{}>", crate::arena::with_bytes(*b, |v| v.len())),
             Value::List(l) => {
-                let items: Vec<String> = l.borrow().iter().map(|v| v.to_display()).collect();
+                let items: Vec<String> = crate::arena::with_list(*l, |v| v.iter().map(|x| x.to_display()).collect());
                 format!("[{}]", items.join(", "))
             }
             Value::Map(m) => {
-                let items: Vec<String> = m.borrow().iter()
-                    .map(|(k, v)| format!("{}: {}", k, v.to_display()))
-                    .collect();
+                let items: Vec<String> = crate::arena::with_map(*m, |v| v.iter()
+                    .map(|(k, x)| format!("{}: {}", k, x.to_display()))
+                    .collect());
                 format!("{{{}}}", items.join(", "))
             }
         }
@@ -134,15 +132,15 @@ impl Value {
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::Bytes(a), Value::Bytes(b)) => crate::arena::with_bytes(*a, |x| crate::arena::with_bytes(*b, |y| x == y)),
             (Value::List(a), Value::List(b)) => {
-                let aa = a.borrow();
-                let bb = b.borrow();
-                aa.len() == bb.len() && aa.iter().zip(bb.iter()).all(|(x, y)| x.value_eq(y))
+                crate::arena::with_list(*a, |aa| crate::arena::with_list(*b, |bb| {
+                    aa.len() == bb.len() && aa.iter().zip(bb.iter()).all(|(x, y)| x.value_eq(y))
+                }))
             }
             (Value::Map(a), Value::Map(b)) => {
-                let aa = a.borrow();
-                let bb = b.borrow();
-                aa.len() == bb.len()
-                    && aa.iter().all(|(k, v)| bb.get(k).map(|o| v.value_eq(o)).unwrap_or(false))
+                crate::arena::with_map(*a, |aa| crate::arena::with_map(*b, |bb| {
+                    aa.len() == bb.len()
+                        && aa.iter().all(|(k, v)| bb.get(k).map(|o| v.value_eq(o)).unwrap_or(false))
+                }))
             }
             (Value::Int(a), Value::Bool(b)) => *a == i64::from(*b),
             (Value::Bool(a), Value::Int(b)) => i64::from(*a) == *b,
@@ -158,7 +156,7 @@ impl std::fmt::Debug for Value {
     }
 }
 
-/// 可跨线程传递的拥有型值快照（Value 使用 Rc，不直接 Send）。
+/// 可跨线程传递的拥有型值快照。
 #[derive(Clone, Debug)]
 pub enum SendValue {
     Unit,
@@ -178,9 +176,9 @@ impl Value {
             Value::Bool(b) => SendValue::Bool(*b),
             Value::Str(s) => SendValue::Str(s.clone()),
             Value::Bytes(b) => SendValue::Bytes(crate::arena::with_bytes(*b, |v| v.clone())),
-            Value::List(l) => SendValue::List(l.borrow().iter().map(|v| v.to_send()).collect()),
+            Value::List(l) => SendValue::List(crate::arena::with_list(*l, |v| v.iter().map(|x| x.to_send()).collect())),
             Value::Map(m) => SendValue::Map(
-                m.borrow().iter().map(|(k, v)| (k.clone(), v.to_send())).collect(),
+                crate::arena::with_map(*m, |v| v.iter().map(|(k, x)| (k.clone(), x.to_send())).collect()),
             ),
         }
     }

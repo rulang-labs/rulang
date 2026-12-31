@@ -43,6 +43,7 @@ pub fn with_bytes_mut<R>(h: u32, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
 }
 
 /// 区域标记：记录当前各类 arena 的长度，用于 `rollback` 回收。
+#[derive(Clone, Copy)]
 pub struct Mark {
     pub bytes: usize,
     pub lists: usize,
@@ -80,5 +81,68 @@ mod tests {
         let h2 = alloc_bytes(b"xy".to_vec());
         assert_eq!(h2, h, "rollback should free slots for reuse");
         assert_eq!(with_bytes(h2, |v| v.clone()), b"xy".to_vec());
+    }
+}
+
+pub fn alloc_list(items: Vec<Value>) -> u32 {
+    ARENA.with(|a| {
+        let mut a = a.borrow_mut();
+        a.lists.push(items);
+        (a.lists.len() - 1) as u32
+    })
+}
+
+pub fn with_list<R>(h: u32, f: impl FnOnce(&Vec<Value>) -> R) -> R {
+    ARENA.with(|a| {
+        let a = a.borrow();
+        f(&a.lists[h as usize])
+    })
+}
+
+pub fn with_list_mut<R>(h: u32, f: impl FnOnce(&mut Vec<Value>) -> R) -> R {
+    ARENA.with(|a| {
+        let mut a = a.borrow_mut();
+        f(&mut a.lists[h as usize])
+    })
+}
+
+pub fn alloc_map(m: BTreeMap<String, Value>) -> u32 {
+    ARENA.with(|a| {
+        let mut a = a.borrow_mut();
+        a.maps.push(m);
+        (a.maps.len() - 1) as u32
+    })
+}
+
+pub fn with_map<R>(h: u32, f: impl FnOnce(&BTreeMap<String, Value>) -> R) -> R {
+    ARENA.with(|a| {
+        let a = a.borrow();
+        f(&a.maps[h as usize])
+    })
+}
+
+pub fn with_map_mut<R>(h: u32, f: impl FnOnce(&mut BTreeMap<String, Value>) -> R) -> R {
+    ARENA.with(|a| {
+        let mut a = a.borrow_mut();
+        f(&mut a.maps[h as usize])
+    })
+}
+
+#[cfg(test)]
+mod list_map_tests {
+    use super::*;
+
+    #[test]
+    fn list_map_alloc_and_rollback() {
+        let m = mark();
+        let l = alloc_list(vec![Value::Int(1)]);
+        let mp = alloc_map(BTreeMap::new());
+        assert_eq!(with_list(l, |v| v.len()), 1);
+        assert_eq!(with_map(mp, |v| v.len()), 0);
+        rollback(m);
+        let l2 = alloc_list(vec![]);
+        assert_eq!(l2, l, "list slots are reused after rollback");
+        let mp2 = alloc_map(BTreeMap::new());
+        assert_eq!(mp2, mp, "map slots are reused after rollback");
     }
 }
