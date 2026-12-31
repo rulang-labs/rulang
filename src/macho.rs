@@ -73,7 +73,13 @@ pub struct MachOBuilder {
     cpusubtype: i32,
     /// 代码签名标识符（NUL 结尾写入 CodeDirectory）
     identifier: &'static [u8],
+    /// extern "C" 符号：(符号名, GOT 槽在 .data 中的偏移)
+    pub externs: Vec<(String, usize)>,
 }
+
+const LC_LOAD_DYLIB: u32 = 0x0C;
+const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
+const DYLIB_NAME: &[u8] = b"/usr/lib/libSystem.B.dylib\0";
 
 impl MachOBuilder {
     pub fn new_x86_64() -> Self {
@@ -85,8 +91,17 @@ impl MachOBuilder {
     pub fn with_cpu(cputype: i32, cpusubtype: i32) -> Self {
         Self {
             text: Vec::new(), data: Vec::new(), entry_offset: 0,
-            cputype, cpusubtype, identifier: b"ruc\0",
+            cputype, cpusubtype, identifier: b"ruc\0", externs: Vec::new(),
         }
+    }
+
+    pub fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> {
+        if let Some((_, off)) = self.externs.iter().find(|(n, _)| n == name) {
+            return Ok(*off);
+        }
+        let off = self.add_u64_slot();
+        self.externs.push((name.to_string(), off));
+        Ok(off)
     }
 
     pub fn align_data(&mut self, align: usize) -> usize {
@@ -125,8 +140,11 @@ impl MachOBuilder {
         let seg_data_size = 72 + 80;
         let seg_linkedit_size = 72;
         let dylinker_size = align_up(12 + b"/usr/lib/dyld".len() + 1, 4);
+        let dylib_size = align_up(24 + DYLIB_NAME.len(), 8);
+        let has_externs = !self.externs.is_empty();
+        let extra_cmds = if has_externs { dylib_size + 48 } else { 0 };
         let sizeofcmds = seg_pagezero_size + seg_text_size + seg_data_size + seg_linkedit_size
-            + 24 + dylinker_size + 24 + 16;
+            + 24 + dylinker_size + 24 + 16 + extra_cmds;
         if 32 + sizeofcmds > CODE_OFF {
             return Err("Mach-O load commands exceed reserved code space".to_string());
         }
@@ -138,7 +156,7 @@ impl MachOBuilder {
         put_u32(&mut out, p + 4, self.cputype as u32);
         put_u32(&mut out, p + 8, self.cpusubtype as u32);
         put_u32(&mut out, p + 12, MH_EXECUTE);
-        put_u32(&mut out, p + 16, 8); // ncmds
+        put_u32(&mut out, p + 16, if has_externs { 10 } else { 8 }); // ncmds
         put_u32(&mut out, p + 20, sizeofcmds as u32);
         put_u32(&mut out, p + 24, MH_PIE | MH_DYLDLINK);
         put_u32(&mut out, p + 28, 0);
@@ -189,16 +207,64 @@ impl MachOBuilder {
         put_u32(&mut out, p + 12, 0x000B_0000);
         put_u32(&mut out, p + 16, 0x000B_0000);
         put_u32(&mut out, p + 20, 0);
+
+        // extern "C"：LC_LOAD_DYLIB（libSystem）+ LC_DYLD_INFO_ONLY（bind opcodes）
+        let dylib_cmd = p + 24;
+        let dyld_info_cmd = dylib_cmd + dylib_size;
+        if has_externs {
+            put_u32(&mut out, dylib_cmd, LC_LOAD_DYLIB);
+            put_u32(&mut out, dylib_cmd + 4, dylib_size as u32);
+            put_u32(&mut out, dylib_cmd + 8, 24); // name offset
+            put_u32(&mut out, dylib_cmd + 12, 2); // timestamp
+            put_u32(&mut out, dylib_cmd + 16, 0x1_0000); // current_version 1.0.0
+            put_u32(&mut out, dylib_cmd + 20, 0x1_0000); // compatibility_version
+            out[dylib_cmd + 24..dylib_cmd + 24 + DYLIB_NAME.len()].copy_from_slice(DYLIB_NAME);
+            put_u32(&mut out, dyld_info_cmd, LC_DYLD_INFO_ONLY);
+            put_u32(&mut out, dyld_info_cmd + 4, 48);
+        }
         let _ = p;
 
         // 签名长度只依赖代码区大小，先回填 load commands 与数据，保证页哈希覆盖最终字节。
         let sig_len = self.signature_len(sig_off);
+        let mut bind: Vec<u8> = Vec::new();
+        if has_externs {
+            for (name, slot) in &self.externs {
+                bind.push(0x10 | 1); // SET_DYLIB_ORDINAL_IMM, ordinal 1 = libSystem
+                bind.push(0x40); // SET_SYMBOL_TRAILING_FLAGS_IMM
+                bind.extend_from_slice(name.as_bytes());
+                bind.push(0);
+                bind.push(0x50 | 1); // SET_TYPE_IMM = BIND_TYPE_POINTER
+                bind.push(0x70 | 2); // SET_SEGMENT_AND_OFFSET_ULEB, segment 2 = __DATA
+                let mut v = *slot as u64;
+                loop {
+                    let mut byte = (v & 0x7f) as u8;
+                    v >>= 7;
+                    if v != 0 {
+                        byte |= 0x80;
+                    }
+                    bind.push(byte);
+                    if v == 0 {
+                        break;
+                    }
+                }
+                bind.push(0x90); // DO_BIND
+            }
+            bind.push(0x00); // DONE
+        }
+        let bind_off = sig_off + sig_len;
+        let linkedit_total = sig_len + bind.len();
         put_u32(&mut out, codesig_cmd, LC_CODE_SIGNATURE);
         put_u32(&mut out, codesig_cmd + 4, 16);
         put_u32(&mut out, codesig_cmd + 8, sig_off as u32);
         put_u32(&mut out, codesig_cmd + 12, sig_len as u32);
-        put_u64(&mut out, linkedit_cmd + 32, align_up(sig_len, PAGE) as u64); // __LINKEDIT vmsize
-        put_u64(&mut out, linkedit_cmd + 48, sig_len as u64);                 // __LINKEDIT filesize
+        put_u64(&mut out, linkedit_cmd + 32, align_up(linkedit_total, PAGE) as u64); // __LINKEDIT vmsize
+        put_u64(&mut out, linkedit_cmd + 48, linkedit_total as u64);                 // __LINKEDIT filesize
+        if has_externs {
+            put_u32(&mut out, dyld_info_cmd + 8, 0);
+            put_u32(&mut out, dyld_info_cmd + 12, 0);
+            put_u32(&mut out, dyld_info_cmd + 16, bind_off as u32);
+            put_u32(&mut out, dyld_info_cmd + 20, bind.len() as u32);
+        }
 
         out[CODE_OFF..CODE_OFF + self.text.len()].copy_from_slice(&self.text);
         out[data_off..data_off + self.data.len()].copy_from_slice(&self.data);
@@ -206,6 +272,7 @@ impl MachOBuilder {
         let sig = self.adhoc_signature(&out[..sig_off], text_filesize);
         debug_assert_eq!(sig.len(), sig_len);
         out.extend_from_slice(&sig);
+        out.extend_from_slice(&bind);
         Ok(out)
     }
 
@@ -296,6 +363,7 @@ impl Image for MachOBuilder {
     fn align_data(&mut self, align: usize) -> usize { Self::align_data(self, align) }
     fn add_data(&mut self, bytes: &[u8]) -> usize { Self::add_data(self, bytes) }
     fn add_u64_slot(&mut self) -> usize { Self::add_u64_slot(self) }
+    fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> { Self::add_extern_slot(self, name) }
     fn build(&self) -> Result<Vec<u8>, String> { Self::build(self) }
 }
 

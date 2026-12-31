@@ -3757,3 +3757,112 @@ fn Stage1新增new与bench命令() {
     assert!(ok, "{}{}", out, err);
     assert!(out.contains("bench:"), "{}", out);
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生sqlite3链接验收() {
+    let candidates = [
+        "/lib/x86_64-linux-gnu/libsqlite3.so.0",
+        "/usr/lib/x86_64-linux-gnu/libsqlite3.so.0",
+        "/lib64/libsqlite3.so.0",
+        "/usr/lib64/libsqlite3.so.0",
+    ];
+    if !candidates.iter().any(|p| std::path::Path::new(p).exists()) {
+        return; // 没有 sqlite3 运行库时跳过
+    }
+    let src = temp_file("sqlite_ffi.ru", r#"
+use std::io;
+
+extern "C" {
+    fn sqlite3_libversion_number() -> int;
+}
+
+fn main() {
+    needs { std::io, ffi "sqlite3" }
+    unsafe {
+        println(str(sqlite3_libversion_number()));
+    }
+}
+"#);
+    let out = root().join(".ruc").join("test").join("sqlite_ffi.bin");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--link", "libsqlite3.so.0", src.to_str().unwrap(), "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "sqlite3 link build failed: {}", err);
+    make_executable(&out);
+    let res = Command::new(&out).output().unwrap();
+    assert!(res.status.success(), "sqlite3 call failed: {:?}", res);
+    let v: i64 = String::from_utf8_lossy(&res.stdout).trim().parse().unwrap_or(0);
+    assert!(v >= 3_000_000, "unexpected sqlite3 version number: {}", v);
+}
+
+#[test]
+fn Stage1运行与测试命令() {
+    let stage1 = root().join("bootstrap").join("seed_py").join("stage1.rubc");
+    let src = temp_file("stage1_run.ru", r#"
+use std::io;
+
+#[test]
+fn t_add() {
+    assert(1 + 1 == 2);
+}
+
+fn main() {
+    needs { std::io }
+    println("stage1 run ok");
+}
+"#);
+    let (ok, out, err) = run_cli(&["run-bc", stage1.to_str().unwrap(), "--", "run", src.to_str().unwrap()]);
+    assert!(ok, "{}{}", out, err);
+    assert!(out.contains("stage1 run ok"), "{}", out);
+    let (ok, out, err) = run_cli(&["run-bc", stage1.to_str().unwrap(), "--", "test", src.to_str().unwrap()]);
+    assert!(ok, "{}{}", out, err);
+    assert!(out.contains("test t_add ... ok"), "{}", out);
+    assert!(out.contains("1 passed"), "{}", out);
+}
+
+#[test]
+fn macos目标extern生成dyld_bind() {
+    let src = temp_file("extern_mac.ru", r#"
+use std::io;
+
+extern "C" {
+    fn abs(x: int) -> int;
+}
+
+fn main() {
+    needs { std::io, ffi "libc" }
+    unsafe {
+        println(str(abs(-5)));
+    }
+}
+"#);
+    let out = root().join(".ruc").join("test").join("extern_mac.bin");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--target", "macos-x86_64", src.to_str().unwrap(), "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "macos Mach-O build failed: {}", err);
+    let bytes = fs::read(&out).unwrap();
+    let ncmds = u32::from_le_bytes(bytes[16..20].try_into().unwrap());
+    let mut p = 32usize;
+    let mut dyld_info: Option<(usize, usize)> = None;
+    for _ in 0..ncmds {
+        let cmd = u32::from_le_bytes(bytes[p..p + 4].try_into().unwrap());
+        let size = u32::from_le_bytes(bytes[p + 4..p + 8].try_into().unwrap()) as usize;
+        if cmd == 0x8000_0022 {
+            let bind_off = u32::from_le_bytes(bytes[p + 16..p + 20].try_into().unwrap()) as usize;
+            let bind_size = u32::from_le_bytes(bytes[p + 20..p + 24].try_into().unwrap()) as usize;
+            dyld_info = Some((bind_off, bind_size));
+        }
+        p += size;
+    }
+    let (off, size) = dyld_info.expect("LC_DYLD_INFO_ONLY missing");
+    assert!(size > 0, "bind opcodes must not be empty");
+    let bind = &bytes[off..off + size];
+    let needle = b"abs";
+    let found = bind.windows(needle.len()).any(|w| w == needle);
+    assert!(found, "bind stream must reference the extern symbol: {:?}", bind);
+    let dylib = b"/usr/lib/libSystem.B.dylib";
+    let has_dylib = bytes.windows(dylib.len()).any(|w| w == dylib);
+    assert!(has_dylib, "LC_LOAD_DYLIB for libSystem missing");
+}

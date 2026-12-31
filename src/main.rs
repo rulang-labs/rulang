@@ -316,12 +316,19 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
         None => native::Target::host(),
     };
     let mut rest: Vec<String> = Vec::new();
-    let mut skip = false;
-    for x in args {
-        if skip { skip = false; continue; }
-        if x == "--native" { continue; }
-        if x == "--target" { skip = true; continue; }
+    let mut link_libs: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let x = &args[i];
+        if x == "--native" { i += 1; continue; }
+        if x == "--target" { i += 2; continue; }
+        if x == "--link" || x == "-l" {
+            link_libs.push(args.get(i + 1).ok_or("--link requires a library name")?.clone());
+            i += 2;
+            continue;
+        }
         rest.push(x.clone());
+        i += 1;
     }
     let file = rest.first().ok_or("usage: ruc build [--native] [--target windows|linux|linux-aarch64|windows-aarch64] <file.ru> [-o out]")?;
     let default_ext = if native { target.default_ext() } else { "rubc" };
@@ -336,7 +343,7 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
     };
     let bytes = if native {
         let externs = collect_externs(file)?;
-        native::compile_target_with(&bc, target, &externs)?
+        native::compile_target_with_libs(&bc, target, &externs, &link_libs)?
     } else {
         bc.encode()
     };

@@ -3948,6 +3948,13 @@ pub fn compile_target(bc: &Bytecode, target: Target) -> Result<Vec<u8>, String> 
 
 /// 同 `compile_target`，但带 `extern "C"` 声明（原生后端据此生成 GOT 调用）。
 pub fn compile_target_with(bc: &Bytecode, target: Target, externs: &[ExternSig]) -> Result<Vec<u8>, String> {
+    compile_target_with_libs(bc, target, externs, &[])
+}
+
+/// 同 `compile_target_with`，并可追加 `DT_NEEDED` 共享库（如 `libsqlite3.so.0`）。
+pub fn compile_target_with_libs(
+    bc: &Bytecode, target: Target, externs: &[ExternSig], libs: &[String],
+) -> Result<Vec<u8>, String> {
     use crate::arm64::Arm64Asm;
     use crate::x64::Asm;
     check_target_support(bc, target)?;
@@ -3957,7 +3964,13 @@ pub fn compile_target_with(bc: &Bytecode, target: Target, externs: &[ExternSig])
     }
     match target {
         Target::Windows => compile_with::<_, _, Asm>(bc, PeBuilder::new(), Win64Abi, crate::native_rt::MAX_STR, &ex_map),
-        Target::Linux => compile_with::<_, _, Asm>(bc, Elf64Builder::new(), SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map),
+        Target::Linux => {
+            let mut img = Elf64Builder::new();
+            for l in libs {
+                img.add_needed(l);
+            }
+            compile_with::<_, _, Asm>(bc, img, SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map)
+        }
         Target::LinuxAarch64 =>
             compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64(), SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map),
         Target::WindowsAarch64 =>

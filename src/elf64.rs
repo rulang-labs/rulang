@@ -69,6 +69,8 @@ pub struct Elf64Builder {
     pub layout: ElfLayout,
     /// extern 符号名与其 GOT 槽在 `.data` 中的偏移
     pub externs: Vec<(String, usize)>,
+    /// 额外 `DT_NEEDED` 共享库（如 `libsqlite3.so.0`）
+    pub needed: Vec<String>,
 }
 
 impl Elf64Builder {
@@ -77,7 +79,7 @@ impl Elf64Builder {
     pub fn for_aarch64_none() -> Self { Self::with_layout(LAYOUT_AARCH64_NONE) }
 
     pub fn with_layout(layout: ElfLayout) -> Self {
-        Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, layout, externs: Vec::new() }
+        Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, layout, externs: Vec::new(), needed: Vec::new() }
     }
 
     pub fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> {
@@ -96,6 +98,12 @@ impl Elf64Builder {
         let off = align_up(self.data.len(), align);
         self.data.resize(off, 0);
         off
+    }
+
+    pub fn add_needed(&mut self, name: &str) {
+        if !self.needed.iter().any(|n| n == name) {
+            self.needed.push(name.to_string());
+        }
     }
 
     pub fn add_data(&mut self, bytes: &[u8]) -> usize {
@@ -138,6 +146,12 @@ impl Elf64Builder {
             let mut dynstr: Vec<u8> = vec![0];
             let libc_pos = dynstr.len();
             dynstr.extend_from_slice(b"libc.so.6\0");
+            let mut needed_pos: Vec<usize> = Vec::new();
+            for lib in &self.needed {
+                needed_pos.push(dynstr.len());
+                dynstr.extend_from_slice(lib.as_bytes());
+                dynstr.push(0);
+            }
             let mut name_pos = Vec::new();
             for (name, _) in &self.externs {
                 name_pos.push(dynstr.len());
@@ -182,8 +196,12 @@ impl Elf64Builder {
 
             align_vec(&mut data, 8);
             let dyn_off = data.len();
-            let entries: &[(i64, u64)] = &[
-                (1, libc_pos as u64),
+            let mut entries: Vec<(i64, u64)> = Vec::new();
+            entries.push((1, libc_pos as u64));
+            for pos in &needed_pos {
+                entries.push((1, *pos as u64));
+            }
+            entries.extend_from_slice(&[
                 (5, (l.data_rva + dynstr_off) as u64),
                 (6, (l.data_rva + dynsym_off) as u64),
                 (10, dynstr.len() as u64),
@@ -197,8 +215,8 @@ impl Elf64Builder {
                 (9, 24),
                 (0x6fff_fffb, 1), // DT_FLAGS_1 = DF_1_NOW
                 (0, 0),
-            ];
-            for (tag, val) in entries {
+            ]);
+            for (tag, val) in &entries {
                 data.extend_from_slice(&tag.to_le_bytes());
                 data.extend_from_slice(&val.to_le_bytes());
             }
