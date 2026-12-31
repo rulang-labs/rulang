@@ -26,88 +26,96 @@ const PATH_CREATE_DIRECTORY: u32 = 11;
 const PATH_UNLINK_FILE: u32 = 12;
 const PATH_REMOVE_DIRECTORY: u32 = 13;
 const FD_READDIR: u32 = 14;
-const F_PUT_STR: u32 = 15;
-const F_PUT_INT: u32 = 16;
-const F_PUT_BOOL: u32 = 17;
-const F_NEWLINE: u32 = 18;
-const F_PRINT_TAGGED: u32 = 19;
-const F_NOW_MS: u32 = 20;
-const F_NOW_SEC: u32 = 21;
-const F_RAND_INT: u32 = 22;
-const F_ALLOC: u32 = 23;
-const F_INT_TO_STR: u32 = 24;
-const F_TO_STR_PTR: u32 = 25;
-const F_TO_STR: u32 = 26;
-const F_CONCAT: u32 = 27;
-const F_ADD: u32 = 28;
-const F_LIST_NEW: u32 = 29;
-const F_LIST_PUSH: u32 = 30;
-const F_LIST_GET: u32 = 31;
-const F_LIST_SET: u32 = 32;
-const F_LIST_POP: u32 = 33;
-const F_MAP_NEW: u32 = 34;
-const F_MAP_SET: u32 = 35;
-const F_MAP_GET: u32 = 36;
-const F_INDEX_ANY: u32 = 37;
-const F_INDEX_SET_ANY: u32 = 38;
-const F_LEN_ANY: u32 = 39;
-const F_STR_EQ: u32 = 40;
-const F_FNV1A: u32 = 41;
-const F_HEX_ENCODE: u32 = 42;
-const F_HEX_DECODE: u32 = 43;
-const F_JSON_QUOTE: u32 = 44;
-const F_JSON_STRINGIFY: u32 = 45;
-const F_JSON_SKIP_WS: u32 = 46;
-const F_JSON_PARSE_STRING: u32 = 47;
-const F_JSON_PARSE_NUMBER: u32 = 48;
-const F_JSON_PARSE_VALUE: u32 = 49;
-const F_JSON_PARSE_ARRAY: u32 = 50;
-const F_JSON_PARSE_OBJECT: u32 = 51;
-const F_JSON_PARSE: u32 = 52;
-const F_FS_EXISTS: u32 = 53;
-const F_FS_READ_FILE: u32 = 54;
-const F_FS_WRITE_FILE: u32 = 55;
-const F_B64_CHAR: u32 = 56;
-const F_B64_INV: u32 = 57;
-const F_BASE64_ENCODE: u32 = 58;
-const F_BASE64_DECODE: u32 = 59;
-const F_SHA256: u32 = 60;
-const F_BYTES_FROM_STR: u32 = 61;
-const F_BYTES_TO_STR: u32 = 62;
-const F_BYTES_GET: u32 = 63;
-const F_BYTES_SET: u32 = 64;
-const F_BYTES_PUSH: u32 = 65;
-const F_BYTES_SLICE: u32 = 66;
-const F_BYTES_CONCAT: u32 = 67;
-const F_PUSH_ANY: u32 = 68;
-const F_STR_ALLOC: u32 = 69;
-const F_STR_FIND: u32 = 70;
-const F_STR_CONTAINS: u32 = 71;
-const F_STR_STARTS: u32 = 72;
-const F_STR_ENDS: u32 = 73;
-const F_STR_SLICE: u32 = 74;
-const F_STR_SPLIT: u32 = 75;
-const F_STR_JOIN: u32 = 76;
-const F_STR_REPLACE: u32 = 77;
-const F_STR_UPPER: u32 = 78;
-const F_STR_LOWER: u32 = 79;
-const F_STR_TRIM: u32 = 80;
-const F_STR_CHARS: u32 = 81;
-const F_STR_ORD: u32 = 82;
-const F_STR_CHR: u32 = 83;
-const F_MATH_ABS: u32 = 84;
-const F_MATH_MIN: u32 = 85;
-const F_MATH_MAX: u32 = 86;
-const F_MATH_POW: u32 = 87;
-const F_MATH_SQRT: u32 = 88;
-const F_MATH_GCD: u32 = 89;
-const F_MATH_CLAMP: u32 = 90;
-const F_FS_APPEND: u32 = 91;
-const F_FS_MKDIR: u32 = 92;
-const F_FS_REMOVE: u32 = 93;
-const F_FS_LIST_DIR: u32 = 94;
-const F_STR_GT: u32 = 95;
-const USER_BASE: u32 = 96;
+const POLL_ONEOFF: u32 = 15;
+const F_PUT_STR: u32 = 16;
+const F_PUT_INT: u32 = 17;
+const F_PUT_BOOL: u32 = 18;
+const F_NEWLINE: u32 = 19;
+const F_PRINT_TAGGED: u32 = 20;
+const F_NOW_MS: u32 = 21;
+const F_NOW_SEC: u32 = 22;
+const F_RAND_INT: u32 = 23;
+const F_ALLOC: u32 = 24;
+const F_INT_TO_STR: u32 = 25;
+const F_TO_STR_PTR: u32 = 26;
+const F_TO_STR: u32 = 27;
+const F_CONCAT: u32 = 28;
+const F_ADD: u32 = 29;
+const F_LIST_NEW: u32 = 30;
+const F_LIST_PUSH: u32 = 31;
+const F_LIST_GET: u32 = 32;
+const F_LIST_SET: u32 = 33;
+const F_LIST_POP: u32 = 34;
+const F_MAP_NEW: u32 = 35;
+const F_MAP_SET: u32 = 36;
+const F_MAP_GET: u32 = 37;
+const F_INDEX_ANY: u32 = 38;
+const F_INDEX_SET_ANY: u32 = 39;
+const F_LEN_ANY: u32 = 40;
+const F_STR_EQ: u32 = 41;
+const F_FNV1A: u32 = 42;
+const F_HEX_ENCODE: u32 = 43;
+const F_HEX_DECODE: u32 = 44;
+const F_JSON_QUOTE: u32 = 45;
+const F_JSON_STRINGIFY: u32 = 46;
+const F_JSON_SKIP_WS: u32 = 47;
+const F_JSON_PARSE_STRING: u32 = 48;
+const F_JSON_PARSE_NUMBER: u32 = 49;
+const F_JSON_PARSE_VALUE: u32 = 50;
+const F_JSON_PARSE_ARRAY: u32 = 51;
+const F_JSON_PARSE_OBJECT: u32 = 52;
+const F_JSON_PARSE: u32 = 53;
+const F_FS_EXISTS: u32 = 54;
+const F_FS_READ_FILE: u32 = 55;
+const F_FS_WRITE_FILE: u32 = 56;
+const F_B64_CHAR: u32 = 57;
+const F_B64_INV: u32 = 58;
+const F_BASE64_ENCODE: u32 = 59;
+const F_BASE64_DECODE: u32 = 60;
+const F_SHA256: u32 = 61;
+const F_BYTES_FROM_STR: u32 = 62;
+const F_BYTES_TO_STR: u32 = 63;
+const F_BYTES_GET: u32 = 64;
+const F_BYTES_SET: u32 = 65;
+const F_BYTES_PUSH: u32 = 66;
+const F_BYTES_SLICE: u32 = 67;
+const F_BYTES_CONCAT: u32 = 68;
+const F_PUSH_ANY: u32 = 69;
+const F_STR_ALLOC: u32 = 70;
+const F_STR_FIND: u32 = 71;
+const F_STR_CONTAINS: u32 = 72;
+const F_STR_STARTS: u32 = 73;
+const F_STR_ENDS: u32 = 74;
+const F_STR_SLICE: u32 = 75;
+const F_STR_SPLIT: u32 = 76;
+const F_STR_JOIN: u32 = 77;
+const F_STR_REPLACE: u32 = 78;
+const F_STR_UPPER: u32 = 79;
+const F_STR_LOWER: u32 = 80;
+const F_STR_TRIM: u32 = 81;
+const F_STR_CHARS: u32 = 82;
+const F_STR_ORD: u32 = 83;
+const F_STR_CHR: u32 = 84;
+const F_MATH_ABS: u32 = 85;
+const F_MATH_MIN: u32 = 86;
+const F_MATH_MAX: u32 = 87;
+const F_MATH_POW: u32 = 88;
+const F_MATH_SQRT: u32 = 89;
+const F_MATH_GCD: u32 = 90;
+const F_MATH_CLAMP: u32 = 91;
+const F_FS_APPEND: u32 = 92;
+const F_FS_MKDIR: u32 = 93;
+const F_FS_REMOVE: u32 = 94;
+const F_FS_LIST_DIR: u32 = 95;
+const F_STR_GT: u32 = 96;
+const F_SLEEP_MS: u32 = 97;
+const F_FORMAT_UTC: u32 = 98;
+const F_ENV_INIT: u32 = 99;
+const F_ENV_GET: u32 = 100;
+const F_ENV_SET: u32 = 101;
+const F_ENV_ALL: u32 = 102;
+const F_ENV_CWD: u32 = 103;
+const USER_BASE: u32 = 104;
 
 const SHA_K: i32 = 0x5000;
 const SHA_SCHED: i32 = 0x6800;
@@ -132,6 +140,8 @@ const GLOBAL_BASE: i32 = 0x4300;
 const PSTATE: i32 = 0x6000;
 const PEND: i32 = 0x6004;
 const FD_SLOT: i32 = 0x5f00;
+const POLL_SUB: i32 = 0x5e00;
+const POLL_EVENT: i32 = 0x5e40;
 const READ_BUF: i32 = 0x10000;
 const READ_CAP: i32 = 60000;
 const HEAP_START: i32 = 0x8000;
@@ -307,6 +317,19 @@ fn w_else(o: &mut Vec<u8>) { o.push(0x05); }
 fn w_end(o: &mut Vec<u8>) { o.push(0x0b); }
 fn w_br(o: &mut Vec<u8>, depth: u32) { o.push(0x0c); leb_u32(o, depth); }
 fn w_br_if(o: &mut Vec<u8>, depth: u32) { o.push(0x0d); leb_u32(o, depth); }
+fn w_global_get_i64(o: &mut Vec<u8>, idx: u32) { o.push(0x23); leb_u32(o, idx); }
+fn w_global_set_i64(o: &mut Vec<u8>, idx: u32) { o.push(0x24); leb_u32(o, idx); }
+
+fn w_put_digit(o: &mut Vec<u8>, p: u32, off: i32, num: u32, div: i64) {
+    w_get(o, p); w_i32c(o, off); o.push(0x6a);
+    w_get(o, num); w_i64c(o, div); o.push(0x7f); w_i64c(o, 10); o.push(0x81);
+    w_i64c(o, 48); o.push(0x7c); o.push(0xa7);
+    w_store_i32_8(o);
+}
+
+fn w_put_byte(o: &mut Vec<u8>, p: u32, off: i32, ch: i32) {
+    w_get(o, p); w_i32c(o, off); o.push(0x6a); w_i32c(o, ch); w_store_i32_8(o);
+}
 
 fn w_untag_i64(o: &mut Vec<u8>) { w_i64c(o, 3); o.push(0x87); }
 fn w_tag_int(o: &mut Vec<u8>) { w_i64c(o, 3); o.push(0x86); }
@@ -1087,6 +1110,7 @@ pub fn compile(bc: &Bytecode) -> Result<Vec<u8>, String> {
     import_types.push(("path_unlink_file", t_path3));
     import_types.push(("path_remove_directory", t_path3));
     import_types.push(("fd_readdir", t_readdir));
+    import_types.push(("poll_oneoff", t_fd_write));
 
     let mut func_types = Vec::new();
     func_types.extend_from_slice(&[
@@ -1106,6 +1130,7 @@ pub fn compile(bc: &Bytecode) -> Result<Vec<u8>, String> {
         t_i64_i64, t_i64_i64, t_i64_i64,
         t_i64_i64, t_concat, t_concat, t_concat, t_i64_i64, t_concat, t_3i64_i64,
         t_concat, t_i64_i64, t_i64_i64, t_i64_i64, t_concat,
+        t_i64_i64, t_i64_i64, t_void, t_i64_i64, t_concat, t_now, t_now,
     ]);
     let mut user_types = Vec::new();
     for f in &bc.funcs {
@@ -1199,6 +1224,13 @@ pub fn compile(bc: &Bytecode) -> Result<Vec<u8>, String> {
     bodies.push(w_body(&[(3, V_I32)], w_fs_remove_body()));
     bodies.push(w_body(&[(4, V_I32), (1, V_I64), (3, V_I32), (1, V_I64), (1, V_I32), (6, V_I64), (1, V_I32)], w_fs_list_dir_body()));
     bodies.push(w_body(&[(1, V_I32), (1, V_I64), (1, V_I32), (1, V_I64), (2, V_I64), (2, V_I32)], w_str_gt_body()));
+    bodies.push(w_body(&[(1, V_I64)], w_sleep_ms_body()));
+    bodies.push(w_body(&[(16, V_I64), (2, V_I32)], w_format_utc_body()));
+    bodies.push(w_body(&[(2, V_I64), (10, V_I32), (2, V_I64)], w_env_init_body()));
+    bodies.push(w_body(&[(1, V_I64)], w_env_get_body()));
+    bodies.push(w_body(&[(2, V_I64)], w_env_set_body()));
+    bodies.push(w_body(&[], w_env_all_body()));
+    bodies.push(w_body(&[], w_env_cwd_body()));
 
     let ctx = WCtx { bc, const_off: &const_off, globals: &globals, func_map: &func_map };
     for (i, f) in bc.funcs.iter().enumerate() {
@@ -1248,9 +1280,10 @@ pub fn compile(bc: &Bytecode) -> Result<Vec<u8>, String> {
     section(&mut m, 3, &fs);
 
     section(&mut m, 5, &[1, 0x00, 2]);
-    let mut gs = vec![1, V_I32, 0x01, 0x41];
+    let mut gs = vec![2, V_I32, 0x01, 0x41];
     leb_i32(&mut gs, HEAP_START);
     gs.push(0x0b);
+    gs.extend_from_slice(&[V_I64, 0x01, 0x42, 0x00, 0x0b]);
     section(&mut m, 6, &gs);
 
     let mut exports = Vec::new();
@@ -1562,6 +1595,28 @@ fn w_compile_function(ctx: &WCtx, f: &crate::bc::Func, fi: usize) -> Result<Vec<
                     w_call(&mut o, F_NOW_MS); w_push_stack(&mut o, sp, scratch_a);
                 } else if name_s == "now_sec" || name_s == "std::time::now_sec" {
                     w_call(&mut o, F_NOW_SEC); w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "sleep_ms" || name_s == "std::time::sleep_ms" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_SLEEP_MS);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "format_utc" || name_s == "std::time::format_utc" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_FORMAT_UTC);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "env_get" || name_s == "std::env::get" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_ENV_GET);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "env_set" || name_s == "std::env::set" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_ENV_SET);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::env::all" {
+                    w_call(&mut o, F_ENV_ALL); w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "cwd" || name_s == "std::env::cwd" {
+                    w_call(&mut o, F_ENV_CWD); w_push_stack(&mut o, sp, scratch_a);
                 } else if name_s == "rand_int" || name_s == "std::rand::int" {
                     w_pop_to(&mut o, sp, scratch_b);
                     w_pop_to(&mut o, sp, scratch_a);
@@ -3475,5 +3530,201 @@ fn w_fs_list_dir_body() -> Vec<u8> {
     w_end(&mut o);
     w_end(&mut o);
     w_get(&mut o, 9);
+    o
+}
+
+// ───────────────────────────── WASM-3 时间与环境运行时 ─────────────────────────────
+
+fn w_sleep_ms_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0=ms；local 1=ms i64
+    w_get(&mut o, 0); w_untag_i64(&mut o); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_i64c(&mut o, 0); o.push(0x57);
+    w_if(&mut o); w_i64c(&mut o, TAG_UNIT); o.push(0x0f); w_end(&mut o);
+    for off in [0, 8, 16, 24, 32] {
+        w_i32c(&mut o, POLL_SUB + off); w_i64c(&mut o, 0); w_store_i64(&mut o);
+    }
+    w_i32c(&mut o, POLL_SUB + 8); w_i32c(&mut o, 1); w_store_i32(&mut o);
+    w_i32c(&mut o, POLL_SUB + 16); w_get(&mut o, 1); w_i64c(&mut o, 1_000_000); o.push(0x7e);
+    w_store_i64(&mut o);
+    w_i32c(&mut o, POLL_SUB); w_i32c(&mut o, POLL_EVENT); w_i32c(&mut o, 1); w_i32c(&mut o, SCRATCH);
+    w_call(&mut o, POLL_ONEOFF); o.push(0x1a);
+    w_i64c(&mut o, TAG_UNIT);
+    o
+}
+
+fn w_format_utc_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0=ms；locals 1=ms,2=days,3=sod,4=hour,5=minute,6=second,7=z,8=era,
+    // 9=doe,10=yoe,11=y,12=doy,13=mp,14=d,15=m,16=tmp i64,17=obj i32,18=p i32
+    w_get(&mut o, 0); w_untag_i64(&mut o); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_i64c(&mut o, 86_400_000); o.push(0x7f); w_set(&mut o, 2);
+    w_get(&mut o, 1); w_i64c(&mut o, 86_400_000); o.push(0x81); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_i64c(&mut o, 0); o.push(0x53);
+    w_if(&mut o);
+    w_get(&mut o, 3); w_i64c(&mut o, 86_400_000); o.push(0x7c); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_i64c(&mut o, 1); o.push(0x7d); w_set(&mut o, 2);
+    w_end(&mut o);
+    w_get(&mut o, 3); w_i64c(&mut o, 3_600_000); o.push(0x7f); w_set(&mut o, 4);
+    w_get(&mut o, 3); w_i64c(&mut o, 3_600_000); o.push(0x81); w_i64c(&mut o, 60_000); o.push(0x7f);
+    w_set(&mut o, 5);
+    w_get(&mut o, 3); w_i64c(&mut o, 60_000); o.push(0x81); w_i64c(&mut o, 1_000); o.push(0x7f);
+    w_set(&mut o, 6);
+    w_get(&mut o, 2); w_i64c(&mut o, 719_468); o.push(0x7c); w_set(&mut o, 7);
+    w_get(&mut o, 7); w_i64c(&mut o, 0); o.push(0x53);
+    w_if(&mut o);
+    w_get(&mut o, 7); w_i64c(&mut o, 146_096); o.push(0x7d); w_set(&mut o, 16);
+    w_else(&mut o);
+    w_get(&mut o, 7); w_set(&mut o, 16);
+    w_end(&mut o);
+    w_get(&mut o, 16); w_i64c(&mut o, 146_097); o.push(0x7f); w_set(&mut o, 8);
+    w_get(&mut o, 7); w_get(&mut o, 8); w_i64c(&mut o, 146_097); o.push(0x7e); o.push(0x7d);
+    w_set(&mut o, 9);
+    w_get(&mut o, 9);
+    w_get(&mut o, 9); w_i64c(&mut o, 1_460); o.push(0x7f); o.push(0x7d);
+    w_get(&mut o, 9); w_i64c(&mut o, 36_524); o.push(0x7f); o.push(0x7c);
+    w_get(&mut o, 9); w_i64c(&mut o, 146_096); o.push(0x7f); o.push(0x7d);
+    w_i64c(&mut o, 365); o.push(0x7f); w_set(&mut o, 10);
+    w_get(&mut o, 10); w_get(&mut o, 8); w_i64c(&mut o, 400); o.push(0x7e); o.push(0x7c);
+    w_set(&mut o, 11);
+    w_get(&mut o, 9);
+    w_get(&mut o, 10); w_i64c(&mut o, 365); o.push(0x7e);
+    w_get(&mut o, 10); w_i64c(&mut o, 4); o.push(0x7f); o.push(0x7c);
+    w_get(&mut o, 10); w_i64c(&mut o, 100); o.push(0x7f); o.push(0x7d);
+    o.push(0x7d); w_set(&mut o, 12);
+    w_get(&mut o, 12); w_i64c(&mut o, 5); o.push(0x7e); w_i64c(&mut o, 2); o.push(0x7c);
+    w_i64c(&mut o, 153); o.push(0x7f); w_set(&mut o, 13);
+    w_get(&mut o, 12);
+    w_get(&mut o, 13); w_i64c(&mut o, 153); o.push(0x7e); w_i64c(&mut o, 2); o.push(0x7c);
+    w_i64c(&mut o, 5); o.push(0x7f); o.push(0x7d);
+    w_i64c(&mut o, 1); o.push(0x7c); w_set(&mut o, 14);
+    w_get(&mut o, 13); w_i64c(&mut o, 10); o.push(0x53);
+    w_if(&mut o);
+    w_get(&mut o, 13); w_i64c(&mut o, 3); o.push(0x7c); w_set(&mut o, 15);
+    w_else(&mut o);
+    w_get(&mut o, 13); w_i64c(&mut o, 9); o.push(0x7d); w_set(&mut o, 15);
+    w_end(&mut o);
+    w_get(&mut o, 15); w_i64c(&mut o, 2); o.push(0x57);
+    w_if(&mut o);
+    w_get(&mut o, 11); w_i64c(&mut o, 1); o.push(0x7c); w_set(&mut o, 11);
+    w_end(&mut o);
+    w_i32c(&mut o, 28); w_call(&mut o, F_ALLOC); w_set(&mut o, 17);
+    w_get(&mut o, 17); w_i64c(&mut o, 20); w_store_i64(&mut o);
+    w_get(&mut o, 17); w_i32c(&mut o, 8); o.push(0x6a); w_set(&mut o, 18);
+    w_put_digit(&mut o, 18, 0, 11, 1_000);
+    w_put_digit(&mut o, 18, 1, 11, 100);
+    w_put_digit(&mut o, 18, 2, 11, 10);
+    w_put_digit(&mut o, 18, 3, 11, 1);
+    w_put_byte(&mut o, 18, 4, 45);
+    w_put_digit(&mut o, 18, 5, 15, 10);
+    w_put_digit(&mut o, 18, 6, 15, 1);
+    w_put_byte(&mut o, 18, 7, 45);
+    w_put_digit(&mut o, 18, 8, 14, 10);
+    w_put_digit(&mut o, 18, 9, 14, 1);
+    w_put_byte(&mut o, 18, 10, 84);
+    w_put_digit(&mut o, 18, 11, 4, 10);
+    w_put_digit(&mut o, 18, 12, 4, 1);
+    w_put_byte(&mut o, 18, 13, 58);
+    w_put_digit(&mut o, 18, 14, 5, 10);
+    w_put_digit(&mut o, 18, 15, 5, 1);
+    w_put_byte(&mut o, 18, 16, 58);
+    w_put_digit(&mut o, 18, 17, 6, 10);
+    w_put_digit(&mut o, 18, 18, 6, 1);
+    w_put_byte(&mut o, 18, 19, 90);
+    w_get(&mut o, 17); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o
+}
+
+fn w_env_init_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // locals 1=map i64,2=count,3=size,4=ptrs,5=buf,6=i,7=ptr,8=j,9=k,10=valptr,11=byte i32,
+    // 12=key i64,13=val i64
+    w_global_get_i64(&mut o, 1); w_i64c(&mut o, 0); o.push(0x52);
+    w_if(&mut o); o.push(0x0f); w_end(&mut o);
+    w_i64c(&mut o, 0); w_call(&mut o, F_MAP_NEW); w_set(&mut o, 1);
+    w_i32c(&mut o, SCRATCH); w_i32c(&mut o, SCRATCH + 4);
+    w_call(&mut o, ENVIRON_SIZES_GET); o.push(0x1a);
+    w_i32c(&mut o, SCRATCH); w_load_i32(&mut o); w_set(&mut o, 2);
+    w_i32c(&mut o, SCRATCH + 4); w_load_i32(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_i32c(&mut o, 0); o.push(0x4a);
+    w_if(&mut o);
+    w_get(&mut o, 2); w_i32c(&mut o, 4); o.push(0x74); w_call(&mut o, F_ALLOC); w_set(&mut o, 4);
+    w_get(&mut o, 3); w_i32c(&mut o, 1); o.push(0x6a); w_call(&mut o, F_ALLOC); w_set(&mut o, 5);
+    w_get(&mut o, 4); w_get(&mut o, 5); w_call(&mut o, ENVIRON_GET); o.push(0x1a);
+    w_i32c(&mut o, 0); w_set(&mut o, 6);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 6); w_get(&mut o, 2); o.push(0x4e); w_br_if(&mut o, 1);
+    w_get(&mut o, 4); w_get(&mut o, 6); w_i32c(&mut o, 2); o.push(0x74); o.push(0x6a);
+    w_load_i32(&mut o); w_set(&mut o, 7);
+    w_i32c(&mut o, 0); w_set(&mut o, 8);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 7); w_get(&mut o, 8); o.push(0x6a); w_load8_u(&mut o); w_set(&mut o, 11);
+    w_get(&mut o, 11); w_i32c(&mut o, 0); o.push(0x46); w_br_if(&mut o, 1);
+    w_get(&mut o, 11); w_i32c(&mut o, 61); o.push(0x46); w_br_if(&mut o, 1);
+    w_get(&mut o, 8); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 8);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_block(&mut o);
+    w_get(&mut o, 11); w_i32c(&mut o, 61); o.push(0x47); w_br_if(&mut o, 0);
+    w_get(&mut o, 7); w_get(&mut o, 8); o.push(0x6a); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 10);
+    w_i32c(&mut o, 0); w_set(&mut o, 9);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 10); w_get(&mut o, 9); o.push(0x6a); w_load8_u(&mut o);
+    w_i32c(&mut o, 0); o.push(0x46); w_br_if(&mut o, 1);
+    w_get(&mut o, 9); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 9);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 7); w_get(&mut o, 8); o.push(0xad); w_call(&mut o, F_STR_ALLOC); w_set(&mut o, 12);
+    w_get(&mut o, 10); w_get(&mut o, 9); o.push(0xad); w_call(&mut o, F_STR_ALLOC); w_set(&mut o, 13);
+    w_get(&mut o, 1); w_get(&mut o, 12); w_get(&mut o, 13); w_call(&mut o, F_MAP_SET); o.push(0x1a);
+    w_end(&mut o);
+    w_get(&mut o, 6); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 6);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 1); w_global_set_i64(&mut o, 1);
+    o
+}
+
+fn w_env_get_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0=name；local 1=value i64
+    w_call(&mut o, F_ENV_INIT);
+    w_global_get_i64(&mut o, 1); w_get(&mut o, 0); w_call(&mut o, F_MAP_GET); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_i64c(&mut o, 7); o.push(0x83); w_i64c(&mut o, 3); o.push(0x51);
+    w_if(&mut o);
+    w_i32c(&mut o, 0); w_i64c(&mut o, 0); w_call(&mut o, F_STR_ALLOC); o.push(0x0f);
+    w_end(&mut o);
+    w_get(&mut o, 1); w_call(&mut o, F_TO_STR);
+    o
+}
+
+fn w_env_set_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=name,1=value；locals 2=map i64,3=str i64
+    w_call(&mut o, F_ENV_INIT);
+    w_global_get_i64(&mut o, 1); w_set(&mut o, 2);
+    w_get(&mut o, 1); w_call(&mut o, F_TO_STR); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_get(&mut o, 0); w_get(&mut o, 3); w_call(&mut o, F_MAP_SET); o.push(0x1a);
+    w_i64c(&mut o, TAG_UNIT);
+    o
+}
+
+fn w_env_all_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_call(&mut o, F_ENV_INIT);
+    w_global_get_i64(&mut o, 1);
+    o
+}
+
+fn w_env_cwd_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_i64c(&mut o, 46 << 3); w_call(&mut o, F_STR_CHR);
     o
 }

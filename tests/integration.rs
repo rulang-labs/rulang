@@ -1037,6 +1037,26 @@ fn wasm字符串与数学运行时() {
 }
 
 #[test]
+fn wasm时间与环境运行时() {
+    let src = temp_file("wasm_time_env.ru",
+        "use std::io;\nuse std::time;\nuse std::env;\nfn main() {\n    println(time::format_utc(0));\n    println(time::format_utc(1700000000000));\n    println(env::get(\"WASM_TEST_VAR\"));\n    env::set(\"WASM_TEST_VAR\", \"hello\");\n    println(env::get(\"WASM_TEST_VAR\"));\n    let all = env::all();\n    println(all[\"WASM_TEST_VAR\"]);\n    println(env::cwd());\n    time::sleep_ms(5);\n    println(\"slept\");\n}\n");
+    let out_path = root().join(".ruc").join("test").join("time_env.wasm");
+    let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
+        src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "wasm build failed: {}", err);
+    if let Ok(ver) = Command::new("wasmtime").arg("--version").output() {
+        if ver.status.success() {
+            let run = Command::new("wasmtime")
+                .args(["--env", "WASM_TEST_VAR=fromhost"])
+                .arg(&out_path).output().unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            assert_eq!(String::from_utf8_lossy(&run.stdout),
+                "1970-01-01T00:00:00Z\n2023-11-14T22:13:20Z\nfromhost\nhello\nhello\n.\nslept\n");
+        }
+    }
+}
+
+#[test]
 fn wasm文件系统扩展() {
     let src = temp_file("wasm_fs_ext.ru",
         "use std::io;\nuse std::fs;\nuse std::str;\nfn main() {\n    mkdir(\"sub\");\n    write_file(\"a.txt\", \"hello\");\n    append_file(\"a.txt\", \" world\");\n    println(read_file(\"a.txt\"));\n    write_bytes(\"b.bin\", bytes_of(\"xy\"));\n    let b = fs::read_bytes(\"b.bin\");\n    println(len(b));\n    println(text_of(b));\n    let names = list_dir(\".\");\n    println(str::join(names, \",\"));\n    remove_file(\"a.txt\");\n    fs::remove(\"b.bin\");\n    fs::remove(\"sub\");\n    println(file_exists(\"a.txt\"));\n    println(file_exists(\"sub\"));\n}\n");
