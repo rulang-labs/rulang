@@ -422,6 +422,7 @@ fn infer_type(
                     | "std::json::stringify" | "std::time::format_utc" => Some("str".to_string()),
                     "std::core::to_int" | "std::str::len" | "std::str::find" | "std::str::ord"
                     | "std::time::now_ms" | "std::time::now_sec" | "std::math::sqrt"
+                    | "std::testing::arena_used"
                     | "std::task::chan" | "std::mmio::read8"
                     | "std::mmio::read16" | "std::mmio::read32"
                     | "std::mmio::read64" => Some("int".to_string()),

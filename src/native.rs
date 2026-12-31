@@ -61,7 +61,7 @@ fn key_tag(ty: Ty) -> Result<u64, String> {
 enum Builtin {
     Print { newline: bool }, ToStr, ToBool, ToInt, StrLen, StrStartsWith, StrEndsWith, StrContains, StrFind, StrTrim, StrOrd, StrChr, StrSlice, StrCase { upper: bool }, StrJoin, StrSplit, StrReplace, StrChars,
     BytesFromStr, BytesToStr, BytesGet, BytesSet, BytesPush, BytesSlice, BytesConcat,
-    ListPush, ListPop, Has, Get, Set, Keys, Del, JsonParse, JsonStringify, NowMs, NowSec, SleepMs, FormatUtc, Cwd, EnvGet, EnvSet, EnvAll, FnV1a, Sha256, HexEncode, HexDecode, Base64Encode, Base64Decode, RandInt, RandBytes, RandShuffle, RandPick, TestingSeed, IoExit, IoInput, IoArgs, FsExists, FsMkdir, FsRemove, FsReadFile, FsReadBytes, FsWriteFile, FsWriteBytes, FsAppendFile, FsListDir, TaskSpawn, TaskJoin, TaskWaitAll, TaskChan, TaskSend, TaskRecv, CorePanic,
+    ListPush, ListPop, Has, Get, Set, Keys, Del, JsonParse, JsonStringify, NowMs, NowSec, SleepMs, FormatUtc, Cwd, EnvGet, EnvSet, EnvAll, FnV1a, Sha256, HexEncode, HexDecode, Base64Encode, Base64Decode, RandInt, RandBytes, RandShuffle, RandPick, TestingSeed, TestingArenaUsed, IoExit, IoInput, IoArgs, FsExists, FsMkdir, FsRemove, FsReadFile, FsReadBytes, FsWriteFile, FsWriteBytes, FsAppendFile, FsListDir, TaskSpawn, TaskJoin, TaskWaitAll, TaskChan, TaskSend, TaskRecv, CorePanic,
     OptionSome, OptionNone, OptionIsSome, OptionIsNone, OptionUnwrap, OptionUnwrapOr,
     ResultOk, ResultErr, ResultIsOk, ResultIsErr, ResultUnwrap, ResultUnwrapOr, ResultUnwrapErr,
     MmioRead8, MmioWrite8, MmioRead16, MmioWrite16, MmioRead32, MmioWrite32,
@@ -149,6 +149,7 @@ fn builtin(name: &str) -> Option<Builtin> {
         "std::rand::shuffle" => Some(Builtin::RandShuffle),
         "std::rand::pick" => Some(Builtin::RandPick),
         "std::testing::seed" => Some(Builtin::TestingSeed),
+        "std::testing::arena_used" => Some(Builtin::TestingArenaUsed),
         "std::option::some" => Some(Builtin::OptionSome),
         "std::option::none" => Some(Builtin::OptionNone),
         "std::option::is_some" => Some(Builtin::OptionIsSome),
@@ -235,6 +236,7 @@ fn native_safe_builtin(b: Builtin) -> bool {
         | Builtin::Get | Builtin::Has | Builtin::Keys
         | Builtin::NowMs | Builtin::NowSec | Builtin::SleepMs | Builtin::FormatUtc
         | Builtin::Cwd | Builtin::EnvGet | Builtin::EnvAll | Builtin::IoArgs
+        | Builtin::TestingArenaUsed
         | Builtin::AssertThat | Builtin::AssertEq | Builtin::AssertFail
     )
 }
@@ -1493,6 +1495,12 @@ fn analyze_fn(
                                 return Err("testing::seed expects one int".to_string());
                             }
                             st.push(Ty::Unit);
+                        }
+                        Builtin::TestingArenaUsed => {
+                            if argc != 0 {
+                                return Err("testing::arena_used takes no arguments".to_string());
+                            }
+                            st.push(Ty::I64);
                         }
                         Builtin::OptionSome => {
                             if argc != 1 { return Err("some expects 1 argument".to_string()); }
@@ -2811,6 +2819,12 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 a.patch_branch(p, self.l.testing_seed as i64 - base as i64);
                                 a.clear_r(RET);
                                 a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::TestingArenaUsed => {
+                                if argc != 0 { return Err("testing::arena_used takes no arguments".to_string()); }
+                                let p = a.call();
+                                a.patch_branch(p, self.l.arena_used as i64 - base as i64);
+                                a.store_base(FP, ss(sp), RET);
                             }
                             Builtin::OptionSome | Builtin::ResultOk => {
                                 if argc != 1 { return Err("some/ok expects 1 argument".to_string()); }

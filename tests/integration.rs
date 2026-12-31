@@ -2526,6 +2526,60 @@ fn main() {
 }
 
 #[test]
+fn 循环内存有界测量() {
+    use std::os::unix::fs::PermissionsExt;
+    // 自包含循环：每轮迭代的字符串分配在区域退出时回滚，arena 使用量不随迭代次数增长
+    let bounded = temp_file("loop_memory_bounded.ru", r#"
+use std::io;
+use std::testing;
+fn main() {
+    needs { std::io, std::testing }
+    let xs = 0..100000;
+    let before = testing::arena_used();
+    for x in xs {
+        let s = "abc" + str(x);
+        let n = len(s);
+    }
+    let after = testing::arena_used();
+    println(str(after - before));
+}
+"#);
+    let bin = root().join(".ruc").join("test").join("loop_memory_bounded.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", bounded.to_str().unwrap(), "-o", bin.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(&bin).output().unwrap();
+    assert!(out.status.success());
+    let delta = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert_eq!(delta, "0", "isolated loop must not grow the arena, got {}", delta);
+
+    // 对照组：向循环外累积的循环不区域化，arena 会增长，说明测量本身有效
+    let growing = temp_file("loop_memory_growing.ru", r#"
+use std::io;
+use std::testing;
+fn main() {
+    needs { std::io, std::testing }
+    let xs = 0..1000;
+    let before = testing::arena_used();
+    var acc = "";
+    for x in xs {
+        acc = acc + "x";
+    }
+    let after = testing::arena_used();
+    println(str(after - before));
+}
+"#);
+    let bin2 = root().join(".ruc").join("test").join("loop_memory_growing.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", growing.to_str().unwrap(), "-o", bin2.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    fs::set_permissions(&bin2, fs::Permissions::from_mode(0o755)).unwrap();
+    let out2 = Command::new(&bin2).output().unwrap();
+    assert!(out2.status.success());
+    let delta2: i64 = String::from_utf8_lossy(&out2.stdout).trim().parse().unwrap_or(-1);
+    assert!(delta2 > 0, "escaping loop should grow the arena, got {}", delta2);
+}
+
+#[test]
 fn 循环体内局部容器不阻止区域化() {
     let src = temp_file("region_local_container.ru", r#"
 use std::io;

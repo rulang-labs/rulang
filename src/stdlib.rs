@@ -46,6 +46,7 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::rand::bytes", 1, 1), ("std::rand::shuffle", 1, 1), ("std::rand::pick", 1, 1),
     // std::testing
     ("std::testing::seed", 1, 1),
+    ("std::testing::arena_used", 0, 0),
     // std::hash
     ("std::hash::fnv1a", 1, 1), ("std::hash::sha256", 1, 1),
     // std::encoding
@@ -467,6 +468,8 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             RNG.with(|cell| *cell.borrow_mut() = RngMode::Deterministic(splitmix64_seed(s)));
             Ok(Value::Unit)
         }
+        // VM 没有 arena（值由 Rc 管理），该内省只对原生后端有意义；VM 恒返回 0。
+        "std::testing::arena_used" => Ok(Value::Int(0)),
 
         // ── std::hash / std::encoding ──
         "std::hash::fnv1a" => {

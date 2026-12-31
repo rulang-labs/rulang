@@ -416,6 +416,7 @@ pub struct RuntimeLabels {
     pub sleep_ms: usize,
     pub format_utc: usize,
     pub cwd: usize,
+    pub arena_used: usize,
     pub env_get: usize,
     pub env_set: usize,
     pub env_all: usize,
@@ -923,6 +924,12 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.store_base(T1, OFF_USED as i32, T3);
     a.store_base(T1, OFF_COUNT as i32, T5);
     a.store_base(T1, OFF_REGION_SP as i32, T0);
+    a.ret();
+
+    // ---- rt_arena_used -> RET=arena 已用字节数（测试/自省） ----
+    l.arena_used = base + a.pos();
+    lea_data(&mut a, base, img, T1, rt.globals_off);
+    a.load_base(RET, T1, OFF_USED as i32);
     a.ret();
 
     // ---- rt_to_str(A0=tag, A1=val) -> RET=str_id ----
