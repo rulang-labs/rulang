@@ -76,7 +76,29 @@ const F_BYTES_PUSH: u32 = 61;
 const F_BYTES_SLICE: u32 = 62;
 const F_BYTES_CONCAT: u32 = 63;
 const F_PUSH_ANY: u32 = 64;
-const USER_BASE: u32 = 65;
+const F_STR_ALLOC: u32 = 65;
+const F_STR_FIND: u32 = 66;
+const F_STR_CONTAINS: u32 = 67;
+const F_STR_STARTS: u32 = 68;
+const F_STR_ENDS: u32 = 69;
+const F_STR_SLICE: u32 = 70;
+const F_STR_SPLIT: u32 = 71;
+const F_STR_JOIN: u32 = 72;
+const F_STR_REPLACE: u32 = 73;
+const F_STR_UPPER: u32 = 74;
+const F_STR_LOWER: u32 = 75;
+const F_STR_TRIM: u32 = 76;
+const F_STR_CHARS: u32 = 77;
+const F_STR_ORD: u32 = 78;
+const F_STR_CHR: u32 = 79;
+const F_MATH_ABS: u32 = 80;
+const F_MATH_MIN: u32 = 81;
+const F_MATH_MAX: u32 = 82;
+const F_MATH_POW: u32 = 83;
+const F_MATH_SQRT: u32 = 84;
+const F_MATH_GCD: u32 = 85;
+const F_MATH_CLAMP: u32 = 86;
+const USER_BASE: u32 = 87;
 
 const SHA_K: i32 = 0x5000;
 const SHA_SCHED: i32 = 0x6800;
@@ -268,6 +290,14 @@ fn w_store_i64(o: &mut Vec<u8>) { o.extend_from_slice(&[0x37, 0x03, 0x00]); }
 fn w_load_i32(o: &mut Vec<u8>) { o.extend_from_slice(&[0x28, 0x02, 0x00]); }
 fn w_store_i32(o: &mut Vec<u8>) { o.extend_from_slice(&[0x36, 0x02, 0x00]); }
 fn w_store_i32_8(o: &mut Vec<u8>) { o.extend_from_slice(&[0x3a, 0x00, 0x00]); }
+fn w_load8_u(o: &mut Vec<u8>) { o.extend_from_slice(&[0x2d, 0x00, 0x00]); }
+fn w_block(o: &mut Vec<u8>) { o.push(0x02); o.push(0x40); }
+fn w_loop(o: &mut Vec<u8>) { o.push(0x03); o.push(0x40); }
+fn w_if(o: &mut Vec<u8>) { o.push(0x04); o.push(0x40); }
+fn w_else(o: &mut Vec<u8>) { o.push(0x05); }
+fn w_end(o: &mut Vec<u8>) { o.push(0x0b); }
+fn w_br(o: &mut Vec<u8>, depth: u32) { o.push(0x0c); leb_u32(o, depth); }
+fn w_br_if(o: &mut Vec<u8>, depth: u32) { o.push(0x0d); leb_u32(o, depth); }
 
 fn w_untag_i64(o: &mut Vec<u8>) { w_i64c(o, 3); o.push(0x87); }
 fn w_tag_int(o: &mut Vec<u8>) { w_i64c(o, 3); o.push(0x86); }
@@ -1028,6 +1058,7 @@ pub fn compile(bc: &Bytecode) -> Result<Vec<u8>, String> {
     let t_concat = w_intern_type(&mut types, vec![V_I64, V_I64], vec![V_I64]);
     let t_3i64_i64 = w_intern_type(&mut types, vec![V_I64, V_I64, V_I64], vec![V_I64]);
     let t_2i64_i32 = w_intern_type(&mut types, vec![V_I64, V_I64], vec![V_I32]);
+    let t_str_alloc = w_intern_type(&mut types, vec![V_I32, V_I64], vec![V_I64]);
 
     let mut import_types = Vec::new();
     import_types.push(("fd_write", t_fd_write));
@@ -1055,6 +1086,10 @@ pub fn compile(bc: &Bytecode) -> Result<Vec<u8>, String> {
         t_i32_i32, t_i32_i32, t_i64_i64, t_i64_i64,
         t_i64_i64,
         t_i64_i64, t_i64_i64, t_concat, t_3i64_i64, t_concat, t_3i64_i64, t_concat, t_concat,
+        t_str_alloc, t_concat, t_concat, t_concat, t_concat, t_3i64_i64,
+        t_concat, t_concat, t_3i64_i64, t_i64_i64, t_i64_i64, t_i64_i64,
+        t_i64_i64, t_i64_i64, t_i64_i64,
+        t_i64_i64, t_concat, t_concat, t_concat, t_i64_i64, t_concat, t_3i64_i64,
     ]);
     let mut user_types = Vec::new();
     for f in &bc.funcs {
@@ -1121,6 +1156,28 @@ pub fn compile(bc: &Bytecode) -> Result<Vec<u8>, String> {
     bodies.push(w_body(&[(1, V_I32), (3, V_I64), (1, V_I32), (4, V_I32)], w_bytes_slice_body()));
     bodies.push(w_body(&[(4, V_I32), (3, V_I64), (3, V_I32)], w_bytes_concat_body()));
     bodies.push(w_body(&[], w_push_any_body()));
+    bodies.push(w_body(&[(2, V_I32)], w_str_alloc_body()));
+    bodies.push(w_body(&[(1, V_I32), (1, V_I64), (1, V_I32), (1, V_I64), (2, V_I64), (1, V_I32), (1, V_I64)], w_str_find_body()));
+    bodies.push(w_body(&[], w_str_contains_body()));
+    bodies.push(w_body(&[], w_str_starts_body()));
+    bodies.push(w_body(&[(1, V_I32), (1, V_I64), (1, V_I32), (1, V_I64), (2, V_I64)], w_str_ends_body()));
+    bodies.push(w_body(&[(1, V_I32), (4, V_I64), (1, V_I32)], w_str_slice_body()));
+    bodies.push(w_body(&[(1, V_I32), (1, V_I64), (1, V_I32), (1, V_I64), (6, V_I64)], w_str_split_body()));
+    bodies.push(w_body(&[(1, V_I32), (1, V_I64), (1, V_I32), (4, V_I64)], w_str_join_body()));
+    bodies.push(w_body(&[(1, V_I32), (1, V_I64), (1, V_I32), (7, V_I64)], w_str_replace_body()));
+    bodies.push(w_body(&[(1, V_I32), (1, V_I64), (1, V_I32), (2, V_I32)], w_str_upper_body()));
+    bodies.push(w_body(&[(1, V_I32), (1, V_I64), (1, V_I32), (2, V_I32)], w_str_lower_body()));
+    bodies.push(w_body(&[(1, V_I32), (3, V_I64)], w_str_trim_body()));
+    bodies.push(w_body(&[(1, V_I32), (4, V_I64)], w_str_chars_body()));
+    bodies.push(w_body(&[(1, V_I32), (1, V_I64)], w_str_ord_body()));
+    bodies.push(w_body(&[(2, V_I32)], w_str_chr_body()));
+    bodies.push(w_body(&[(1, V_I64)], w_math_abs_body()));
+    bodies.push(w_body(&[(3, V_I64)], w_math_min_body()));
+    bodies.push(w_body(&[(3, V_I64)], w_math_max_body()));
+    bodies.push(w_body(&[(3, V_I64)], w_math_pow_body()));
+    bodies.push(w_body(&[], w_math_sqrt_body()));
+    bodies.push(w_body(&[(3, V_I64)], w_math_gcd_body()));
+    bodies.push(w_body(&[(3, V_I64)], w_math_clamp_body()));
 
     let ctx = WCtx { bc, const_off: &const_off, globals: &globals, func_map: &func_map };
     for (i, f) in bc.funcs.iter().enumerate() {
@@ -1489,6 +1546,119 @@ fn w_compile_function(ctx: &WCtx, f: &crate::bc::Func, fi: usize) -> Result<Vec<
                     w_i32c(&mut o, 1); w_call(&mut o, PROC_EXIT);
                     o.push(0x0b);
                     w_i64c(&mut o, TAG_UNIT); w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::find" || name_s == "find" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_STR_FIND);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::contains" || name_s == "contains" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_STR_CONTAINS);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::starts_with" || name_s == "starts_with" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_STR_STARTS);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::ends_with" || name_s == "ends_with" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_STR_ENDS);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::slice" || name_s == "slice" || name_s == "std::core::slice" {
+                    w_pop_to(&mut o, sp, scratch_c);
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b); w_get(&mut o, scratch_c);
+                    w_call(&mut o, F_STR_SLICE);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::split" || name_s == "split" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_STR_SPLIT);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::join" || name_s == "join" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_STR_JOIN);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::replace" || name_s == "replace" {
+                    w_pop_to(&mut o, sp, scratch_c);
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b); w_get(&mut o, scratch_c);
+                    w_call(&mut o, F_STR_REPLACE);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::upper" || name_s == "upper" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_STR_UPPER);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::lower" || name_s == "lower" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_STR_LOWER);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::trim" || name_s == "trim" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_STR_TRIM);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::chars" || name_s == "chars" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_STR_CHARS);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::ord" || name_s == "ord" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_STR_ORD);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::str::chr" || name_s == "chr" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_STR_CHR);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::math::abs" || name_s == "abs" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_MATH_ABS);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::math::min" || name_s == "min" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_MATH_MIN);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::math::max" || name_s == "max" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_MATH_MAX);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::math::pow" || name_s == "pow" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_MATH_POW);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::math::sqrt" || name_s == "sqrt" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_MATH_SQRT);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::math::gcd" || name_s == "gcd" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_MATH_GCD);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::math::clamp" || name_s == "clamp" {
+                    w_pop_to(&mut o, sp, scratch_c);
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b); w_get(&mut o, scratch_c);
+                    w_call(&mut o, F_MATH_CLAMP);
+                    w_push_stack(&mut o, sp, scratch_a);
                 } else {
                     return Err(format!("wasm backend does not support builtin `{}`", name_s));
                 }
@@ -2548,5 +2718,519 @@ fn w_push_any_body() -> Vec<u8> {
     w_get(&mut o, 0); w_get(&mut o, 1); w_call(&mut o, F_BYTES_PUSH); o.push(0x0f);
     o.push(0x0b);
     w_get(&mut o, 0); w_get(&mut o, 1); w_call(&mut o, F_LIST_PUSH);
+    o
+}
+
+// ───────────────────────────── WASM-3 字符串与数学运行时 ─────────────────────────────
+
+fn w_str_alloc_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=src ptr i32, 1=len i64；locals 2=obj i32, 3=i i32
+    w_get(&mut o, 1); o.push(0xa7); w_i32c(&mut o, 8); o.push(0x6a);
+    w_call(&mut o, F_ALLOC); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_get(&mut o, 1); w_store_i64(&mut o);
+    w_i32c(&mut o, 0); w_set(&mut o, 3);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 3); o.push(0xad); w_get(&mut o, 1); o.push(0x59); w_br_if(&mut o, 1);
+    w_get(&mut o, 2); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 3); o.push(0x6a);
+    w_get(&mut o, 0); w_get(&mut o, 3); o.push(0x6a); w_load8_u(&mut o);
+    w_store_i32_8(&mut o);
+    w_get(&mut o, 3); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 3);
+    w_br(&mut o, 0);
+    w_end(&mut o); w_end(&mut o);
+    w_get(&mut o, 2); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o
+}
+
+fn w_str_find_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=s, 1=sub；locals 2=p_s,3=len_s,4=p_sub,5=len_sub,6=i,7=j,8=found,9=max
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_load_i64(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 1); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 4);
+    w_get(&mut o, 4); w_load_i64(&mut o); w_set(&mut o, 5);
+    w_get(&mut o, 5); w_get(&mut o, 3); o.push(0x55);
+    w_if(&mut o);
+    w_i64c(&mut o, -1); w_tag_int(&mut o); o.push(0x0f);
+    w_end(&mut o);
+    w_get(&mut o, 5); w_i64c(&mut o, 0); o.push(0x51);
+    w_if(&mut o);
+    w_i64c(&mut o, 0); w_tag_int(&mut o); o.push(0x0f);
+    w_end(&mut o);
+    w_get(&mut o, 3); w_get(&mut o, 5); o.push(0x7d); w_set(&mut o, 9);
+    w_i64c(&mut o, 0); w_set(&mut o, 6);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 6); w_get(&mut o, 9); o.push(0x55); w_br_if(&mut o, 1);
+    w_i32c(&mut o, 1); w_set(&mut o, 8);
+    w_i64c(&mut o, 0); w_set(&mut o, 7);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 7); w_get(&mut o, 5); o.push(0x59); w_br_if(&mut o, 1);
+    w_get(&mut o, 2); w_i32c(&mut o, 8); o.push(0x6a);
+    w_get(&mut o, 6); o.push(0xa7); o.push(0x6a);
+    w_get(&mut o, 7); o.push(0xa7); o.push(0x6a);
+    w_load8_u(&mut o);
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a);
+    w_get(&mut o, 7); o.push(0xa7); o.push(0x6a);
+    w_load8_u(&mut o);
+    o.push(0x47);
+    w_if(&mut o);
+    w_i32c(&mut o, 0); w_set(&mut o, 8);
+    w_end(&mut o);
+    w_get(&mut o, 8); o.push(0x45); w_br_if(&mut o, 1);
+    w_get(&mut o, 7); w_i64c(&mut o, 1); o.push(0x7c); w_set(&mut o, 7);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 8);
+    w_if(&mut o);
+    w_get(&mut o, 6); w_tag_int(&mut o); o.push(0x0f);
+    w_end(&mut o);
+    w_get(&mut o, 6); w_i64c(&mut o, 1); o.push(0x7c); w_set(&mut o, 6);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_i64c(&mut o, -1); w_tag_int(&mut o);
+    o
+}
+
+fn w_str_contains_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_get(&mut o, 0); w_get(&mut o, 1); w_call(&mut o, F_STR_FIND);
+    w_untag_i64(&mut o); w_i64c(&mut o, 0); o.push(0x59);
+    w_tag_bool(&mut o);
+    o
+}
+
+fn w_str_starts_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_get(&mut o, 0); w_get(&mut o, 1); w_call(&mut o, F_STR_FIND);
+    w_i64c(&mut o, 0); o.push(0x51);
+    w_tag_bool(&mut o);
+    o
+}
+
+fn w_str_ends_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0,1；locals 2=p_s,3=len_s,4=p_sub,5=len_sub,6=start,7=j
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_load_i64(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 1); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 4);
+    w_get(&mut o, 4); w_load_i64(&mut o); w_set(&mut o, 5);
+    w_get(&mut o, 5); w_get(&mut o, 3); o.push(0x55);
+    w_if(&mut o);
+    w_i64c(&mut o, TAG_BOOL); o.push(0x0f);
+    w_end(&mut o);
+    w_get(&mut o, 3); w_get(&mut o, 5); o.push(0x7d); w_set(&mut o, 6);
+    w_i64c(&mut o, 0); w_set(&mut o, 7);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 7); w_get(&mut o, 5); o.push(0x59); w_br_if(&mut o, 1);
+    w_get(&mut o, 2); w_i32c(&mut o, 8); o.push(0x6a);
+    w_get(&mut o, 6); o.push(0xa7); o.push(0x6a);
+    w_get(&mut o, 7); o.push(0xa7); o.push(0x6a);
+    w_load8_u(&mut o);
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a);
+    w_get(&mut o, 7); o.push(0xa7); o.push(0x6a);
+    w_load8_u(&mut o);
+    o.push(0x47);
+    w_if(&mut o);
+    w_i64c(&mut o, TAG_BOOL); o.push(0x0f);
+    w_end(&mut o);
+    w_get(&mut o, 7); w_i64c(&mut o, 1); o.push(0x7c); w_set(&mut o, 7);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_i64c(&mut o, (1 << 3) | TAG_BOOL);
+    o
+}
+
+fn w_str_slice_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=s,1=start,2=end；locals 3=p,4=len,5=start,6=end,7=newlen,8=src
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_load_i64(&mut o); w_set(&mut o, 4);
+    w_get(&mut o, 1); w_untag_i64(&mut o); w_set(&mut o, 5);
+    w_get(&mut o, 2); w_untag_i64(&mut o); w_set(&mut o, 6);
+    w_get(&mut o, 5); w_i64c(&mut o, 0); o.push(0x53);
+    w_if(&mut o); w_i64c(&mut o, 0); w_set(&mut o, 5); w_end(&mut o);
+    w_get(&mut o, 6); w_get(&mut o, 4); o.push(0x55);
+    w_if(&mut o); w_get(&mut o, 4); w_set(&mut o, 6); w_end(&mut o);
+    w_get(&mut o, 6); w_get(&mut o, 5); o.push(0x53);
+    w_if(&mut o); w_get(&mut o, 5); w_set(&mut o, 6); w_end(&mut o);
+    w_get(&mut o, 6); w_get(&mut o, 5); o.push(0x7d); w_set(&mut o, 7);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a);
+    w_get(&mut o, 5); o.push(0xa7); o.push(0x6a); w_set(&mut o, 8);
+    w_get(&mut o, 8); w_get(&mut o, 7); w_call(&mut o, F_STR_ALLOC);
+    o
+}
+
+fn w_str_upper_body() -> Vec<u8> {
+    w_str_case_body(true)
+}
+
+fn w_str_lower_body() -> Vec<u8> {
+    w_str_case_body(false)
+}
+
+fn w_str_case_body(upper: bool) -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0；locals 1=p,2=len,3=obj,4=i,5=b
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); w_set(&mut o, 2);
+    w_get(&mut o, 2); o.push(0xa7); w_i32c(&mut o, 8); o.push(0x6a);
+    w_call(&mut o, F_ALLOC); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_get(&mut o, 2); w_store_i64(&mut o);
+    w_i32c(&mut o, 0); w_set(&mut o, 4);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 4); o.push(0xad); w_get(&mut o, 2); o.push(0x59); w_br_if(&mut o, 1);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a);
+    w_get(&mut o, 4); o.push(0x6a); w_load8_u(&mut o); w_set(&mut o, 5);
+    let (lo, hi, delta) = if upper { (97, 122, -32) } else { (65, 90, 32) };
+    w_get(&mut o, 5); w_i32c(&mut o, lo); o.push(0x4e);
+    w_get(&mut o, 5); w_i32c(&mut o, hi); o.push(0x4c);
+    o.push(0x71);
+    w_if(&mut o);
+    w_get(&mut o, 5); w_i32c(&mut o, delta); o.push(0x6a); w_set(&mut o, 5);
+    w_end(&mut o);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a);
+    w_get(&mut o, 4); o.push(0x6a); w_get(&mut o, 5); w_store_i32_8(&mut o);
+    w_get(&mut o, 4); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 4);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 3); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o
+}
+
+fn w_str_trim_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0；locals 1=p,2=len,3=start,4=end
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); w_set(&mut o, 2);
+    w_i64c(&mut o, 0); w_set(&mut o, 3);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 3); w_get(&mut o, 2); o.push(0x59); w_br_if(&mut o, 1);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a);
+    w_get(&mut o, 3); o.push(0xa7); o.push(0x6a); w_load8_u(&mut o);
+    w_i32c(&mut o, 32); o.push(0x4a); w_br_if(&mut o, 1);
+    w_get(&mut o, 3); w_i64c(&mut o, 1); o.push(0x7c); w_set(&mut o, 3);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 2); w_set(&mut o, 4);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 4); w_get(&mut o, 3); o.push(0x57); w_br_if(&mut o, 1);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a);
+    w_get(&mut o, 4); w_i64c(&mut o, 1); o.push(0x7d); o.push(0xa7); o.push(0x6a);
+    w_load8_u(&mut o); w_i32c(&mut o, 32); o.push(0x4a); w_br_if(&mut o, 1);
+    w_get(&mut o, 4); w_i64c(&mut o, 1); o.push(0x7d); w_set(&mut o, 4);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 0); w_get(&mut o, 3); w_tag_int(&mut o);
+    w_get(&mut o, 4); w_tag_int(&mut o); w_call(&mut o, F_STR_SLICE);
+    o
+}
+
+fn w_str_chars_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0；locals 1=p,2=len,3=list,4=i,5=one
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); w_set(&mut o, 2);
+    w_i64c(&mut o, 0); w_call(&mut o, F_LIST_NEW); w_set(&mut o, 3);
+    w_i64c(&mut o, 0); w_set(&mut o, 4);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 4); w_get(&mut o, 2); o.push(0x59); w_br_if(&mut o, 1);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a);
+    w_get(&mut o, 4); o.push(0xa7); o.push(0x6a);
+    w_i64c(&mut o, 1); w_call(&mut o, F_STR_ALLOC); w_set(&mut o, 5);
+    w_get(&mut o, 3); w_get(&mut o, 5); w_call(&mut o, F_LIST_PUSH); o.push(0x1a);
+    w_get(&mut o, 4); w_i64c(&mut o, 1); o.push(0x7c); w_set(&mut o, 4);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 3);
+    o
+}
+
+fn w_str_ord_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0；locals 1=p,2=len
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_i64c(&mut o, 0); o.push(0x51);
+    w_if(&mut o); w_i64c(&mut o, 0); o.push(0x0f); w_end(&mut o);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_load8_u(&mut o);
+    o.push(0xad); w_tag_int(&mut o);
+    o
+}
+
+fn w_str_chr_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0；locals 1=obj,2=byte
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_i32c(&mut o, 9); w_call(&mut o, F_ALLOC); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_i64c(&mut o, 1); w_store_i64(&mut o);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 2);
+    w_store_i32_8(&mut o);
+    w_get(&mut o, 1); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o
+}
+
+fn w_str_split_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=s,1=sep；locals 2=p_s,3=len_s,4=p_sep,5=len_sep,6=list,7=start,8=rem,9=idx,10=piece,11=i
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_load_i64(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 1); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 4);
+    w_get(&mut o, 4); w_load_i64(&mut o); w_set(&mut o, 5);
+    w_i64c(&mut o, 0); w_call(&mut o, F_LIST_NEW); w_set(&mut o, 6);
+    w_get(&mut o, 5); w_i64c(&mut o, 0); o.push(0x51);
+    w_if(&mut o);
+    w_i64c(&mut o, 0); w_set(&mut o, 11);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 11); w_get(&mut o, 3); o.push(0x59); w_br_if(&mut o, 1);
+    w_get(&mut o, 2); w_i32c(&mut o, 8); o.push(0x6a);
+    w_get(&mut o, 11); o.push(0xa7); o.push(0x6a);
+    w_i64c(&mut o, 1); w_call(&mut o, F_STR_ALLOC); w_set(&mut o, 10);
+    w_get(&mut o, 6); w_get(&mut o, 10); w_call(&mut o, F_LIST_PUSH); o.push(0x1a);
+    w_get(&mut o, 11); w_i64c(&mut o, 1); o.push(0x7c); w_set(&mut o, 11);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 6); o.push(0x0f);
+    w_end(&mut o);
+    w_i64c(&mut o, 0); w_set(&mut o, 7);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 0); w_get(&mut o, 7); w_tag_int(&mut o);
+    w_get(&mut o, 3); w_tag_int(&mut o); w_call(&mut o, F_STR_SLICE); w_set(&mut o, 8);
+    w_get(&mut o, 8); w_get(&mut o, 1); w_call(&mut o, F_STR_FIND);
+    w_untag_i64(&mut o); w_set(&mut o, 9);
+    w_get(&mut o, 9); w_i64c(&mut o, 0); o.push(0x53);
+    w_if(&mut o);
+    w_get(&mut o, 6); w_get(&mut o, 8); w_call(&mut o, F_LIST_PUSH); o.push(0x1a);
+    w_br(&mut o, 2);
+    w_end(&mut o);
+    w_get(&mut o, 0); w_get(&mut o, 7); w_tag_int(&mut o);
+    w_get(&mut o, 7); w_get(&mut o, 9); o.push(0x7c); w_tag_int(&mut o);
+    w_call(&mut o, F_STR_SLICE); w_set(&mut o, 10);
+    w_get(&mut o, 6); w_get(&mut o, 10); w_call(&mut o, F_LIST_PUSH); o.push(0x1a);
+    w_get(&mut o, 7); w_get(&mut o, 9); o.push(0x7c);
+    w_get(&mut o, 5); o.push(0x7c); w_set(&mut o, 7);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 6);
+    o
+}
+
+fn w_str_join_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=list,1=sep；locals 2=obj,3=len,4=data,5=i,6=elem,7=res,8=sep_str
+    w_get(&mut o, 1); w_call(&mut o, F_TO_STR); w_set(&mut o, 8);
+    w_i32c(&mut o, 0); w_i64c(&mut o, 0); w_call(&mut o, F_STR_ALLOC); w_set(&mut o, 7);
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_load_i64(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_i32c(&mut o, 16); o.push(0x6a); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 4);
+    w_i64c(&mut o, 0); w_set(&mut o, 5);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 5); w_get(&mut o, 3); o.push(0x59); w_br_if(&mut o, 1);
+    w_get(&mut o, 4); w_get(&mut o, 5); o.push(0xa7); w_i32c(&mut o, 3); o.push(0x74); o.push(0x6a);
+    w_load_i64(&mut o); w_set(&mut o, 6);
+    w_get(&mut o, 5); w_i64c(&mut o, 0); o.push(0x55);
+    w_if(&mut o);
+    w_get(&mut o, 7); w_get(&mut o, 8); w_call(&mut o, F_CONCAT); w_set(&mut o, 7);
+    w_end(&mut o);
+    w_get(&mut o, 6); w_call(&mut o, F_TO_STR);
+    w_set(&mut o, 6);
+    w_get(&mut o, 7); w_get(&mut o, 6); w_call(&mut o, F_CONCAT); w_set(&mut o, 7);
+    w_get(&mut o, 5); w_i64c(&mut o, 1); o.push(0x7c); w_set(&mut o, 5);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 7);
+    o
+}
+
+fn w_str_replace_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=s,1=old,2=new；locals 3=p_old,4=len_old,5=p_s,6=len_s,7=res,8=i,9=rem,10=idx,11=piece,12=new_str
+    w_get(&mut o, 1); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_load_i64(&mut o); w_set(&mut o, 4);
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 5);
+    w_get(&mut o, 5); w_load_i64(&mut o); w_set(&mut o, 6);
+    w_get(&mut o, 2); w_call(&mut o, F_TO_STR); w_set(&mut o, 12);
+    w_i32c(&mut o, 0); w_i64c(&mut o, 0); w_call(&mut o, F_STR_ALLOC); w_set(&mut o, 7);
+    w_get(&mut o, 4); w_i64c(&mut o, 0); o.push(0x51);
+    w_if(&mut o);
+    w_i64c(&mut o, 0); w_set(&mut o, 8);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 8); w_get(&mut o, 6); o.push(0x59); w_br_if(&mut o, 1);
+    w_get(&mut o, 7); w_get(&mut o, 12); w_call(&mut o, F_CONCAT); w_set(&mut o, 7);
+    w_get(&mut o, 5); w_i32c(&mut o, 8); o.push(0x6a);
+    w_get(&mut o, 8); o.push(0xa7); o.push(0x6a);
+    w_i64c(&mut o, 1); w_call(&mut o, F_STR_ALLOC); w_set(&mut o, 11);
+    w_get(&mut o, 7); w_get(&mut o, 11); w_call(&mut o, F_CONCAT); w_set(&mut o, 7);
+    w_get(&mut o, 8); w_i64c(&mut o, 1); o.push(0x7c); w_set(&mut o, 8);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 7); w_get(&mut o, 12); w_call(&mut o, F_CONCAT); o.push(0x0f);
+    w_end(&mut o);
+    w_i64c(&mut o, 0); w_set(&mut o, 8);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 0); w_get(&mut o, 8); w_tag_int(&mut o);
+    w_get(&mut o, 6); w_tag_int(&mut o); w_call(&mut o, F_STR_SLICE); w_set(&mut o, 9);
+    w_get(&mut o, 9); w_get(&mut o, 1); w_call(&mut o, F_STR_FIND);
+    w_untag_i64(&mut o); w_set(&mut o, 10);
+    w_get(&mut o, 10); w_i64c(&mut o, 0); o.push(0x53);
+    w_if(&mut o);
+    w_get(&mut o, 7); w_get(&mut o, 9); w_call(&mut o, F_CONCAT); w_set(&mut o, 7);
+    w_br(&mut o, 2);
+    w_end(&mut o);
+    w_get(&mut o, 0); w_get(&mut o, 8); w_tag_int(&mut o);
+    w_get(&mut o, 8); w_get(&mut o, 10); o.push(0x7c); w_tag_int(&mut o);
+    w_call(&mut o, F_STR_SLICE); w_set(&mut o, 11);
+    w_get(&mut o, 7); w_get(&mut o, 11); w_call(&mut o, F_CONCAT); w_set(&mut o, 7);
+    w_get(&mut o, 7); w_get(&mut o, 12); w_call(&mut o, F_CONCAT); w_set(&mut o, 7);
+    w_get(&mut o, 8); w_get(&mut o, 10); o.push(0x7c);
+    w_get(&mut o, 4); o.push(0x7c); w_set(&mut o, 8);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 7);
+    o
+}
+
+fn w_math_abs_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_get(&mut o, 0); w_untag_i64(&mut o); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_i64c(&mut o, 0); o.push(0x53);
+    w_if(&mut o);
+    w_i64c(&mut o, 0); w_get(&mut o, 1); o.push(0x7d); w_set(&mut o, 1);
+    w_end(&mut o);
+    w_get(&mut o, 1); w_tag_int(&mut o);
+    o
+}
+
+fn w_math_min_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0,1；locals 2,3,4
+    w_get(&mut o, 0); w_untag_i64(&mut o); w_set(&mut o, 2);
+    w_get(&mut o, 1); w_untag_i64(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_get(&mut o, 3); o.push(0x53);
+    w_if(&mut o);
+    w_get(&mut o, 2); w_set(&mut o, 4);
+    w_else(&mut o);
+    w_get(&mut o, 3); w_set(&mut o, 4);
+    w_end(&mut o);
+    w_get(&mut o, 4); w_tag_int(&mut o);
+    o
+}
+
+fn w_math_max_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_get(&mut o, 0); w_untag_i64(&mut o); w_set(&mut o, 2);
+    w_get(&mut o, 1); w_untag_i64(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_get(&mut o, 3); o.push(0x55);
+    w_if(&mut o);
+    w_get(&mut o, 2); w_set(&mut o, 4);
+    w_else(&mut o);
+    w_get(&mut o, 3); w_set(&mut o, 4);
+    w_end(&mut o);
+    w_get(&mut o, 4); w_tag_int(&mut o);
+    o
+}
+
+fn w_math_pow_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=base,1=exp；locals 2=base,3=exp,4=res
+    w_get(&mut o, 0); w_untag_i64(&mut o); w_set(&mut o, 2);
+    w_get(&mut o, 1); w_untag_i64(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_i64c(&mut o, 0); o.push(0x53);
+    w_if(&mut o); w_i64c(&mut o, 0); o.push(0x0f); w_end(&mut o);
+    w_i64c(&mut o, 1); w_set(&mut o, 4);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 3); w_i64c(&mut o, 0); o.push(0x57); w_br_if(&mut o, 1);
+    w_get(&mut o, 3); w_i64c(&mut o, 1); o.push(0x83); w_i64c(&mut o, 0); o.push(0x52);
+    w_if(&mut o);
+    w_get(&mut o, 4); w_get(&mut o, 2); o.push(0x7e); w_set(&mut o, 4);
+    w_end(&mut o);
+    w_get(&mut o, 3); w_i64c(&mut o, 1); o.push(0x88); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_i64c(&mut o, 0); o.push(0x55);
+    w_if(&mut o);
+    w_get(&mut o, 2); w_get(&mut o, 2); o.push(0x7e); w_set(&mut o, 2);
+    w_end(&mut o);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 4); w_tag_int(&mut o);
+    o
+}
+
+fn w_math_sqrt_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_get(&mut o, 0); w_untag_i64(&mut o);
+    o.push(0xb9);
+    o.push(0x9f);
+    o.push(0xb0);
+    w_tag_int(&mut o);
+    o
+}
+
+fn w_math_gcd_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0,1；locals 2=x,3=y,4=t
+    w_get(&mut o, 0); w_untag_i64(&mut o); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_i64c(&mut o, 0); o.push(0x53);
+    w_if(&mut o);
+    w_i64c(&mut o, 0); w_get(&mut o, 2); o.push(0x7d); w_set(&mut o, 2);
+    w_end(&mut o);
+    w_get(&mut o, 1); w_untag_i64(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_i64c(&mut o, 0); o.push(0x53);
+    w_if(&mut o);
+    w_i64c(&mut o, 0); w_get(&mut o, 3); o.push(0x7d); w_set(&mut o, 3);
+    w_end(&mut o);
+    w_block(&mut o);
+    w_loop(&mut o);
+    w_get(&mut o, 3); w_i64c(&mut o, 0); o.push(0x51); w_br_if(&mut o, 1);
+    w_get(&mut o, 2); w_get(&mut o, 3); o.push(0x81); w_set(&mut o, 4);
+    w_get(&mut o, 3); w_set(&mut o, 2);
+    w_get(&mut o, 4); w_set(&mut o, 3);
+    w_br(&mut o, 0);
+    w_end(&mut o);
+    w_end(&mut o);
+    w_get(&mut o, 2); w_tag_int(&mut o);
+    o
+}
+
+fn w_math_clamp_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=v,1=lo,2=hi；locals 3=res,4=lo,5=hi
+    w_get(&mut o, 0); w_untag_i64(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 1); w_untag_i64(&mut o); w_set(&mut o, 4);
+    w_get(&mut o, 2); w_untag_i64(&mut o); w_set(&mut o, 5);
+    w_get(&mut o, 3); w_get(&mut o, 4); o.push(0x53);
+    w_if(&mut o);
+    w_get(&mut o, 4); w_set(&mut o, 3);
+    w_end(&mut o);
+    w_get(&mut o, 3); w_get(&mut o, 5); o.push(0x55);
+    w_if(&mut o);
+    w_get(&mut o, 5); w_set(&mut o, 3);
+    w_end(&mut o);
+    w_get(&mut o, 3); w_tag_int(&mut o);
     o
 }

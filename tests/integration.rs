@@ -1019,6 +1019,24 @@ fn wasm容器JSON哈希编码() {
 }
 
 #[test]
+fn wasm字符串与数学运行时() {
+    let src = temp_file("wasm_strmath.ru",
+        "use std::io;\nuse std::str;\nuse std::math;\nfn main() {\n    println(str::len(\"hello\"));\n    println(str::find(\"hello world\", \"lo\"));\n    println(str::find(\"abc\", \"z\"));\n    println(str::contains(\"hello\", \"ell\"));\n    println(str::starts_with(\"hello\", \"he\"));\n    println(str::ends_with(\"hello\", \"lo\"));\n    println(str::slice(\"abcdef\", 1, 4));\n    println(str::upper(\"aBc\"));\n    println(str::lower(\"aBc\"));\n    println(str::trim(\"  hi  \"));\n    let parts = str::split(\"a,b,c\", \",\");\n    println(str::join(parts, \"-\"));\n    println(str::replace(\"hello world\", \"o\", \"0\"));\n    println(str::join(str::chars(\"abc\"), \"|\"));\n    println(str::ord(\"A\"));\n    println(str::chr(66));\n    println(math::abs(-5));\n    println(math::min(3, 7));\n    println(math::max(3, 7));\n    println(math::pow(2, 10));\n    println(math::sqrt(97));\n    println(math::gcd(48, 18));\n    println(math::clamp(15, 0, 10));\n}\n");
+    let out_path = root().join(".ruc").join("test").join("strmath.wasm");
+    let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
+        src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "wasm build failed: {}", err);
+    if let Ok(ver) = Command::new("wasmtime").arg("--version").output() {
+        if ver.status.success() {
+            let run = Command::new("wasmtime").arg(&out_path).output().unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            assert_eq!(String::from_utf8_lossy(&run.stdout),
+                "5\n3\n-1\ntrue\ntrue\ntrue\nbcd\nABC\nabc\nhi\na-b-c\nhell0 w0rld\na|b|c\n65\nB\n5\n3\n7\n1024\n9\n6\n10\n");
+        }
+    }
+}
+
+#[test]
 fn wasm文件系统基础() {
     let src = temp_file("wasm_fs.ru",
         "use std::io;\nuse std::fs;\nfn main() {\n    write_file(\"wasm_fs_test.txt\", \"hello-wasm-fs\");\n    println(file_exists(\"wasm_fs_test.txt\"));\n    println(read_file(\"wasm_fs_test.txt\"));\n}\n");
