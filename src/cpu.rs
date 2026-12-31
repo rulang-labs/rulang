@@ -68,3 +68,16 @@ mod tests {
         assert!(parse("no-such", "x86_64").is_err());
     }
 }
+
+#[cfg(test)]
+mod describe_tests {
+    use super::*;
+
+    #[test]
+    fn describe_lists_levels() {
+        let text = describe();
+        assert!(text.contains("x86-64-v3"));
+        assert!(text.contains("armv8.2-a"));
+        assert!(names().contains("armv8-a"));
+    }
+}

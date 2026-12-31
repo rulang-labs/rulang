@@ -60,7 +60,7 @@ fn usage() {
     println!("  ruc build <file.ru> [-o out.rubc]                                   build bytecode");
     println!("  ruc build --native [--target <platform>] [--cpu <level>] [--link <lib>] [--static-lib <file>] <file.ru> [-o out]");
     println!("      platforms: windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64 (default: host)");
-    println!("  ruc targets                                                         list native targets and std module support");
+    println!("  ruc targets [--json]                                                list native targets, cpu levels and std module support");
     println!("  ruc spec [--json]                                                   dump machine-readable language spec");
     println!("  ruc run-bc <file.rubc> [args...]                                    run bytecode");
     println!("  ruc check [--json] <file.ru>                                        check source");
@@ -129,6 +129,10 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<(), String> {
         "spec" => cmd_spec(args),
         "explain" => cmd_explain(args),
         "doc" => cmd_doc(args),
+        "-V" | "--version" | "version" => {
+            println!("ruc {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         "-h" | "--help" | "help" => { usage(); Ok(()) }
         _ => Err(format!("unknown subcommand `{}`; run `ruc --help` for usage", cmd)),
     }

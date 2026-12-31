@@ -4340,3 +4340,13 @@ fn cpu架构级别与目标匹配() {
     assert!(ok, "{}", err);
     assert!(stdout.contains("cpu armv8-a"), "{}", stdout);
 }
+
+#[test]
+fn 版本选项() {
+    let (ok, out, err) = run_cli(&["--version"]);
+    assert!(ok, "{}", err);
+    assert!(out.starts_with("ruc "), "{}", out);
+    let (ok, out2, _) = run_cli(&["version"]);
+    assert!(ok);
+    assert_eq!(out, out2);
+}
