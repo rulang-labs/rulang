@@ -1306,6 +1306,22 @@ fn 原生编译器支持宽度转换() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器支持指针与C内存内建() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let src = temp_file("nc_ptr.ru",
+        "use std::io;\nfn main() {\n    needs { std::io }\n    let p = malloc(8);\n    println(str(p != null_ptr()));\n    let c = cstr(\"hi\");\n    println(str(c != null_ptr()));\n    free(p);\n    println(\"ok\");\n}\n");
+    let elf = root().join(".ruc").join("test").join("nc_ptr.elf");
+    let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    make_executable(&elf);
+    let run = Command::new(&elf).current_dir(root()).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "true\ntrue\nok\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生编译器支持sha256() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);

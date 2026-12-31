@@ -121,6 +121,7 @@
   - 已完成（部分）：native_x64 的 `std::core::to_i64`/`i64(...)` 恒等转换（测试 `自托管整数后端支持i64转换`）。
   - 已完成（部分）：`std::hash::sha256` 在 native_x64 与 native_compiler 后端实现（手写 SHA-256 机器码与 64 个常量表，输出 64 位小写十六进制）；测试 `自托管整数后端支持sha256`、`原生编译器支持sha256`；重建原生种子（SHA-256 `9365b231…`）。
   - 已完成（部分）：固定宽度转换 `i8/i16/i32/i64/u8/u16/u32/u64` 在 native_x64 与 native_compiler 后端实现（越界走统一失败出口）；测试 `自托管整数后端支持宽度转换`、`原生编译器支持宽度转换`；重建原生种子（SHA-256 `08e0b55e…`）。
+  - 已完成（部分）：`null_ptr`/`cstr`/`malloc`/`free` 在 native_compiler 后端实现（与 native_x64 一致，bump 分配）；测试 `原生编译器支持指针与C内存内建`；重建原生种子（SHA-256 `0821f741…`）。
   - 待做：native_x64 其余 std 同步（`json`、`list_dir`、`net` 等）；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
   - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。

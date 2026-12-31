@@ -3359,6 +3359,21 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 if c != 1 { panic("testing::seed expects one argument"); }
                 take_type(stack, "int");
                 push(stack, "unit");
+            } else if name == "null_ptr" || name == "std::core::null_ptr" {
+                if c != 0 { panic("null_ptr takes no arguments"); }
+                push(stack, "int");
+            } else if name == "cstr" || name == "std::core::cstr" {
+                if c != 1 { panic("cstr expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "int");
+            } else if name == "malloc" || name == "std::core::malloc" {
+                if c != 1 { panic("malloc expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "int");
+            } else if name == "free" || name == "std::core::free" {
+                if c != 1 { panic("free expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "unit");
             } else if name == "cwd" || name == "std::env::cwd" {
                 if c != 0 { panic("env::cwd takes no arguments"); }
                 push(stack, "str");
@@ -4279,6 +4294,38 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 } else if name == "std::testing::seed" {
                     push(code, 88);                    // pop rax（no-op 种子）
                     emit_bytes(code, [49, 192, 80]);   // xor eax,eax; push 0
+                } else if name == "null_ptr" || name == "std::core::null_ptr" {
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "cstr" || name == "std::core::cstr" {
+                    emit_bytes(code, [88]);
+                    emit_bytes(code, [76, 139, 0]);
+                    emit_bytes(code, [77, 137, 235]);
+                    emit_bytes(code, [77, 1, 195]);
+                    emit_bytes(code, [73, 131, 195, 1]);
+                    emit_bytes(code, [77, 57, 243]);
+                    let oom = emit_branch(code, [15, 135]);
+                    add_relocation(relocations, oom, -2);
+                    emit_bytes(code, [73, 141, 125, 0]);
+                    emit_bytes(code, [72, 141, 112, 8]);
+                    emit_bytes(code, [76, 137, 193]);
+                    emit_bytes(code, [243, 164]);
+                    emit_bytes(code, [198, 7, 0]);
+                    emit_bytes(code, [76, 137, 232]);
+                    emit_bytes(code, [77, 137, 221]);
+                    emit_bytes(code, [80]);
+                } else if name == "malloc" || name == "std::core::malloc" {
+                    emit_bytes(code, [88]);
+                    emit_bytes(code, [72, 131, 192, 15]);
+                    emit_bytes(code, [72, 131, 224, 240]);
+                    emit_bytes(code, [77, 141, 92, 5, 0]);
+                    emit_bytes(code, [77, 57, 243]);
+                    let oom = emit_branch(code, [15, 135]);
+                    add_relocation(relocations, oom, -2);
+                    emit_bytes(code, [76, 137, 232]);
+                    emit_bytes(code, [77, 137, 221]);
+                    emit_bytes(code, [80]);
+                } else if name == "free" || name == "std::core::free" {
+                    emit_bytes(code, [88, 49, 192, 80]);
                 } else if name == "cwd" || name == "std::env::cwd" {
                     emit_bytes(code, [72, 129, 236, 0, 16, 0, 0]);        // sub rsp, 4096
                     emit_bytes(code, [72, 137, 231, 190, 0, 16, 0, 0, 184, 79, 0, 0, 0, 15, 5]); // getcwd(rsp, 4096)
