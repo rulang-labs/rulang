@@ -745,6 +745,12 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if name == "trim" || name == "std::str::trim" {
                 if c != 1 { panic("trim expects one argument"); }
                 take_type(stack, "str"); push(stack, "str");
+            } else if name == "upper" || name == "std::str::upper" {
+                if c != 1 { panic("upper expects one argument"); }
+                take_type(stack, "str"); push(stack, "str");
+            } else if name == "lower" || name == "std::str::lower" {
+                if c != 1 { panic("lower expects one argument"); }
+                take_type(stack, "str"); push(stack, "str");
             } else if name == "split" || name == "std::str::split" {
                 if c != 2 { panic("split expects two arguments"); }
                 take_type(stack, "str"); take_type(stack, "str"); push(stack, "list:str");
@@ -1443,6 +1449,14 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 } else if name == "trim" || name == "std::str::trim" {
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -43);
+                    push(code, 80);
+                } else if name == "upper" || name == "std::str::upper" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -72);
+                    push(code, 80);
+                } else if name == "lower" || name == "std::str::lower" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -73);
                     push(code, 80);
                 } else if name == "split" || name == "std::str::split" || name == "join" || name == "std::str::join" {
                     emit_bytes(code, [89, 88]);
@@ -3236,6 +3250,51 @@ fn emit_fnv1a(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [77, 141, 108, 36, 24, 76, 137, 224, 65, 95, 65, 92, 91, 195]);
 }
 
+
+// ASCII 大小写转换：入参 rax=源字符串指针（[len][data]），返回 rax=新字符串指针。
+fn emit_ascii_case(code: bytes, relocations: list, upper: bool) -> unit {
+    emit_bytes(code, [83, 72, 137, 195, 72, 139, 8]);
+    // 检查堆空间：rax = r13 + len + 8 <= r14
+    emit_bytes(code, [73, 141, 69, 8, 72, 1, 200, 76, 57, 240]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [73, 137, 77, 0, 73, 141, 125, 8, 72, 141, 115, 8, 72, 137, 202]);
+    let copy = len(code);
+    emit_bytes(code, [72, 133, 210]);
+    let copy_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [138, 6, 136, 7, 72, 255, 198, 72, 255, 199, 72, 255, 202]);
+    let copy_back = emit_branch(code, [233]);
+    patch_branch(code, copy_back, copy);
+    patch_branch(code, copy_done, len(code));
+    // 变换循环：rdx 为剩余长度（复用）
+    emit_bytes(code, [73, 141, 125, 8, 72, 137, 202]);
+    let conv = len(code);
+    emit_bytes(code, [72, 133, 210]);
+    let conv_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [138, 7]);
+    if upper {
+        emit_bytes(code, [60, 97]);
+        let below = emit_branch(code, [15, 130]);
+        emit_bytes(code, [60, 122]);
+        let above = emit_branch(code, [15, 135]);
+        emit_bytes(code, [4, 224, 136, 7]);
+        patch_branch(code, below, len(code));
+        patch_branch(code, above, len(code));
+    } else {
+        emit_bytes(code, [60, 65]);
+        let below = emit_branch(code, [15, 130]);
+        emit_bytes(code, [60, 90]);
+        let above = emit_branch(code, [15, 135]);
+        emit_bytes(code, [4, 32, 136, 7]);
+        patch_branch(code, below, len(code));
+        patch_branch(code, above, len(code));
+    }
+    emit_bytes(code, [72, 255, 199, 72, 255, 202]);
+    let conv_back = emit_branch(code, [233]);
+    patch_branch(code, conv_back, conv);
+    patch_branch(code, conv_done, len(code));
+    // 返回新字符串指针并推进 bump
+    emit_bytes(code, [76, 137, 232, 73, 1, 205, 73, 131, 197, 8, 91, 195]);
+}
 // 把 UTF-8 字节编码为固定小写十六进制文本。
 fn generate_hex_encode(code: bytes, links: list) -> unit {
     emit_bytes(code, [83, 65, 84, 65, 87, 72, 137, 195, 72, 139, 11, 72, 141, 115, 8]);
@@ -3577,6 +3636,10 @@ fn compile_program(program: map) -> bytes {
     emit_env_all(code, relocations, len(global_slots));
     let input_entry = len(code);
     emit_input(code, relocations);
+    let upper_entry = len(code);
+    emit_ascii_case(code, relocations, true);
+    let lower_entry = len(code);
+    emit_ascii_case(code, relocations, false);
     let fnv_entry = len(code);
     emit_fnv1a(code, relocations);
     let hex_encode_entry = len(code);
@@ -3646,6 +3709,8 @@ fn compile_program(program: map) -> bytes {
         else if target == -69 { offset = env_get_entry; }
         else if target == -70 { offset = env_set_entry; }
         else if target == -71 { offset = env_all_entry; }
+        else if target == -72 { offset = upper_entry; }
+        else if target == -73 { offset = lower_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
