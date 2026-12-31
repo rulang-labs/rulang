@@ -67,6 +67,8 @@ pub struct Elf64Builder {
     pub data: Vec<u8>,
     pub entry_offset: usize,
     pub layout: ElfLayout,
+    /// extern 符号名与其 GOT 槽在 `.data` 中的偏移
+    pub externs: Vec<(String, usize)>,
 }
 
 impl Elf64Builder {
@@ -75,7 +77,19 @@ impl Elf64Builder {
     pub fn for_aarch64_none() -> Self { Self::with_layout(LAYOUT_AARCH64_NONE) }
 
     pub fn with_layout(layout: ElfLayout) -> Self {
-        Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, layout }
+        Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, layout, externs: Vec::new() }
+    }
+
+    pub fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> {
+        if self.layout.machine != 62 {
+            return Err("FFI extern calls currently support only linux-x86_64".to_string());
+        }
+        if let Some((_, off)) = self.externs.iter().find(|(n, _)| n == name) {
+            return Ok(*off);
+        }
+        let off = self.add_u64_slot();
+        self.externs.push((name.to_string(), off));
+        Ok(off)
     }
 
     pub fn align_data(&mut self, align: usize) -> usize {
@@ -102,9 +116,100 @@ impl Elf64Builder {
             return Err("native code exceeds .text virtual capacity".to_string());
         }
         let file_text_off = l.text_rva - l.image_base;
-        let data_off = file_text_off + align_up(self.text.len(), l.align);
-        let data_vsize = align_up(self.data.len(), l.align);
-        let text_filesz = file_text_off + self.text.len();
+        let mut text = self.text.clone();
+
+        // 动态链接表：仅当存在 extern 符号时追加；无 extern 时保持原静态 PIE 布局逐字节不变。
+        let mut data = self.data.clone();
+        let mut phnum = PHNUM;
+        let mut interp_off = 0usize;
+        let mut interp_len = 0usize;
+        let mut dynamic_off = 0usize;
+        let mut dynamic_len = 0usize;
+        if !self.externs.is_empty() {
+            if l.machine != 62 {
+                return Err("FFI extern calls currently support only linux-x86_64".to_string());
+            }
+            interp_off = text.len();
+            let interp = b"/lib64/ld-linux-x86-64.so.2\0";
+            text.extend_from_slice(interp);
+            interp_len = interp.len();
+            let data_off = file_text_off + align_up(text.len(), l.align);
+
+            let mut dynstr: Vec<u8> = vec![0];
+            let libc_pos = dynstr.len();
+            dynstr.extend_from_slice(b"libc.so.6\0");
+            let mut name_pos = Vec::new();
+            for (name, _) in &self.externs {
+                name_pos.push(dynstr.len());
+                dynstr.extend_from_slice(name.as_bytes());
+                dynstr.push(0);
+            }
+
+            align_vec(&mut data, 8);
+            let dynstr_off = data.len();
+            data.extend_from_slice(&dynstr);
+
+            align_vec(&mut data, 8);
+            let dynsym_off = data.len();
+            data.extend_from_slice(&[0u8; 24]); // 空符号
+            for pos in &name_pos {
+                let mut sym = [0u8; 24];
+                sym[0..4].copy_from_slice(&(*pos as u32).to_le_bytes());
+                sym[4] = 0x12; // STB_GLOBAL | STT_FUNC
+                data.extend_from_slice(&sym);
+            }
+            let sym_count = self.externs.len() + 1;
+
+            align_vec(&mut data, 8);
+            let hash_off = data.len();
+            data.extend_from_slice(&1u32.to_le_bytes()); // nbucket
+            data.extend_from_slice(&(sym_count as u32).to_le_bytes()); // nchain
+            data.extend_from_slice(&0u32.to_le_bytes()); // bucket[0]
+            for _ in 0..sym_count {
+                data.extend_from_slice(&0u32.to_le_bytes()); // chains
+            }
+
+            align_vec(&mut data, 8);
+            let rela_off = data.len();
+            for (i, (_, got_off)) in self.externs.iter().enumerate() {
+                let r_offset = (l.data_rva + got_off) as u64;
+                let r_info: u64 = (((i as u64) + 1) << 32) | 7; // R_X86_64_JUMP_SLOT
+                data.extend_from_slice(&r_offset.to_le_bytes());
+                data.extend_from_slice(&r_info.to_le_bytes());
+                data.extend_from_slice(&0u64.to_le_bytes());
+            }
+            let rela_len = self.externs.len() * 24;
+
+            align_vec(&mut data, 8);
+            let dyn_off = data.len();
+            let entries: &[(i64, u64)] = &[
+                (1, libc_pos as u64),
+                (5, (l.data_rva + dynstr_off) as u64),
+                (6, (l.data_rva + dynsym_off) as u64),
+                (10, dynstr.len() as u64),
+                (11, 24),
+                (4, (l.data_rva + hash_off) as u64),
+                (23, (l.data_rva + rela_off) as u64),
+                (2, rela_len as u64),
+                (20, 7), // DT_RELA
+                (7, (l.data_rva + rela_off) as u64),
+                (8, rela_len as u64),
+                (9, 24),
+                (0x6fff_fffb, 1), // DT_FLAGS_1 = DF_1_NOW
+                (0, 0),
+            ];
+            for (tag, val) in entries {
+                data.extend_from_slice(&tag.to_le_bytes());
+                data.extend_from_slice(&val.to_le_bytes());
+            }
+            dynamic_off = dyn_off;
+            dynamic_len = entries.len() * 16;
+            phnum = 4;
+        }
+
+        let data_off = file_text_off + align_up(text.len(), l.align);
+        let data_vsize = align_up(data.len(), l.align);
+        let text_filesz = file_text_off + text.len();
         let text_memsz = align_up(text_filesz, l.align);
         let mut out = vec![0u8; data_off + data_vsize];
 
@@ -120,16 +225,34 @@ impl Elf64Builder {
         put_u64(&mut out, 32, EHDR_SIZE as u64); // e_phoff
         put_u16(&mut out, 52, EHDR_SIZE as u16);
         put_u16(&mut out, 54, PHDR_SIZE as u16);
-        put_u16(&mut out, 56, PHNUM as u16);
-
+        let mut ph_i = 0usize;
+        let total_ph = if phnum == 4 { 5 } else { PHNUM };
+        put_u16(&mut out, 56, total_ph as u16);
+        if total_ph == 5 {
+            // PT_PHDR
+            write_phdr(&mut out, EHDR_SIZE + ph_i * PHDR_SIZE, 6, 4, EHDR_SIZE, EHDR_SIZE,
+                total_ph * PHDR_SIZE, total_ph * PHDR_SIZE, 8);
+            ph_i += 1;
+        }
         // PT_LOAD #1：R+X，覆盖 ELF 头与 .text
-        write_phdr(&mut out, EHDR_SIZE, 1, 5, 0, l.image_base, text_filesz, text_memsz, l.align);
+        write_phdr(&mut out, EHDR_SIZE + ph_i * PHDR_SIZE, 1, 5, 0, l.image_base, text_filesz, text_memsz, l.align);
+        ph_i += 1;
         // PT_LOAD #2：R+W，覆盖 .data
-        write_phdr(&mut out, EHDR_SIZE + PHDR_SIZE, 1, 6, data_off, l.data_rva,
-            self.data.len(), data_vsize, l.align);
+        write_phdr(&mut out, EHDR_SIZE + ph_i * PHDR_SIZE, 1, 6, data_off, l.data_rva,
+            data.len(), data_vsize, l.align);
+        ph_i += 1;
+        if total_ph == 5 {
+            // PT_INTERP
+            write_phdr(&mut out, EHDR_SIZE + ph_i * PHDR_SIZE, 3, 4,
+                file_text_off + interp_off, l.text_rva + interp_off, interp_len, interp_len, 1);
+            ph_i += 1;
+            // PT_DYNAMIC
+            write_phdr(&mut out, EHDR_SIZE + ph_i * PHDR_SIZE, 2, 6, data_off + dynamic_off,
+                l.data_rva + dynamic_off, dynamic_len, dynamic_len, 8);
+        }
 
-        out[file_text_off..file_text_off + self.text.len()].copy_from_slice(&self.text);
-        out[data_off..data_off + self.data.len()].copy_from_slice(&self.data);
+        out[file_text_off..file_text_off + text.len()].copy_from_slice(&text);
+        out[data_off..data_off + data.len()].copy_from_slice(&data);
         Ok(out)
     }
 }
@@ -144,10 +267,16 @@ impl Image for Elf64Builder {
     fn align_data(&mut self, align: usize) -> usize { Self::align_data(self, align) }
     fn add_data(&mut self, bytes: &[u8]) -> usize { Self::add_data(self, bytes) }
     fn add_u64_slot(&mut self) -> usize { Self::add_u64_slot(self) }
+    fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> { Self::add_extern_slot(self, name) }
     fn build(&self) -> Result<Vec<u8>, String> { Self::build(self) }
 }
 
 pub fn align_up(v: usize, a: usize) -> usize { (v + a - 1) / a * a }
+
+fn align_vec(v: &mut Vec<u8>, a: usize) {
+    let n = align_up(v.len(), a);
+    v.resize(n, 0);
+}
 
 fn put_u16(b: &mut [u8], p: usize, v: u16) { b[p..p + 2].copy_from_slice(&v.to_le_bytes()); }
 fn put_u32(b: &mut [u8], p: usize, v: u32) { b[p..p + 4].copy_from_slice(&v.to_le_bytes()); }

@@ -52,7 +52,7 @@
   - 已完成：`region_stack` + `REGION_ENTER/EXIT` + `OP_DROP` 基础（`src/vm.rs`，单测 `p1_region_tests`）。
   - 已完成：语义层所有权（move/`clone()`）与 `?` 的移动。
   - 待做：运行时内部仍为 Rc 实现（对外语义已按所有权检查）。
-- [ ] **P1-3 原生区域栈**：`native_rt` 的 arena 改为区域栈（`mark/restore`，`OFF_COUNT` 同步回滚）；`OP_REGION_ENTER/EXIT/DROP` 发射机器码。
+- [x] **P1-3 原生区域栈**：`native_rt` 的 arena 改为区域栈（`mark/restore`，`OFF_COUNT` 同步回滚）；`OP_REGION_ENTER/EXIT/DROP` 发射机器码。
   - 已完成：`OFF_REGION_SP` + `region_used/region_count` 数组 + `rt_region_enter/exit`；`OP_REGION_*` 机器码；`OP_DROP` 语义（arena 回滚）；单测 `native::p1_region_tests`。
   - 已完成：codegen 与 Stage 1 同步对自包含循环体发射 REGION_ENTER/EXIT（P1-4c）。
 - [x] **P1-4 逃逸分析 / 返回值槽**：返回值由调用者提供槽位；赋给外层变量/外层容器时提升到目标区域，无法证明则诊断“不能逃逸”。
@@ -77,6 +77,9 @@
 ## P2 FFI 与系统模式
 
 - [ ] **P2-1 语法**：`extern "C" { ... }`、`unsafe { ... }` 调用点、`*T` 指针类型、`null_ptr`、`#[repr(C)]`；解析器/词法/诊断。
+  - 已完成：`extern "C" { fn name(params) -> ret; }` 顶层声明（解析 + sema 登记，非 C ABI 报错）、`unsafe { ... }` 语句块（解析 + sema 作用域 + codegen 与普通块一致）、`*T` 指针类型名（sema `known_type_name` 支持）、`#[repr(C)]` 属性放行；测试 `ffi语法解析`。
+  - 已完成：`null_ptr()` 内建（VM/原生均返回 0，可赋给 `*T`）；原生后端 extern 调用代码生成：Linux x86-64 通过 GOT 槽间接调用 + 动态链接（PT_PHDR/PT_INTERP/PT_DYNAMIC、.dynstr/.dynsym/SysV hash/.rela.plt、R_X86_64_JUMP_SLOT），测试 `原生extern调用`（调 libc `abs`）。
+  - 限制：extern 参数目前仅整型（`str` 需要 cstr 转换，属 P2-6）；非 Linux x86-64 目标报未支持。
 - [ ] **P2-2 能力与授权**：`needs { ffi "lib" }`；`--allow ffi:lib`；`--sandbox` 默认拒绝；第三方包不能声明 FFI。
 - [ ] **P2-3 原生代码生成**：C ABI 调用约定（x86-64 SysV/Win64、AArch64 AAPCS）；外部函数调用（PLT/GOT 或导入表）。
 - [ ] **P2-4 链接**：Linux ELF 动态链接（先做 x86-64）、静态 `.a`；Windows PE 导入表；macOS dyld。
@@ -161,7 +164,8 @@
 
 ## P8 GPU（远期）
 
-- [ ] **P8-1** G1：daemon 缓存/内存 VFS 完善（已有基础）。
+- [x] **P8-1** G1：daemon 缓存/内存 VFS 完善（已有基础）。
+  - 已完成：内容寻址缓存 + 32MB 修剪（`maybe_trim_cache`）、内存 VFS 改为带 LRU 上限（64 条目 / 4 MiB）；单测 `vfs_entries_are_bounded` 等。
 - [ ] **P8-2** G2：monoid GPU 词法与顺序 oracle 对照。
 - [ ] **P8-3** G3：GPU 函数级代码生成。
 - [ ] **P8-4** G4：常驻 GPU 编译。

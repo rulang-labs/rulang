@@ -45,6 +45,24 @@ impl Ty {
     }
 }
 
+/// `extern "C"` 声明的外部函数签名（目前只需要名字与返回类型）。
+#[derive(Clone, Debug)]
+pub struct ExternSig {
+    pub name: String,
+    pub ret: Option<String>,
+}
+
+/// 把 extern 声明的返回类型映射为原生后端的静态类型。
+pub fn extern_ret_ty(ret: &Option<String>) -> Ty {
+    match ret.as_deref() {
+        Some("bool") => Ty::Bool,
+        Some("str") => Ty::Str,
+        Some("bytes") => Ty::Bytes,
+        Some("unit") | None => Ty::Unit,
+        _ => Ty::I64,
+    }
+}
+
 fn key_tag(ty: Ty) -> Result<u64, String> {
     match ty {
         Ty::I64 => Ok(0),
@@ -67,7 +85,7 @@ enum Builtin {
     MmioRead8, MmioWrite8, MmioRead16, MmioWrite16, MmioRead32, MmioWrite32,
     MmioRead64, MmioWrite64, MmioBarrier,
     Abs, Min, Max, Clamp, Gcd, Pow, Sqrt,
-    AssertThat, AssertEq, AssertFail, TypeOf, Clone,
+    AssertThat, AssertEq, AssertFail, TypeOf, Clone, NullPtr,
     ToIntWidth { lo: i64, hi: i64 },
 }
 
@@ -184,6 +202,7 @@ fn builtin(name: &str) -> Option<Builtin> {
         "std::assert::fail" => Some(Builtin::AssertFail),
         "std::core::type_of" => Some(Builtin::TypeOf),
         "std::core::clone" => Some(Builtin::Clone),
+        "std::core::null_ptr" => Some(Builtin::NullPtr),
         "std::core::to_i8" => Some(Builtin::ToIntWidth { lo: -128, hi: 127 }),
         "std::core::to_i16" => Some(Builtin::ToIntWidth { lo: -32768, hi: 32767 }),
         "std::core::to_i32" => Some(Builtin::ToIntWidth { lo: -2_147_483_648, hi: 2_147_483_647 }),
@@ -279,6 +298,10 @@ pub struct Analysis {
 
 /// 对全部函数做抽象解释，推导出单态参数/返回类型与每条指令的栈类型。
 pub fn analyze(bc: &Bytecode) -> Result<Analysis, String> {
+    analyze_with_externs(bc, &HashMap::new())
+}
+
+pub fn analyze_with_externs(bc: &Bytecode, externs: &HashMap<String, Ty>) -> Result<Analysis, String> {
     let mut param_sigs: Vec<Vec<Option<Ty>>> = bc.funcs.iter()
         .map(|f| vec![None; f.param_count as usize]).collect();
     let mut ret_sigs: Vec<Option<Ty>> = vec![None; bc.funcs.len()];
@@ -309,7 +332,7 @@ pub fn analyze(bc: &Bytecode) -> Result<Analysis, String> {
             let mut fn_changed = false;
             match analyze_fn(
                 bc, fi, &mut param_sigs, &mut ret_sigs, &mut local_sigs[fi],
-                &globals, &mut global_sigs, &mut fn_changed,
+                &globals, &mut global_sigs, &mut fn_changed, externs,
             ) {
                 Ok(types) => {
                     changed |= fn_changed;
@@ -439,6 +462,7 @@ fn analyze_fn(
     local_sigs: &mut [Option<Ty>], globals: &[usize],
     global_sigs: &mut [Option<Ty>],
     changed: &mut bool,
+    externs: &HashMap<String, Ty>,
 ) -> Result<FuncTypes, String> {
     let f = &bc.funcs[fi];
     let mut states: BTreeMap<usize, Vec<Ty>> = BTreeMap::new();
@@ -1644,7 +1668,15 @@ fn analyze_fn(
                             }
                             st.push(args[0]);
                         }
+                        Builtin::NullPtr => {
+                            if argc != 0 {
+                                return Err("null_ptr takes no arguments".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
                     }
+                } else if let Some(ret) = externs.get(name) {
+                    st.push(*ret);
                 } else {
                     return Err(format!(
                         "native AOT backend does not support builtin `{}` yet; use `ruc run`", name));
@@ -1744,6 +1776,8 @@ struct Gen<I: Image, A: TargetAbi, M: MachineCode> {
     func_param_types: Vec<Vec<Ty>>,
     tasks_used: bool,
     fn_slot_str: Vec<bool>,
+    /// extern "C" 声明：函数名 → 返回类型
+    externs: HashMap<String, Ty>,
 }
 
 impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
@@ -2026,6 +2060,22 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                         let p = a.call();
                         self.call_fixups.push((base + p, ti));
                         if shadow != 0 { a.add_sp(shadow as i32); }
+                        a.store_base(FP, ss(sp - argc), RET);
+                    } else if self.externs.contains_key(name) {
+                        // extern "C" 调用：按 ABI 寄存器传参，经 GOT 槽间接调用（动态链接器回填）。
+                        let reg_n = self.abi.reg_arg_count();
+                        if argc > reg_n {
+                            return Err(format!("extern `{}` has {} arguments (register limit {})", name, argc, reg_n));
+                        }
+                        let arg_regs = self.abi.arg_regs();
+                        for i in 0..argc {
+                            a.load_base(arg_regs[i], FP, ss(sp - argc + i));
+                        }
+                        let slot_off = self.img.add_extern_slot(name)?;
+                        let from = self.img.text_rva(base);
+                        let target = self.img.data_rva(slot_off);
+                        let p = a.call_indirect_data(target, from);
+                        a.patch_indirect_data(p, target, from);
                         a.store_base(FP, ss(sp - argc), RET);
                     } else {
                         let b = builtin(name)
@@ -3188,6 +3238,11 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                     }
                                 }
                             }
+                            Builtin::NullPtr => {
+                                if argc != 0 { return Err("null_ptr takes no arguments".to_string()); }
+                                a.mov_imm64(RET, 0);
+                                a.store_base(FP, ss(sp), RET);
+                            }
                             Builtin::ToIntWidth { lo, hi } => {
                                 if argc != 1 { return Err("fixed-width integer conversion expects 1 argument".to_string()); }
                                 a.load_base(A0, FP, ss(sp - 1));
@@ -3756,9 +3811,9 @@ fn check_target_support(bc: &Bytecode, target: Target) -> Result<(), String> {
 }
 
 fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
-    bc: &Bytecode, mut img: I, abi: A, str_limit: i64,
+    bc: &Bytecode, mut img: I, abi: A, str_limit: i64, externs: &HashMap<String, Ty>,
 ) -> Result<Vec<u8>, String> {
-    let analysis = analyze(bc)?;
+    let analysis = analyze_with_externs(bc, externs)?;
     let rt = RuntimeLayout::new(&mut img, &bc.consts, &bc.funcs, analysis.globals.len(), str_limit)?;
     let l = emit_runtime::<I, A, M>(&mut img, &rt, &abi);
     let entries = vec![0usize; bc.funcs.len()];
@@ -3777,6 +3832,7 @@ fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
         func_param_types,
         tasks_used,
         fn_slot_str,
+        externs: externs.clone(),
     };
     for fi in 0..bc.funcs.len() {
         g.emit_fn(bc, fi, &analysis.funcs[fi])?;
@@ -3808,22 +3864,31 @@ fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
 
 /// 把 16B IR 编译为指定平台的可直接执行字节流（零外部工具链）。
 pub fn compile_target(bc: &Bytecode, target: Target) -> Result<Vec<u8>, String> {
+    compile_target_with(bc, target, &[])
+}
+
+/// 同 `compile_target`，但带 `extern "C"` 声明（原生后端据此生成 GOT 调用）。
+pub fn compile_target_with(bc: &Bytecode, target: Target, externs: &[ExternSig]) -> Result<Vec<u8>, String> {
     use crate::arm64::Arm64Asm;
     use crate::x64::Asm;
     check_target_support(bc, target)?;
+    let mut ex_map: HashMap<String, Ty> = HashMap::new();
+    for e in externs {
+        ex_map.insert(e.name.clone(), extern_ret_ty(&e.ret));
+    }
     match target {
-        Target::Windows => compile_with::<_, _, Asm>(bc, PeBuilder::new(), Win64Abi, crate::native_rt::MAX_STR),
-        Target::Linux => compile_with::<_, _, Asm>(bc, Elf64Builder::new(), SysVLinuxAbi, crate::native_rt::MAX_STR),
+        Target::Windows => compile_with::<_, _, Asm>(bc, PeBuilder::new(), Win64Abi, crate::native_rt::MAX_STR, &ex_map),
+        Target::Linux => compile_with::<_, _, Asm>(bc, Elf64Builder::new(), SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map),
         Target::LinuxAarch64 =>
-            compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64(), SysVLinuxAbi, crate::native_rt::MAX_STR),
+            compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64(), SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map),
         Target::WindowsAarch64 =>
-            compile_with::<_, _, Arm64Asm>(bc, PeBuilder::for_aarch64(), Win64Abi, crate::native_rt::MAX_STR),
+            compile_with::<_, _, Arm64Asm>(bc, PeBuilder::for_aarch64(), Win64Abi, crate::native_rt::MAX_STR, &ex_map),
         Target::MacosX86_64 =>
-            compile_with::<_, _, Asm>(bc, MachOBuilder::new_x86_64(), DarwinAbi, crate::native_rt::MAX_STR),
+            compile_with::<_, _, Asm>(bc, MachOBuilder::new_x86_64(), DarwinAbi, crate::native_rt::MAX_STR, &ex_map),
         Target::MacosAarch64 =>
-            compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi, crate::native_rt::MAX_STR),
+            compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi, crate::native_rt::MAX_STR, &ex_map),
         Target::Aarch64None =>
-            compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi, crate::native_rt::MAX_STR_BARE),
+            compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi, crate::native_rt::MAX_STR_BARE, &ex_map),
     }
 }
 

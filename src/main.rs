@@ -186,6 +186,22 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// 从源码 AST 收集 `extern "C"` 声明，供原生后端生成 GOT 调用。
+fn collect_externs(path: &str) -> Result<Vec<native::ExternSig>, String> {
+    let src = read_src(path)?;
+    let tokens = lexer::lex(&src).map_err(|e| format!("line {}, column {}: lexer: {}", e.line, e.col, e.message))?;
+    let prog = parser::parse(&tokens).map_err(|e| format!("line {}, column {}: parser: {}", e.line, e.col, e.message))?;
+    let mut out = Vec::new();
+    for &id in &prog.top {
+        if let ast::Node::Extern { fns, .. } = prog.get(id) {
+            for (name, _params, ret) in fns {
+                out.push(native::ExternSig { name: name.clone(), ret: ret.clone() });
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn cmd_build(args: &[String]) -> Result<(), String> {
     let native = args.iter().any(|x| x == "--native");
     let target_str = args.iter()
@@ -213,7 +229,8 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
     let t0 = Instant::now();
     let bc = compile_file(file)?;
     let bytes = if native {
-        native::compile_target(&bc, target)?
+        let externs = collect_externs(file)?;
+        native::compile_target_with(&bc, target, &externs)?
     } else {
         bc.encode()
     };

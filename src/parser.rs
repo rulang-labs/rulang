@@ -72,10 +72,18 @@ impl<'a> Parser<'a> {
             let mut is_test = false;
             if self.at(TokKind::Attr) {
                 let attr = self.bump().lexeme.clone();
-                if attr != "test" {
-                    return Err(self.err(format!("attribute `#[{}]` is not supported; only `#[test]` is supported", attr)));
+                if attr == "repr(C)" {
+                    // FFI 布局属性：语法接受，当前没有 struct 类型故无需附加语义
+                } else if attr != "test" {
+                    return Err(self.err(format!("attribute `#[{}]` is not supported; only `#[test]` and `#[repr(C)]` are supported", attr)));
+                } else {
+                    is_test = true;
                 }
-                is_test = true;
+            }
+            if self.at(TokKind::Ident) && self.peek().lexeme == "extern" {
+                let id = self.parse_extern_block()?;
+                self.prog.top.push(id);
+                continue;
             }
             match self.kind() {
                 TokKind::Use => {
@@ -115,7 +123,51 @@ impl<'a> Parser<'a> {
         Ok(s)
     }
 
+    fn parse_extern_block(&mut self) -> Result<NodeId, ParseError> {
+        let tok = self.bump(); // `extern`
+        let (line, col) = (tok.line, tok.col);
+        let abi = self.expect(TokKind::Str, "ABI string literal")?.lexeme.clone();
+        if abi != "C" {
+            return Err(self.err(format!("unsupported ABI `{}`; only \"C\" is supported", abi)));
+        }
+        let mut fns = Vec::new();
+        self.expect(TokKind::LBrace, "`{`")?;
+        while !self.at(TokKind::RBrace) && !self.at(TokKind::Eof) {
+            self.expect(TokKind::Fn, "`fn`")?;
+            let name = self.expect(TokKind::Ident, "function name")?.lexeme.clone();
+            self.expect(TokKind::LParen, "`(`")?;
+            let mut params = Vec::new();
+            while !self.at(TokKind::RParen) {
+                let pname = self.expect(TokKind::Ident, "parameter name")?.lexeme.clone();
+                self.expect(TokKind::Colon, "`:`")?;
+                let pty = self.parse_type_name()?;
+                params.push((pname, pty));
+                if self.at(TokKind::Comma) {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+            self.expect(TokKind::RParen, "`)`")?;
+            let ret = if self.at(TokKind::Arrow) {
+                self.bump();
+                Some(self.parse_type_name()?)
+            } else {
+                None
+            };
+            self.expect(TokKind::Semi, "`;`")?;
+            fns.push((name, params, ret));
+        }
+        self.expect(TokKind::RBrace, "`}`")?;
+        Ok(self.node(Node::Extern { abi, fns }, line, col))
+    }
+
     fn parse_type_name(&mut self) -> Result<String, ParseError> {
+        if self.at(TokKind::Star) {
+            self.bump();
+            let inner = self.parse_type_name()?;
+            return Ok(format!("*{}", inner));
+        }
         if self.at(TokKind::LBracket) {
             self.bump();
             let elem = self.parse_type_name()?;
@@ -218,6 +270,14 @@ impl<'a> Parser<'a> {
     fn parse_stmt(&mut self) -> Result<NodeId, ParseError> {
         let t = self.peek();
         let (line, col) = (t.line, t.col);
+        if self.kind() == TokKind::Ident
+            && self.peek().lexeme == "unsafe"
+            && self.tokens.get(self.pos + 1).map(|x| x.kind == TokKind::LBrace).unwrap_or(false)
+        {
+            self.bump();
+            let body = self.parse_block()?;
+            return Ok(self.node(Node::Unsafe(body), line, col));
+        }
         match self.kind() {
             TokKind::Let | TokKind::Var => self.parse_var_decl(),
             TokKind::If => {

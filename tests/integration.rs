@@ -665,6 +665,86 @@ fn agent基准参考实现() {
 }
 
 #[test]
+fn ffi语法解析() {
+    let src = temp_file("ffi_syntax.ru", r#"
+use std::io;
+
+extern "C" {
+    fn puts(s: str) -> int;
+}
+
+#[repr(C)]
+fn layout_ok(n: int) -> int {
+    return n;
+}
+
+fn take(p: *int) -> int {
+    return 0;
+}
+
+fn main() {
+    needs { std::io }
+    unsafe {
+        let x = 1 + 1;
+        println(str(x));
+    }
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", src.to_str().unwrap()]);
+    assert!(ok, "FFI syntax should check: {}", err);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "unsafe block should run: {}", err);
+    assert_eq!(out.trim(), "2");
+
+    let bad = temp_file("ffi_bad_abi.ru", "extern \"Rust\" {\n    fn f() -> int;\n}\n");
+    let (ok, _, err) = run_cli(&["check", bad.to_str().unwrap()]);
+    assert!(!ok, "non-C ABI should be rejected");
+    assert!(err.contains("ABI"), "{}", err);
+}
+
+#[test]
+fn null_ptr内建() {
+    let src = temp_file("null_ptr.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    let p: *int = null_ptr();
+    println(str(p));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert_eq!(out.trim(), "0");
+    let (ok, _, err) = run_cli(&["check", src.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生extern调用() {
+    // extern "C" 调用经 GOT 槽 + 动态链接器解析（Linux x86-64）。
+    let src = temp_file("extern_call.ru", r#"
+use std::io;
+
+extern "C" {
+    fn abs(x: int) -> int;
+}
+
+fn main() {
+    needs { std::io }
+    println(str(abs(-5)));
+}
+"#);
+    let out_path = root().join(".ruc").join("test").join("extern_call.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    make_executable(&out_path);
+    let res = Command::new(&out_path).output().unwrap();
+    assert!(res.status.success(), "native extern call failed: {:?}", res);
+    assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), "5");
+}
+
+#[test]
 fn 目标平台矩阵() {
     let (ok, out, err) = run_cli(&["targets"]);
     assert!(ok, "ruc targets 失败：{}", err);

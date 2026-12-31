@@ -37,6 +37,10 @@ pub trait Image {
         self.add_data(&0u64.to_le_bytes());
         off
     }
+    /// 为 extern 符号分配一个 GOT 槽（数据段偏移）；不支持的平台返回错误。
+    fn add_extern_slot(&mut self, _name: &str) -> Result<usize, String> {
+        Err("FFI extern calls are not supported on this target".to_string())
+    }
     fn build(&self) -> Result<Vec<u8>, String>;
 }
 

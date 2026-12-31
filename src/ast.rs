@@ -50,6 +50,8 @@ pub enum Node {
     Continue,
     Return(Option<NodeId>),
     ExprStmt(NodeId),
+    /// `unsafe { ... }`：FFI 调用点块（语法层接受，执行与普通块一致）。
+    Unsafe(Vec<NodeId>),
     // ── 顶层声明 ──
     Fn {
         name: String,
@@ -58,6 +60,11 @@ pub enum Node {
         body: Vec<NodeId>,
         effects: Vec<String>,
         is_test: bool,
+    },
+    /// `extern "C" { fn name(params) -> ret; ... }`：外部函数声明（FFI 语法层）。
+    Extern {
+        abi: String,
+        fns: Vec<(String, Vec<(String, String)>, Option<String>)>,
     },
     Use { path: String },
 }

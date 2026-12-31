@@ -442,6 +442,13 @@ impl<'a> Gen<'a> {
                 self.emit_expr(e, code);
                 code.push(Instr::new(OP_POP, 0, 0, 0));
             }
+            Node::Unsafe(body) => {
+                self.scopes.push(HashMap::new());
+                for s in &body {
+                    self.emit_stmt(*s, code);
+                }
+                self.scopes.pop();
+            }
             _ => {}
         }
     }

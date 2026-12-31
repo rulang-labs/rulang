@@ -21,6 +21,9 @@ pub const KNOWN_TYPES: &[&str] = &[
 ];
 
 fn known_type_name(t: &str) -> bool {
+    if let Some(inner) = t.strip_prefix('*') {
+        return known_type_name(inner);
+    }
     if KNOWN_TYPES.contains(&t) {
         return true;
     }
@@ -102,6 +105,27 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
                     }
                 }
                 funcs.insert(name.clone(), (id as usize, params.clone(), ret.clone()));
+            }
+            Node::Extern { fns, .. } => {
+                for (name, params, ret) in fns {
+                    for (p, t) in params {
+                        if !known_type_name(t) {
+                            diags.push(Diag {
+                                line, col,
+                                message: format!("extern function `{}` has parameter `{}` with unknown type `{}`", name, p, t),
+                            });
+                        }
+                    }
+                    if let Some(t) = ret {
+                        if !known_type_name(t) {
+                            diags.push(Diag {
+                                line, col,
+                                message: format!("extern function `{}` has unknown return type `{}`", name, t),
+                            });
+                        }
+                    }
+                    funcs.insert(name.clone(), (id as usize, params.clone(), ret.clone()));
+                }
             }
             _ => {}
         }
@@ -288,6 +312,12 @@ fn check_stmt(
                         moved.insert(src.clone());
                     }
                 }
+            }
+        }
+        Node::Unsafe(body) => {
+            let mut s = scope.clone();
+            for &b in body {
+                check_stmt(prog, b as usize, &mut s, ret_ty, has_return, builtins, funcs, uses, moved, diags);
             }
         }
         _ => {}
