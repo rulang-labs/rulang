@@ -844,6 +844,10 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 let kind = take_type(stack, "any");
                 if kind != "int" && kind != "str" && kind != "bool" { panic("native int supports only int, str, and bool"); }
                 push(stack, "int");
+            } else if name == "i64" || name == "std::core::to_i64" {
+                if c != 1 { panic("i64 expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "int");
             } else if name == "bool" || name == "std::core::to_bool" {
                 if c != 1 { panic("bool expects one argument"); }
                 let kind = take_type(stack, "any");
@@ -1439,6 +1443,8 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     push(code, 88);
                     if kind == "str" { add_relocation(relocations, emit_branch(code, [232]), -52); }
                     push(code, 80);
+                } else if name == "i64" || name == "std::core::to_i64" {
+                    // 恒等：int 就是 i64，无需生成指令（值已在栈上）
                 } else if name == "bool" || name == "std::core::to_bool" {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
                     let kind = get(type_stack, len(type_stack) - 1);
