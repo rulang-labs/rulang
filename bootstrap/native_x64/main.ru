@@ -871,6 +871,18 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if name == "cwd" || name == "std::env::cwd" {
                 if c != 0 { panic("env::cwd takes no arguments"); }
                 push(stack, "str");
+            } else if name == "env_get" || name == "std::env::get" {
+                if c != 1 { panic("env::get expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "str");
+            } else if name == "env_set" || name == "std::env::set" {
+                if c != 2 { panic("env::set expects two arguments"); }
+                take_type(stack, "any");
+                take_type(stack, "str");
+                push(stack, "unit");
+            } else if name == "env_all" || name == "std::env::all" {
+                if c != 0 { panic("env::all takes no arguments"); }
+                push(stack, "map:str");
             } else if name == "input" || name == "std::io::input" {
                 if c > 1 { panic("input accepts at most one prompt string"); }
                 if c == 1 { take_type(stack, "str"); }
@@ -1540,6 +1552,27 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     emit_bytes(code, [76, 137, 233, 76, 137, 235, 72, 137, 200]);
                     emit_bytes(code, [72, 129, 196, 0, 16, 0, 0]);
                     push(code, 80);
+                } else if name == "env_get" || name == "std::env::get" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -69);
+                    push(code, 80);
+                } else if name == "env_set" || name == "std::env::set" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    let value_kind = get(type_stack, len(type_stack) - 1);
+                    emit_bytes(code, [89, 88]);
+                    if value_kind != "str" {
+                        push(code, 80);
+                        emit_bytes(code, [72, 137, 200]);
+                        if value_kind == "int" { add_relocation(relocations, emit_branch(code, [232]), -4); }
+                        else { add_relocation(relocations, emit_branch(code, [232]), -8); }
+                        emit_bytes(code, [72, 137, 193]);
+                        push(code, 88);
+                    }
+                    add_relocation(relocations, emit_branch(code, [232]), -70);
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "env_all" || name == "std::env::all" {
+                    add_relocation(relocations, emit_branch(code, [232]), -71);
+                    push(code, 80);
                 } else if name == "input" || name == "std::io::input" {
                     if c == 1 {
                         push(code, 88);
@@ -1664,9 +1697,13 @@ fn initialize_heap(code: bytes, relocations: list, global_count: int) -> unit {
     add_relocation(relocations, emit_branch(code, [15, 131]), -2);
     emit_bytes(code, [73, 137, 197, 77, 141, 181, 0, 0, 0, 16]);
     emit_bytes(code, [73, 137, 199, 73, 129, 197]); // r15 保存全局槽起点
-    write_integer(code, (global_count + 1) * 8, 4);
+    write_integer(code, (global_count + 3) * 8, 4);
     emit_bytes(code, [77, 137, 167]); // mov [r15+disp32],r12
     write_integer(code, global_count * 8, 4);
+    emit_bytes(code, [49, 192, 73, 137, 135]); // 环境覆盖表槽清零
+    write_integer(code, (global_count + 1) * 8, 4);
+    emit_bytes(code, [49, 192, 73, 137, 135]); // 任务列表槽清零
+    write_integer(code, (global_count + 2) * 8, 4);
 }
 
 fn emit_integer_to_string(code: bytes, relocations: list) -> unit {
@@ -2180,6 +2217,235 @@ fn emit_args(code: bytes, relocations: list, global_count: int) -> unit {
     patch_branch(code, reparam, param_loop);
     patch_branch(code, done, len(code));
     emit_bytes(code, [76, 137, 224, 195]);
+}
+
+fn emit_env_get(code: bytes, relocations: list, global_count: int) -> unit {
+    emit_bytes(code, [73, 137, 193]);                                // mov r9, rax       name 对象
+    emit_bytes(code, [73, 139, 151]); write_integer(code, (global_count + 1) * 8, 4); // rdx = 覆盖表头
+    let override_loop = len(code);
+    emit_bytes(code, [72, 133, 210]);                                // test rdx, rdx
+    let envp_fallback = emit_branch(code, [15, 132]);                // jz envp
+    emit_bytes(code, [73, 137, 211]);                                // mov r11, rdx
+    emit_bytes(code, [73, 139, 67, 8]);                              // mov rax, [r11+8]
+    emit_bytes(code, [76, 137, 201]);                                // mov rcx, r9
+    add_relocation(relocations, emit_branch(code, [232]), -7);
+    emit_bytes(code, [133, 192]);                                    // test eax, eax
+    let override_found = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 139, 19]);                                 // mov rdx, [r11]
+    let override_next = emit_branch(code, [233]);
+    patch_branch(code, override_next, override_loop);
+    let override_hit = len(code);
+    patch_branch(code, override_found, override_hit);
+    emit_bytes(code, [73, 139, 67, 16]);                             // mov rax, [r11+16]
+    emit_bytes(code, [195]);
+    let envp_start = len(code);
+    patch_branch(code, envp_fallback, envp_start);
+    emit_bytes(code, [76, 137, 200]);                                // mov rax, r9
+    emit_bytes(code, [72, 139, 8]);                                  // mov rcx, [rax]      name_len
+    emit_bytes(code, [76, 141, 80, 8]);                              // lea r10, [rax+8]    name bytes
+    emit_bytes(code, [73, 139, 159]); write_integer(code, global_count * 8, 4); // mov rbx, [r15+off]
+    emit_bytes(code, [72, 139, 19]);                                 // mov rdx, [rbx]      argc
+    emit_bytes(code, [72, 141, 92, 211, 16]);                        // lea rbx, [rbx+rdx*8+16]  envp
+    let entry_loop = len(code);
+    emit_bytes(code, [72, 139, 51, 72, 133, 246]);                   // mov rsi,[rbx]; test rsi,rsi
+    let not_found_jump = emit_branch(code, [15, 132]);               // jz not_found
+    emit_bytes(code, [69, 49, 192]);                                 // xor r8d, r8d
+    let cmp_loop = len(code);
+    emit_bytes(code, [76, 57, 193]);                                 // cmp r8, rcx
+    let prefix_jump = emit_branch(code, [15, 132]);                  // je prefix_end
+    emit_bytes(code, [66, 138, 4, 6]);                               // mov al, [rsi+r8]
+    emit_bytes(code, [67, 138, 20, 2]);                              // mov dl, [r10+r8]
+    emit_bytes(code, [56, 208]);                                     // cmp al, dl
+    let mismatch_jump = emit_branch(code, [15, 133]);                // jne next_entry
+    emit_bytes(code, [73, 255, 192]);                                // inc r8
+    let back_cmp = emit_branch(code, [233]);
+    patch_branch(code, back_cmp, cmp_loop);
+    let next_entry = len(code);
+    patch_branch(code, mismatch_jump, next_entry);
+    emit_bytes(code, [72, 131, 195, 8]);                             // add rbx, 8
+    let back_entry = emit_branch(code, [233]);
+    patch_branch(code, back_entry, entry_loop);
+    let prefix_end = len(code);
+    patch_branch(code, prefix_jump, prefix_end);
+    emit_bytes(code, [138, 4, 14, 60, 61]);                          // mov al,[rsi+rcx]; cmp al,'='
+    let not_eq_jump = emit_branch(code, [15, 133]);                  // jne next_entry
+    patch_branch(code, not_eq_jump, next_entry);
+    emit_bytes(code, [72, 141, 116, 14, 1]);                         // lea rsi, [rsi+rcx+1]
+    emit_bytes(code, [49, 210]);                                     // xor edx, edx
+    let len_loop = len(code);
+    emit_bytes(code, [138, 4, 22, 132, 192]);                        // mov al,[rsi+rdx]; test al,al
+    let len_done = emit_branch(code, [15, 132]);                     // jz len_done
+    emit_bytes(code, [72, 255, 194]);                                // inc rdx
+    let len_back = emit_branch(code, [233]);
+    patch_branch(code, len_back, len_loop);
+    let after_len = len(code);
+    patch_branch(code, len_done, after_len);
+    emit_bytes(code, [72, 141, 74, 8]);                              // lea rcx, [rdx+8]
+    emit_bytes(code, [77, 141, 93, 0, 73, 1, 203]);                  // lea r11,[r13]; add r11,rcx
+    emit_bytes(code, [77, 57, 243]);                                 // cmp r11, r14
+    let oom = emit_branch(code, [15, 135]);                          // ja fail
+    add_relocation(relocations, oom, -2);
+    emit_bytes(code, [73, 137, 85, 0]);                              // mov [r13], rdx
+    emit_bytes(code, [49, 255]);                                     // xor edi, edi
+    let copy_loop = len(code);
+    emit_bytes(code, [72, 57, 215]);                                 // cmp rdi, rdx
+    let copy_done = emit_branch(code, [15, 131]);                    // jae copy_done
+    emit_bytes(code, [138, 4, 62]);                               // mov al, [rsi+rdi]
+    emit_bytes(code, [65, 136, 68, 61, 8]);                          // mov [r13+rdi+8], al
+    emit_bytes(code, [72, 255, 199]);                                // inc rdi
+    let copy_back = emit_branch(code, [233]);
+    patch_branch(code, copy_back, copy_loop);
+    let after_copy = len(code);
+    patch_branch(code, copy_done, after_copy);
+    emit_bytes(code, [76, 137, 232, 77, 137, 221, 195]);             // mov rax,r13; mov r13,r11; ret
+    let empty_entry = len(code);
+    patch_branch(code, not_found_jump, empty_entry);
+    emit_bytes(code, [73, 141, 77, 8]);                              // lea rcx, [r13+8]
+    emit_bytes(code, [76, 137, 232]);                                // mov rax, r13
+    emit_bytes(code, [76, 57, 241]);                                 // cmp rcx, r14
+    let oom2 = emit_branch(code, [15, 135]);
+    add_relocation(relocations, oom2, -2);
+    emit_bytes(code, [73, 199, 69, 0, 0, 0, 0, 0]);                  // mov qword [r13], 0
+    emit_bytes(code, [73, 137, 205]);                                // mov r13, rcx
+    emit_bytes(code, [195]);                                         // ret
+}
+
+// env::set(name, value)：覆盖已有变量，或在覆盖表头部新增记录。
+fn emit_env_set(code: bytes, relocations: list, global_count: int) -> unit {
+    emit_bytes(code, [73, 137, 194]);                                // mov r10, rax      name
+    emit_bytes(code, [73, 137, 203]);                                // mov r11, rcx      value
+    emit_bytes(code, [73, 139, 151]); write_integer(code, (global_count + 1) * 8, 4); // rdx = 表头
+    let scan = len(code);
+    emit_bytes(code, [72, 133, 210]);                                // test rdx, rdx
+    let create = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 137, 209]);                                // mov r9, rdx
+    emit_bytes(code, [72, 139, 66, 8]);                              // mov rax, [rdx+8]
+    emit_bytes(code, [76, 137, 209]);                                // mov rcx, r10
+    add_relocation(relocations, emit_branch(code, [232]), -7);
+    emit_bytes(code, [133, 192]);                                    // test eax, eax
+    let found = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 139, 17]);                                 // mov rdx, [r9]
+    let next = emit_branch(code, [233]);
+    patch_branch(code, next, scan);
+    let found_at = len(code);
+    patch_branch(code, found, found_at);
+    emit_bytes(code, [77, 137, 89, 16]);                             // mov [r9+16], r11
+    emit_bytes(code, [195]);
+    let create_at = len(code);
+    patch_branch(code, create, create_at);
+    emit_bytes(code, [76, 137, 234]);                                // mov rdx, r13
+    emit_bytes(code, [77, 141, 69, 24]);                             // lea r8, [r13+24]
+    emit_bytes(code, [77, 57, 240]);                                 // cmp r8, r14
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 139, 143]); write_integer(code, (global_count + 1) * 8, 4); // r9 = 旧表头
+    emit_bytes(code, [77, 137, 77, 0]);                              // [r13] = r9
+    emit_bytes(code, [77, 137, 85, 8]);                              // [r13+8] = r10
+    emit_bytes(code, [77, 137, 93, 16]);                             // [r13+16] = r11
+    emit_bytes(code, [77, 137, 175]); write_integer(code, (global_count + 1) * 8, 4); // 表头 = r13
+    emit_bytes(code, [77, 137, 197]);                                // mov r13, r8
+    emit_bytes(code, [195]);
+}
+
+// env::all()：从 envp 构造映射，再叠加覆盖表中的最新值。
+fn emit_env_all(code: bytes, relocations: list, global_count: int) -> unit {
+    emit_bytes(code, [49, 192]);                                     // xor eax, eax
+    add_relocation(relocations, emit_branch(code, [232]), -11);      // new_list(0)
+    push(code, 80);                                                  // 保存映射
+    emit_bytes(code, [73, 139, 159]); write_integer(code, global_count * 8, 4); // rbx = 初始栈
+    emit_bytes(code, [72, 139, 19]);                                 // rdx = argc
+    emit_bytes(code, [72, 141, 92, 211, 16]);                        // rbx = envp
+    push(code, 83);                                                  // 保存 envp 游标
+    let envp_loop = len(code);
+    emit_bytes(code, [72, 139, 28, 36, 72, 139, 51, 72, 133, 246]); // rbx=[rsp]; rsi=*rbx; test
+    let overrides = emit_branch(code, [15, 132]);
+    emit_bytes(code, [49, 201]);                                     // xor ecx, ecx
+    let scan = len(code);
+    emit_bytes(code, [138, 4, 14]);                                  // mov al, [rsi+rcx]
+    emit_bytes(code, [132, 192]);                                    // test al, al
+    let no_eq = emit_branch(code, [15, 132]);
+    emit_bytes(code, [60, 61]);                                      // cmp al, '='
+    let has_eq = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 255, 193]);                                // inc rcx
+    let scan_back = emit_branch(code, [233]);
+    patch_branch(code, scan_back, scan);
+    let has_eq_at = len(code);
+    patch_branch(code, has_eq, has_eq_at);
+    emit_bytes(code, [72, 141, 124, 14, 1]);                         // lea rdi, [rsi+rcx+1]
+    let value_scan = emit_branch(code, [233]);
+    let no_eq_at = len(code);
+    patch_branch(code, no_eq, no_eq_at);
+    emit_bytes(code, [72, 141, 60, 14]);                             // lea rdi, [rsi+rcx]
+    let value_scan_at = len(code);
+    patch_branch(code, value_scan, value_scan_at);
+    emit_bytes(code, [69, 49, 201]);                                 // xor r9d, r9d
+    let vlen = len(code);
+    emit_bytes(code, [66, 138, 4, 15]);                              // mov al, [rdi+r9]
+    emit_bytes(code, [132, 192]);                                    // test al, al
+    let vlen_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 255, 193]);                                // inc r9
+    let vlen_back = emit_branch(code, [233]);
+    patch_branch(code, vlen_back, vlen);
+    patch_branch(code, vlen_done, len(code));
+    emit_bytes(code, [72, 137, 250]);                                // mov rdx, rdi（保存 value 指针）
+    emit_bytes(code, [77, 137, 234]);                                // mov r10, r13
+    emit_bytes(code, [73, 1, 202]);                                  // add r10, rcx（key 长度）
+    emit_bytes(code, [73, 131, 194, 8]);                             // add r10, 8
+    emit_bytes(code, [77, 57, 242]);                                 // cmp r10, r14
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [73, 137, 77, 0]);                              // [r13] = key_len
+    emit_bytes(code, [49, 255]);                                     // xor edi, edi
+    let key_copy = len(code);
+    emit_bytes(code, [72, 57, 207]);                                 // cmp rdi, rcx
+    let key_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [138, 4, 62]);                                  // mov al, [rsi+rdi]
+    emit_bytes(code, [65, 136, 68, 61, 8]);                          // [r13+rdi+8] = al
+    emit_bytes(code, [72, 255, 199]);                                // inc rdi
+    let key_back = emit_branch(code, [233]);
+    patch_branch(code, key_back, key_copy);
+    patch_branch(code, key_done, len(code));
+    emit_bytes(code, [77, 137, 232]);                                // mov r8, r13
+    emit_bytes(code, [77, 137, 213]);                                // mov r13, r10
+    emit_bytes(code, [77, 137, 234]);                                // mov r10, r13
+    emit_bytes(code, [77, 1, 202]);                                  // add r10, r9
+    emit_bytes(code, [73, 131, 194, 8]);                             // add r10, 8
+    emit_bytes(code, [77, 57, 242]);                                 // cmp r10, r14
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 137, 77, 0]);                              // [r13] = value_len
+    emit_bytes(code, [72, 137, 214]);                                // mov rsi, rdx（value 字节源）
+    emit_bytes(code, [49, 201]);                                     // xor ecx, ecx
+    let value_copy = len(code);
+    emit_bytes(code, [76, 57, 201]);                                 // cmp rcx, r9
+    let value_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [138, 4, 14]);                                  // mov al, [rsi+rcx]
+    emit_bytes(code, [65, 136, 68, 13, 8]);                          // [r13+rcx+8] = al
+    emit_bytes(code, [72, 255, 193]);                                // inc rcx
+    let value_back = emit_branch(code, [233]);
+    patch_branch(code, value_back, value_copy);
+    patch_branch(code, value_done, len(code));
+    emit_bytes(code, [76, 137, 234]);                                // mov rdx, r13
+    emit_bytes(code, [77, 137, 213]);                                // mov r13, r10
+    emit_bytes(code, [72, 139, 68, 36, 8]);                          // mov rax, [rsp+8]（映射）
+    emit_bytes(code, [76, 137, 193]);                                // mov rcx, r8
+    add_relocation(relocations, emit_branch(code, [232]), -16);
+    emit_bytes(code, [72, 131, 4, 36, 8]);                           // add qword [rsp], 8（envp 前进）
+    let envp_back = emit_branch(code, [233]);
+    patch_branch(code, envp_back, envp_loop);
+    let override_at = len(code);
+    patch_branch(code, overrides, override_at);
+    emit_bytes(code, [91]);                                          // pop rbx（envp 游标）
+    emit_bytes(code, [73, 139, 159]); write_integer(code, (global_count + 1) * 8, 4);
+    let override_loop = len(code);
+    emit_bytes(code, [72, 133, 219]);                                // test rbx, rbx
+    let done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 139, 4, 36]);                              // mov rax, [rsp]（映射）
+    emit_bytes(code, [72, 139, 75, 8]);                              // mov rcx, [rbx+8]
+    emit_bytes(code, [72, 139, 83, 16]);                             // mov rdx, [rbx+16]
+    add_relocation(relocations, emit_branch(code, [232]), -16);
+    emit_bytes(code, [72, 139, 27]);                                 // mov rbx, [rbx]
+    let override_back = emit_branch(code, [233]);
+    patch_branch(code, override_back, override_loop);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [88, 195]);                                     // pop rax; ret
 }
 
 fn emit_file_operations(code: bytes, relocations: list) -> list {
@@ -3206,6 +3472,12 @@ fn compile_program(program: map) -> bytes {
     emit_sleep(code, relocations);
     let format_utc_entry = len(code);
     emit_format_utc(code, relocations);
+    let env_get_entry = len(code);
+    emit_env_get(code, relocations, len(global_slots));
+    let env_set_entry = len(code);
+    emit_env_set(code, relocations, len(global_slots));
+    let env_all_entry = len(code);
+    emit_env_all(code, relocations, len(global_slots));
     let input_entry = len(code);
     emit_input(code, relocations);
     let fnv_entry = len(code);
@@ -3274,6 +3546,9 @@ fn compile_program(program: map) -> bytes {
         else if target == -66 { offset = base64_decode_entry; }
         else if target == -67 { offset = base64_value_entry; }
         else if target == -68 { offset = format_utc_entry; }
+        else if target == -69 { offset = env_get_entry; }
+        else if target == -70 { offset = env_set_entry; }
+        else if target == -71 { offset = env_all_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
