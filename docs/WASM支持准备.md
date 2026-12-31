@@ -63,9 +63,9 @@
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | WASM-0 | 设计定稿（本文）；`TargetInfo.pointer_bits` 元数据 | ✅ |
-| WASM-1 | `WasmAsm` 编码器骨架 + 最小 wasm 模块（类型/函数/代码/memory 段） | ✅ 最小模块（固定 hello world，`wasm32-wasi` 目标） |
-| WASM-2 | `TargetAbi` 的 WASI 版（`fd_write`/`proc_exit`/`args_get`/`environ_get`/`clock_time_get`/`random_get`）+ 接 `native_rt` | ⬜ hello world 在 wasmtime 输出正确 |
-| WASM-3 | std 覆盖（str/bytes/math/json/hash/encoding/time/env/fs），矩阵标注 net/task | 与 VM 输出一致 |
+| WASM-2 | `WasmAsm` 编码器骨架 + 最小 wasm 模块（类型/函数/代码/memory 段） | ✅ 最小模块（固定 hello world，`wasm32-wasi` 目标） |
+| WASM-2 | `src/wasm.rs` 直接字节码后端 + WASI imports（`fd_write`/`proc_exit`/`args_get`/`environ_get`/`clock_time_get`/`random_get` 等） | ✅ `examples/minimal.ru` 在 wasmtime 输出正确 |
+| WASM-3 | std 覆盖（str/bytes/math/json/hash/encoding/time/env/fs），矩阵标注 net/task | 🟡 容器/JSON/fnv1a/hex/fs 已通，base64/sha256/bytes 与完整 str/math 待补 |
 | WASM-4 | CI `wasm32-wasi` job（wasmtime 执行 + 输出比对） | CI 绿 |
 
 ## 6. 现状结论
@@ -73,3 +73,6 @@
 - **立即准备**：`pointer_bits` 元数据（本文档 + `src/native.rs`）已经完成；其余准备项已满足
   （syscall 走 `TargetAbi`、静态 arena 可用、目标矩阵机制就位）。
 - 真正的 wasm 编码器（WASM-1）与 WASI ABI（WASM-2）是后续独立阶段的工作量（2~3 周量级）。
+- 当前 WASM-2/WASM-3 基础已采用直接字节码到 wasm 的后端（`src/wasm.rs`），已导入完整 WASI 基础 ABI
+  并在 `wasmtime` 上运行 `examples/minimal.ru`；容器、JSON、fnv1a、hex、fs 基础已接入，
+  `std::net`/`std::task` 在目标矩阵中明确拒绝；base64、sha256、bytes 与完整 str/math 仍待补齐。

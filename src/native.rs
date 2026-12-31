@@ -3965,8 +3965,8 @@ pub fn compile_target_with(bc: &Bytecode, target: Target, externs: &[ExternSig])
             compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi, crate::native_rt::MAX_STR, &ex_map),
         Target::Aarch64None =>
             compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi, crate::native_rt::MAX_STR_BARE, &ex_map),
-        // WASM-1：最小 wasm32-wasi 模块（固定 hello world；WASM-2 接运行时）
-        Target::Wasm32Wasi => Ok(crate::wasm::hello_world()),
+        // WASM-2：直接字节码后端 + WASI import
+        Target::Wasm32Wasi => crate::wasm::compile(bc),
     }
 }
 

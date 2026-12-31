@@ -952,18 +952,108 @@ fn 原生编译器支持env_cwd() {
 
 #[test]
 fn wasm最小模块可生成() {
+    let src = temp_file("wasm_probe.ru",
+        "use std::io;\nuse std::time;\nfn add(a: int, b: int) -> int { return a + b; }\nfn main() {\n    println(\"wasm hello\");\n    println(\"sum = \" + str(add(2, 3)));\n    println(time::now_ms() >= 0);\n}\n");
     let out_path = root().join(".ruc").join("test").join("hw.wasm");
-    let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi", "examples/hello.ru",
+    let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi", src.to_str().unwrap(),
         "-o", out_path.to_str().unwrap()]);
     assert!(ok, "wasm build failed: {}", err);
     let bytes = fs::read(&out_path).unwrap();
     assert_eq!(&bytes[..8], b"\0asm\x01\x00\x00\x00", "wasm magic/version mismatch");
     assert!(bytes.windows(22).any(|w| w == b"wasi_snapshot_preview1"), "missing WASI import");
-    assert!(bytes.windows(8).any(|w| w == b"fd_write"), "missing fd_write import");
+    for import in ["fd_write", "proc_exit", "args_get", "args_sizes_get",
+                   "environ_get", "environ_sizes_get", "clock_time_get", "random_get"] {
+        assert!(bytes.windows(import.len()).any(|w| w == import.as_bytes()),
+            "missing WASI import {}", import);
+    }
     assert!(bytes.windows(7).any(|w| w == b"_start\0"), "missing _start export");
-    assert!(bytes.windows(12).any(|w| w == b"hello world\n"), "missing data segment");
+    assert!(bytes.windows(6).any(|w| w == b"memory"), "missing memory export");
+    assert!(bytes.windows(10).any(|w| w == b"wasm hello"), "missing data segment");
+    if let Ok(ver) = Command::new("wasmtime").arg("--version").output() {
+        if ver.status.success() {
+            let run = Command::new("wasmtime").arg(&out_path).output().unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            let text = String::from_utf8_lossy(&run.stdout);
+            assert!(text.contains("wasm hello"), "wasm stdout: {}", text);
+            assert!(text.contains("sum = 5"), "wasm stdout: {}", text);
+        }
+    }
     let (ok, out, _) = run_cli(&["targets"]);
     assert!(ok && out.contains("wasm32-wasi"), "ruc targets should list wasm32-wasi");
+}
+
+#[test]
+fn wasm后端编译基础程序() {
+    let out_path = root().join(".ruc").join("test").join("minimal.wasm");
+    let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
+        "examples/minimal.ru", "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "wasm build failed: {}", err);
+    let bytes = fs::read(&out_path).unwrap();
+    assert_eq!(&bytes[..8], b"\0asm\x01\x00\x00\x00");
+    assert!(bytes.windows(14).any(|w| w == b"minimal subset"), "missing program string");
+    if let Ok(ver) = Command::new("wasmtime").arg("--version").output() {
+        if ver.status.success() {
+            let run = Command::new("wasmtime").arg(&out_path).output().unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            assert!(String::from_utf8_lossy(&run.stdout).contains("1+...+10 = 55"));
+        }
+    }
+}
+
+#[test]
+fn wasm容器JSON哈希编码() {
+    let src = temp_file("wasm_container.ru",
+        "use std::io;\nuse std::json;\nuse std::hash;\nuse std::encoding;\nfn main() {\n    let xs = [1, 2, 3];\n    push(xs, 4);\n    println(len(xs));\n    println(xs[2]);\n    xs[2] = 9;\n    println(xs[2]);\n    let m = {\"a\": 1, \"b\": 2};\n    m[\"a\"] = 7;\n    println(len(m));\n    println(m[\"a\"]);\n    println(m[\"b\"]);\n    println(hash::fnv1a(\"hello\"));\n    println(encoding::hex_encode(\"hi\"));\n    println(encoding::hex_decode(\"6869\"));\n    let v = json::parse(\"{\\\"a\\\":[1,2,true],\\\"b\\\":\\\"hi\\\"}\");\n    println(v[\"a\"][1]);\n    println(v[\"b\"]);\n    println(json::stringify(v));\n}\n");
+    let out_path = root().join(".ruc").join("test").join("container.wasm");
+    let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
+        src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "wasm build failed: {}", err);
+    if let Ok(ver) = Command::new("wasmtime").arg("--version").output() {
+        if ver.status.success() {
+            let run = Command::new("wasmtime").arg(&out_path).output().unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            assert_eq!(String::from_utf8_lossy(&run.stdout),
+                "4\n3\n9\n2\n7\n2\na430d84680aabd0b\n6869\nhi\n2\nhi\n{\"a\":[1,2,true],\"b\":\"hi\"}\n");
+        }
+    }
+}
+
+#[test]
+fn wasm文件系统基础() {
+    let src = temp_file("wasm_fs.ru",
+        "use std::io;\nuse std::fs;\nfn main() {\n    write_file(\"wasm_fs_test.txt\", \"hello-wasm-fs\");\n    println(file_exists(\"wasm_fs_test.txt\"));\n    println(read_file(\"wasm_fs_test.txt\"));\n}\n");
+    let out_path = root().join(".ruc").join("test").join("fs.wasm");
+    let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
+        src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "wasm build failed: {}", err);
+    if let Ok(ver) = Command::new("wasmtime").arg("--version").output() {
+        if ver.status.success() {
+            let dir = std::env::temp_dir().join(format!("ruc_wasm_fs_{}", std::process::id()));
+            let _ = fs::create_dir_all(&dir);
+            let run = Command::new("wasmtime")
+                .current_dir(&dir)
+                .args(["--dir", dir.to_str().unwrap(), out_path.to_str().unwrap()])
+                .output().unwrap();
+            let _ = fs::remove_dir_all(&dir);
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            assert_eq!(String::from_utf8_lossy(&run.stdout), "true\nhello-wasm-fs\n");
+        }
+    }
+}
+
+#[test]
+fn wasm拒绝网络与任务() {
+    let net = temp_file("wasm_net.ru", "use std::net;\nfn main() { needs { std::net }\n net::http_get(\"http://x\"); }\n");
+    let out = root().join(".ruc").join("test").join("net_should_fail.wasm");
+    let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
+        net.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(!ok, "wasm net should be rejected");
+    assert!(err.contains("std::net") && err.contains("wasm32-wasi"), "unexpected error: {}", err);
+    let task = temp_file("wasm_task.ru", "use std::task;\nfn work() -> int { return 1; }\nfn main() { needs { std::task }\n let t = task::spawn(\"work\", []); println(str(task::join(t))); }\n");
+    let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
+        task.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(!ok, "wasm task should be rejected");
+    assert!(err.contains("std::task") && err.contains("wasm32-wasi"), "unexpected error: {}", err);
 }
 
 #[test]
@@ -1037,6 +1127,22 @@ fn 原生编译器支持动态any() {
     assert!(run.status.success());
     assert_eq!(String::from_utf8_lossy(&run.stdout),
         "int:42\nbool:true\nstr:hi\n4\n3\nlist\nmap\nint\nstr\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器支持任务与通道() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let src = temp_file("nc_tasks.ru",
+        "use std::io;\nuse std::task;\nfn producer(ch: int, n: int) -> int {\n    var i = 1;\n    while i <= n { task::send(ch, i * i); i = i + 1; }\n    return n;\n}\nfn square(x: int) -> int { return x * x; }\nfn main() {\n    let ch = task::chan();\n    let t = task::spawn(\"producer\", [ch, 4]);\n    var total = 0;\n    var i = 0;\n    while i < 4 { total = total + task::recv(ch); i = i + 1; }\n    println(str(total));\n    println(str(task::join(t)));\n    let t2 = task::spawn(\"square\", [9]);\n    let t3 = task::spawn(\"square\", [5]);\n    task::wait_all();\n    println(str(task::join(t2)));\n    println(str(task::join(t3)));\n}\n");
+    let elf = root().join(".ruc").join("test").join("nc_tasks.elf");
+    let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    make_executable(&elf);
+    let run = Command::new(&elf).current_dir(root()).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "30\n4\n81\n25\n");
 }
 
 #[test]

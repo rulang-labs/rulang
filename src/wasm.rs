@@ -1,7 +1,88 @@
-//! 最小 wasm32-wasi 模块生成器（WASM-1 骨架）。
+//! wasm32-wasi 模块生成器（WASM-1 骨架 + WASM-2 直接字节码后端）。
 //!
-//! 目前生成一个固定模块：导出 `_start`，通过 `wasi_snapshot_preview1.fd_write`
-//! 向 stdout 输出 `hello world`。后续 WASM-2 会把 `native_rt` 接到 WASI 上。
+//! `compile` 把支持子集的 16B IR 直接翻译为 wasm32-wasi 模块，并通过 WASI import
+//! 提供文件描述符输出、退出、时钟与随机数。WASM-2 先覆盖基础值、控制流、
+//! 函数调用与常见内建；容器与文件系统留给 WASM-3。
+
+use crate::bc::{Bytecode, Const};
+use crate::opcode::*;
+use std::collections::HashMap;
+
+const V_I32: u8 = 0x7F;
+const V_I64: u8 = 0x7E;
+
+const FD_WRITE: u32 = 0;
+const PROC_EXIT: u32 = 1;
+const ARGS_SIZES_GET: u32 = 2;
+const ARGS_GET: u32 = 3;
+const ENVIRON_SIZES_GET: u32 = 4;
+const ENVIRON_GET: u32 = 5;
+const CLOCK_TIME_GET: u32 = 6;
+const RANDOM_GET: u32 = 7;
+const PATH_OPEN: u32 = 8;
+const FD_READ: u32 = 9;
+const FD_CLOSE: u32 = 10;
+const F_PUT_STR: u32 = 11;
+const F_PUT_INT: u32 = 12;
+const F_PUT_BOOL: u32 = 13;
+const F_NEWLINE: u32 = 14;
+const F_PRINT_TAGGED: u32 = 15;
+const F_NOW_MS: u32 = 16;
+const F_NOW_SEC: u32 = 17;
+const F_RAND_INT: u32 = 18;
+const F_ALLOC: u32 = 19;
+const F_INT_TO_STR: u32 = 20;
+const F_TO_STR_PTR: u32 = 21;
+const F_TO_STR: u32 = 22;
+const F_CONCAT: u32 = 23;
+const F_ADD: u32 = 24;
+const F_LIST_NEW: u32 = 25;
+const F_LIST_PUSH: u32 = 26;
+const F_LIST_GET: u32 = 27;
+const F_LIST_SET: u32 = 28;
+const F_LIST_POP: u32 = 29;
+const F_MAP_NEW: u32 = 30;
+const F_MAP_SET: u32 = 31;
+const F_MAP_GET: u32 = 32;
+const F_INDEX_ANY: u32 = 33;
+const F_INDEX_SET_ANY: u32 = 34;
+const F_LEN_ANY: u32 = 35;
+const F_STR_EQ: u32 = 36;
+const F_FNV1A: u32 = 37;
+const F_HEX_ENCODE: u32 = 38;
+const F_HEX_DECODE: u32 = 39;
+const F_JSON_QUOTE: u32 = 40;
+const F_JSON_STRINGIFY: u32 = 41;
+const F_JSON_SKIP_WS: u32 = 42;
+const F_JSON_PARSE_STRING: u32 = 43;
+const F_JSON_PARSE_NUMBER: u32 = 44;
+const F_JSON_PARSE_VALUE: u32 = 45;
+const F_JSON_PARSE_ARRAY: u32 = 46;
+const F_JSON_PARSE_OBJECT: u32 = 47;
+const F_JSON_PARSE: u32 = 48;
+const F_FS_EXISTS: u32 = 49;
+const F_FS_READ_FILE: u32 = 50;
+const F_FS_WRITE_FILE: u32 = 51;
+const USER_BASE: u32 = 52;
+
+const IOVEC: i32 = 0x4000;
+const NWRITTEN: i32 = 0x4020;
+const SCRATCH: i32 = 0x4100;
+const DIGIT_BUF: i32 = 0x4200;
+const GLOBAL_BASE: i32 = 0x4300;
+const PSTATE: i32 = 0x6000;
+const PEND: i32 = 0x6004;
+const FD_SLOT: i32 = 0x5f00;
+const READ_BUF: i32 = 0x10000;
+const READ_CAP: i32 = 60000;
+const HEAP_START: i32 = 0x8000;
+const STACK_TOP: i32 = 0x1f000;
+const STACK_PER_FUNC: i32 = 1024;
+
+const TAG_INT: i64 = 0;
+const TAG_BOOL: i64 = 1;
+const TAG_STR: i64 = 2;
+const TAG_UNIT: i64 = 3;
 
 fn section(out: &mut Vec<u8>, id: u8, body: &[u8]) {
     out.push(id);
@@ -122,4 +203,1711 @@ pub fn hello_world() -> Vec<u8> {
 pub fn i32_const(out: &mut Vec<u8>, v: i32) {
     out.push(0x41);
     leb_i32(out, v);
+}
+
+// ───────────────────────────── WASM-2 后端 ─────────────────────────────
+
+fn w_leb_i64(out: &mut Vec<u8>, mut v: i64) {
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        let done = (v == 0 && byte & 0x40 == 0) || (v == -1 && byte & 0x40 != 0);
+        if done { out.push(byte); break; }
+        out.push(byte | 0x80);
+    }
+}
+
+fn w_align_data(data: &mut Vec<u8>, align: usize) {
+    while data.len() % align != 0 { data.push(0); }
+}
+
+fn w_add_object(data: &mut Vec<u8>, bytes: &[u8]) -> i64 {
+    w_align_data(data, 8);
+    let off = data.len() as i64;
+    data.extend_from_slice(&(bytes.len() as i64).to_le_bytes());
+    data.extend_from_slice(bytes);
+    off
+}
+
+fn w_op(o: &mut Vec<u8>, op: u8) { o.push(op); }
+fn w_i32c(o: &mut Vec<u8>, v: i32) { o.push(0x41); leb_i32(o, v); }
+fn w_i64c(o: &mut Vec<u8>, v: i64) { o.push(0x42); w_leb_i64(o, v); }
+fn w_get(o: &mut Vec<u8>, idx: u32) { o.push(0x20); leb_u32(o, idx); }
+fn w_set(o: &mut Vec<u8>, idx: u32) { o.push(0x21); leb_u32(o, idx); }
+fn w_call(o: &mut Vec<u8>, idx: u32) { o.push(0x10); leb_u32(o, idx); }
+fn w_load_i64(o: &mut Vec<u8>) { o.extend_from_slice(&[0x29, 0x03, 0x00]); }
+fn w_store_i64(o: &mut Vec<u8>) { o.extend_from_slice(&[0x37, 0x03, 0x00]); }
+fn w_load_i32(o: &mut Vec<u8>) { o.extend_from_slice(&[0x28, 0x02, 0x00]); }
+fn w_store_i32(o: &mut Vec<u8>) { o.extend_from_slice(&[0x36, 0x02, 0x00]); }
+fn w_store_i32_8(o: &mut Vec<u8>) { o.extend_from_slice(&[0x3a, 0x00, 0x00]); }
+
+fn w_untag_i64(o: &mut Vec<u8>) { w_i64c(o, 3); o.push(0x87); }
+fn w_tag_int(o: &mut Vec<u8>) { w_i64c(o, 3); o.push(0x86); }
+fn w_tag_bool(o: &mut Vec<u8>) { o.push(0xad); w_i64c(o, 3); o.push(0x86); w_i64c(o, 1); o.push(0x84); }
+
+fn w_pop_to(o: &mut Vec<u8>, sp: u32, dst: u32) {
+    w_get(o, sp); w_load_i64(o);
+    w_get(o, sp); w_i32c(o, 8); o.push(0x6a); w_set(o, sp);
+    w_set(o, dst);
+}
+
+fn w_push_from(o: &mut Vec<u8>, sp: u32, src: u32) {
+    w_get(o, sp); w_i32c(o, 8); o.push(0x6b); w_set(o, sp);
+    w_get(o, sp); w_get(o, src); w_store_i64(o);
+}
+
+fn w_push_stack(o: &mut Vec<u8>, sp: u32, tmp: u32) {
+    w_set(o, tmp);
+    w_push_from(o, sp, tmp);
+}
+
+fn w_body(locals: &[(u32, u8)], code: Vec<u8>) -> Vec<u8> {
+    let mut b = Vec::new();
+    leb_u32(&mut b, locals.len() as u32);
+    for (count, ty) in locals {
+        leb_u32(&mut b, *count);
+        b.push(*ty);
+    }
+    b.extend_from_slice(&code);
+    b.push(0x0b);
+    b
+}
+
+fn w_intern_type(types: &mut Vec<(Vec<u8>, Vec<u8>)>, p: Vec<u8>, r: Vec<u8>) -> u32 {
+    for (i, (ep, er)) in types.iter().enumerate() {
+        if *ep == p && *er == r { return i as u32; }
+    }
+    types.push((p, r));
+    (types.len() - 1) as u32
+}
+
+fn w_put_str_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_i32c(&mut o, IOVEC); w_get(&mut o, 0); o.push(0xa7); w_i32c(&mut o, 8); o.push(0x6a); w_store_i32(&mut o);
+    w_i32c(&mut o, IOVEC + 4); w_get(&mut o, 0); o.push(0xa7); w_load_i64(&mut o); o.push(0xa7); w_store_i32(&mut o);
+    w_i32c(&mut o, 1); w_i32c(&mut o, IOVEC); w_i32c(&mut o, 1); w_i32c(&mut o, NWRITTEN);
+    w_call(&mut o, FD_WRITE); o.push(0x1a);
+    o
+}
+
+fn w_newline_body(newline_off: i64) -> Vec<u8> {
+    let mut o = Vec::new();
+    w_i64c(&mut o, newline_off);
+    w_call(&mut o, F_PUT_STR);
+    o
+}
+
+fn w_put_bool_body(true_off: i64, false_off: i64) -> Vec<u8> {
+    let mut o = Vec::new();
+    w_get(&mut o, 0);
+    w_i64c(&mut o, 0); o.push(0x52);
+    o.push(0x04); o.push(V_I64);
+    w_i64c(&mut o, true_off);
+    o.push(0x05);
+    w_i64c(&mut o, false_off);
+    o.push(0x0b);
+    w_call(&mut o, F_PUT_STR);
+    o
+}
+
+fn w_put_int_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // 参数 0 = i64；额外 local：1=neg i32, 2=pos i32, 3=digit i32
+    w_i32c(&mut o, 0); w_set(&mut o, 1);
+    w_get(&mut o, 0); w_i64c(&mut o, 0); o.push(0x53);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, 1); w_set(&mut o, 1);
+    w_i64c(&mut o, 0); w_get(&mut o, 0); o.push(0x7d); w_set(&mut o, 0);
+    o.push(0x0b);
+    w_i32c(&mut o, DIGIT_BUF + 32); w_set(&mut o, 2);
+    o.push(0x02); o.push(0x40);
+    o.push(0x03); o.push(0x40);
+    w_get(&mut o, 2); w_i32c(&mut o, 1); o.push(0x6b); w_set(&mut o, 2);
+    w_get(&mut o, 0); w_i64c(&mut o, 10); o.push(0x81); o.push(0xa7);
+    w_i32c(&mut o, 48); o.push(0x6a); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_get(&mut o, 3); w_store_i32_8(&mut o);
+    w_get(&mut o, 0); w_i64c(&mut o, 10); o.push(0x7f); w_set(&mut o, 0);
+    w_get(&mut o, 0); w_i64c(&mut o, 0); o.push(0x52);
+    o.push(0x0d); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 1);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 2); w_i32c(&mut o, 1); o.push(0x6b); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_i32c(&mut o, 45); w_store_i32_8(&mut o);
+    o.push(0x0b);
+    w_i32c(&mut o, IOVEC); w_get(&mut o, 2); w_store_i32(&mut o);
+    w_i32c(&mut o, IOVEC + 4); w_i32c(&mut o, DIGIT_BUF + 32); w_get(&mut o, 2); o.push(0x6b); w_store_i32(&mut o);
+    w_i32c(&mut o, 1); w_i32c(&mut o, IOVEC); w_i32c(&mut o, 1); w_i32c(&mut o, NWRITTEN);
+    w_call(&mut o, FD_WRITE); o.push(0x1a);
+    o
+}
+
+fn w_print_tagged_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    let tag = |o: &mut Vec<u8>, expected: i64| {
+        w_get(o, 0); w_i64c(o, 7); o.push(0x83);
+        w_i64c(o, expected); o.push(0x51);
+    };
+    tag(&mut o, TAG_INT);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_untag_i64(&mut o); w_call(&mut o, F_PUT_INT);
+    o.push(0x05);
+    tag(&mut o, TAG_BOOL);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_untag_i64(&mut o); w_call(&mut o, F_PUT_BOOL);
+    o.push(0x05);
+    tag(&mut o, TAG_STR);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_untag_i64(&mut o); w_call(&mut o, F_PUT_STR);
+    o.push(0x0b);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 1); w_i32c(&mut o, 0); o.push(0x47);
+    o.push(0x04); o.push(0x40);
+    w_call(&mut o, F_NEWLINE);
+    o.push(0x0b);
+    o
+}
+
+fn w_now_body(divisor: i64) -> Vec<u8> {
+    let mut o = Vec::new();
+    w_i32c(&mut o, 0);
+    w_i64c(&mut o, 0);
+    w_i32c(&mut o, SCRATCH);
+    w_call(&mut o, CLOCK_TIME_GET); o.push(0x1a);
+    w_i32c(&mut o, SCRATCH); w_load_i64(&mut o);
+    w_i64c(&mut o, divisor); o.push(0x7f);
+    w_tag_int(&mut o);
+    o
+}
+
+fn w_rand_int_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_get(&mut o, 0); w_get(&mut o, 1); o.push(0x59);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); o.push(0x0f);
+    o.push(0x0b);
+    w_i32c(&mut o, SCRATCH); w_i32c(&mut o, 8);
+    w_call(&mut o, RANDOM_GET); o.push(0x1a);
+    w_i32c(&mut o, SCRATCH); w_load_i64(&mut o);
+    w_get(&mut o, 1); w_get(&mut o, 0); o.push(0x7d);
+    o.push(0x82);
+    w_get(&mut o, 0); o.push(0x7c);
+    o
+}
+
+fn w_alloc_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    o.extend_from_slice(&[0x23, 0x00]); w_set(&mut o, 1);
+    o.extend_from_slice(&[0x23, 0x00]); w_get(&mut o, 0); o.push(0x6a); o.extend_from_slice(&[0x24, 0x00]);
+    w_get(&mut o, 1);
+    o
+}
+
+fn w_i64_to_str_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // 参数 0 = i64；locals: 1 neg i32, 2 pos i32, 3 digit i32, 4 obj i32, 5 len i32, 6 i i32
+    w_i32c(&mut o, 0); w_set(&mut o, 1);
+    w_get(&mut o, 0); w_i64c(&mut o, 0); o.push(0x53);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, 1); w_set(&mut o, 1);
+    w_i64c(&mut o, 0); w_get(&mut o, 0); o.push(0x7d); w_set(&mut o, 0);
+    o.push(0x0b);
+    w_i32c(&mut o, DIGIT_BUF + 32); w_set(&mut o, 2);
+    o.push(0x02); o.push(0x40);
+    o.push(0x03); o.push(0x40);
+    w_get(&mut o, 2); w_i32c(&mut o, 1); o.push(0x6b); w_set(&mut o, 2);
+    w_get(&mut o, 0); w_i64c(&mut o, 10); o.push(0x81); o.push(0xa7);
+    w_i32c(&mut o, 48); o.push(0x6a); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_get(&mut o, 3); w_store_i32_8(&mut o);
+    w_get(&mut o, 0); w_i64c(&mut o, 10); o.push(0x7f); w_set(&mut o, 0);
+    w_get(&mut o, 0); w_i64c(&mut o, 0); o.push(0x52);
+    o.push(0x0d); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 1);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 2); w_i32c(&mut o, 1); o.push(0x6b); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_i32c(&mut o, 45); w_store_i32_8(&mut o);
+    o.push(0x0b);
+    w_i32c(&mut o, DIGIT_BUF + 32); w_get(&mut o, 2); o.push(0x6b); w_set(&mut o, 5);
+    w_get(&mut o, 5); w_i32c(&mut o, 8); o.push(0x6a);
+    w_call(&mut o, F_ALLOC); w_set(&mut o, 4);
+    w_get(&mut o, 4); w_get(&mut o, 5); o.push(0xad); w_store_i64(&mut o);
+    w_i32c(&mut o, 0); w_set(&mut o, 6);
+    o.push(0x02); o.push(0x40);
+    o.push(0x03); o.push(0x40);
+    w_get(&mut o, 6); w_get(&mut o, 5); o.push(0x4e);
+    o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 6); o.push(0x6a);
+    w_get(&mut o, 2); w_get(&mut o, 6); o.push(0x6a);
+    o.extend_from_slice(&[0x2d, 0x00, 0x00]);
+    w_store_i32_8(&mut o);
+    w_get(&mut o, 6); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 6);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 4); o.push(0xad);
+    o
+}
+
+fn w_to_str_ptr_body(true_off: i64, false_off: i64) -> Vec<u8> {
+    let mut o = Vec::new();
+    w_get(&mut o, 0); w_i64c(&mut o, 7); o.push(0x83); w_i64c(&mut o, 2); o.push(0x51);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 0); w_i64c(&mut o, 7); o.push(0x83); w_i64c(&mut o, 1); o.push(0x51);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_untag_i64(&mut o); w_i64c(&mut o, 0); o.push(0x52);
+    o.push(0x04); o.push(V_I32);
+    w_i32c(&mut o, true_off as i32);
+    o.push(0x05);
+    w_i32c(&mut o, false_off as i32);
+    o.push(0x0b); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 0); w_untag_i64(&mut o);
+    w_call(&mut o, F_INT_TO_STR); o.push(0xa7);
+    o
+}
+
+fn w_to_str_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); o.push(0xad);
+    w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o
+}
+
+fn w_concat_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=a,1=b；locals: 2 p1,3 p2,4 l1,5 l2,6 obj,7 i,8 total (i32)
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 2);
+    w_get(&mut o, 1); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_load_i32(&mut o); w_set(&mut o, 4);
+    w_get(&mut o, 3); w_load_i32(&mut o); w_set(&mut o, 5);
+    w_get(&mut o, 4); w_get(&mut o, 5); o.push(0x6a); w_set(&mut o, 8);
+    w_get(&mut o, 8); w_i32c(&mut o, 8); o.push(0x6a); w_call(&mut o, F_ALLOC); w_set(&mut o, 6);
+    w_get(&mut o, 6); w_get(&mut o, 8); o.push(0xad); w_store_i64(&mut o);
+    // copy p1
+    w_i32c(&mut o, 0); w_set(&mut o, 7);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 7); w_get(&mut o, 4); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 6); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 7); o.push(0x6a);
+    w_get(&mut o, 2); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 7); o.push(0x6a);
+    o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_store_i32_8(&mut o);
+    w_get(&mut o, 7); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 7);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    // copy p2
+    w_i32c(&mut o, 0); w_set(&mut o, 7);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 7); w_get(&mut o, 5); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 6); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 4); o.push(0x6a); w_get(&mut o, 7); o.push(0x6a);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 7); o.push(0x6a);
+    o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_store_i32_8(&mut o);
+    w_get(&mut o, 7); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 7);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 6); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o
+}
+
+fn w_add_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_get(&mut o, 0); w_i64c(&mut o, 7); o.push(0x83); w_i64c(&mut o, 2); o.push(0x51);
+    w_get(&mut o, 1); w_i64c(&mut o, 7); o.push(0x83); w_i64c(&mut o, 2); o.push(0x51);
+    o.push(0x72);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_get(&mut o, 1); w_call(&mut o, F_CONCAT); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 0); w_untag_i64(&mut o);
+    w_get(&mut o, 1); w_untag_i64(&mut o);
+    o.push(0x7c); w_tag_int(&mut o);
+    o
+}
+
+fn w_list_new_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // 参数 0=cap i64；locals: 1=data i32, 2=obj i32
+    w_get(&mut o, 0); w_i64c(&mut o, 4); o.push(0x53);
+    o.push(0x04); o.push(0x40);
+    w_i64c(&mut o, 4); w_set(&mut o, 0);
+    o.push(0x0b);
+    w_get(&mut o, 0); w_i64c(&mut o, 8); o.push(0x7e); o.push(0xa7);
+    w_call(&mut o, F_ALLOC); w_set(&mut o, 1);
+    w_i32c(&mut o, 24); w_call(&mut o, F_ALLOC); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_i64c(&mut o, 0); w_store_i64(&mut o);
+    w_get(&mut o, 2); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 0); w_store_i64(&mut o);
+    w_get(&mut o, 2); w_i32c(&mut o, 16); o.push(0x6a); w_get(&mut o, 1); o.push(0xad); w_store_i64(&mut o);
+    w_get(&mut o, 2); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 4); o.push(0x84);
+    o
+}
+
+fn w_list_push_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=list,1=value；locals: 2 obj,3 len i64,4 cap i64,5 data i32,6 newcap i64,7 newdata i32,8 i i32
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_load_i64(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_i32c(&mut o, 8); o.push(0x6a); w_load_i64(&mut o); w_set(&mut o, 4);
+    w_get(&mut o, 3); w_get(&mut o, 4); o.push(0x59);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 4); w_i64c(&mut o, 2); o.push(0x7e); w_i64c(&mut o, 4); o.push(0x7c); w_set(&mut o, 6);
+    w_get(&mut o, 6); w_i64c(&mut o, 8); o.push(0x7e); o.push(0xa7);
+    w_call(&mut o, F_ALLOC); w_set(&mut o, 7);
+    w_get(&mut o, 2); w_i32c(&mut o, 16); o.push(0x6a); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 5);
+    w_i32c(&mut o, 0); w_set(&mut o, 8);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 8); o.push(0xad); w_get(&mut o, 3); o.push(0x59); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 7); w_get(&mut o, 8); w_i32c(&mut o, 3); o.push(0x74); o.push(0x6a);
+    w_get(&mut o, 5); w_get(&mut o, 8); w_i32c(&mut o, 3); o.push(0x74); o.push(0x6a); w_load_i64(&mut o);
+    w_store_i64(&mut o);
+    w_get(&mut o, 8); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 8);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 2); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 6); w_store_i64(&mut o);
+    w_get(&mut o, 2); w_i32c(&mut o, 16); o.push(0x6a); w_get(&mut o, 7); o.push(0xad); w_store_i64(&mut o);
+    w_get(&mut o, 7); w_set(&mut o, 5);
+    o.push(0x05);
+    w_get(&mut o, 2); w_i32c(&mut o, 16); o.push(0x6a); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 5);
+    o.push(0x0b);
+    w_get(&mut o, 5); w_get(&mut o, 3); w_i64c(&mut o, 3); o.push(0x86); o.push(0xa7); o.push(0x6a);
+    w_get(&mut o, 1); w_store_i64(&mut o);
+    w_get(&mut o, 2); w_get(&mut o, 3); w_i64c(&mut o, 1); o.push(0x7c); w_store_i64(&mut o);
+    w_i64c(&mut o, TAG_UNIT);
+    o
+}
+
+fn w_list_get_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=list,1=idx；locals: 2 obj,3 idx i64,4 len i64,5 data i32
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_get(&mut o, 1); w_untag_i64(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_load_i64(&mut o); w_set(&mut o, 4);
+    w_get(&mut o, 3); w_i64c(&mut o, 0); o.push(0x53);
+    w_get(&mut o, 3); w_get(&mut o, 4); o.push(0x59);
+    o.push(0x72);
+    o.push(0x04); o.push(0x40);
+    w_i64c(&mut o, TAG_UNIT); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 2); w_i32c(&mut o, 16); o.push(0x6a); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 5);
+    w_get(&mut o, 5); w_get(&mut o, 3); w_i64c(&mut o, 3); o.push(0x86); o.push(0xa7); o.push(0x6a);
+    w_load_i64(&mut o);
+    o
+}
+
+fn w_list_set_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=list,1=idx,2=val；locals: 3 obj,4 idx i64,5 len i64,6 data i32
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); w_set(&mut o, 3);
+    w_get(&mut o, 1); w_untag_i64(&mut o); w_set(&mut o, 4);
+    w_get(&mut o, 3); w_load_i64(&mut o); w_set(&mut o, 5);
+    w_get(&mut o, 4); w_i64c(&mut o, 0); o.push(0x53);
+    w_get(&mut o, 4); w_get(&mut o, 5); o.push(0x59);
+    o.push(0x72);
+    o.push(0x04); o.push(0x40);
+    w_i64c(&mut o, TAG_UNIT); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 3); w_i32c(&mut o, 16); o.push(0x6a); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 6);
+    w_get(&mut o, 6); w_get(&mut o, 4); w_i64c(&mut o, 3); o.push(0x86); o.push(0xa7); o.push(0x6a);
+    w_get(&mut o, 2); w_store_i64(&mut o);
+    w_get(&mut o, 2);
+    o
+}
+
+fn w_list_pop_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=list；locals: 1 obj,2 len i64
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_i64c(&mut o, 0); o.push(0x57);
+    o.push(0x04); o.push(0x40);
+    w_i64c(&mut o, TAG_UNIT); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 2); w_i64c(&mut o, 1); o.push(0x7d); w_set(&mut o, 2);
+    w_get(&mut o, 1); w_get(&mut o, 2); w_store_i64(&mut o);
+    w_get(&mut o, 1); w_i32c(&mut o, 16); o.push(0x6a); w_load_i64(&mut o); o.push(0xa7);
+    w_get(&mut o, 2); w_i64c(&mut o, 3); o.push(0x86); o.push(0xa7); o.push(0x6a);
+    w_load_i64(&mut o);
+    o
+}
+
+fn w_map_new_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // 参数 0=cap；locals 1=data,2=obj
+    w_get(&mut o, 0); w_i64c(&mut o, 4); o.push(0x53);
+    o.push(0x04); o.push(0x40);
+    w_i64c(&mut o, 4); w_set(&mut o, 0);
+    o.push(0x0b);
+    w_get(&mut o, 0); w_i64c(&mut o, 16); o.push(0x7e); o.push(0xa7);
+    w_call(&mut o, F_ALLOC); w_set(&mut o, 1);
+    w_i32c(&mut o, 24); w_call(&mut o, F_ALLOC); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_i64c(&mut o, 0); w_store_i64(&mut o);
+    w_get(&mut o, 2); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 0); w_store_i64(&mut o);
+    w_get(&mut o, 2); w_i32c(&mut o, 16); o.push(0x6a); w_get(&mut o, 1); o.push(0xad); w_store_i64(&mut o);
+    w_get(&mut o, 2); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 5); o.push(0x84);
+    o
+}
+
+fn w_str_eq_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0,1=str；locals: 2 p1 i32,3 p2 i32,4 len i64,5 i i32
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_get(&mut o, 1); w_untag_i64(&mut o); o.push(0xa7); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_load_i64(&mut o); w_set(&mut o, 4);
+    w_get(&mut o, 3); w_load_i64(&mut o); w_get(&mut o, 4); o.push(0x52);
+    o.push(0x04); o.push(0x40); w_i32c(&mut o, 0); o.push(0x0f); o.push(0x0b);
+    w_i32c(&mut o, 0); w_set(&mut o, 5);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 5); o.push(0xad); w_get(&mut o, 4); o.push(0x59); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 2); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    o.extend_from_slice(&[0x2d, 0x00, 0x00]);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    o.extend_from_slice(&[0x2d, 0x00, 0x00]);
+    o.push(0x47);
+    o.push(0x04); o.push(0x40); w_i32c(&mut o, 0); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 5); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 5);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_i32c(&mut o, 1);
+    o
+}
+
+fn w_map_get_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=map,1=key；locals: 2 obj,3 len i64,4 data i32,5 i i32,6 curkey i64
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_load_i64(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_i32c(&mut o, 16); o.push(0x6a); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 4);
+    w_i32c(&mut o, 0); w_set(&mut o, 5);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 5); o.push(0xad); w_get(&mut o, 3); o.push(0x59); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 4); w_get(&mut o, 5); w_i32c(&mut o, 4); o.push(0x74); o.push(0x6a); w_load_i64(&mut o); w_set(&mut o, 6);
+    w_get(&mut o, 1); w_get(&mut o, 6); w_call(&mut o, F_STR_EQ);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 4); w_get(&mut o, 5); w_i32c(&mut o, 4); o.push(0x74); o.push(0x6a);
+    w_i32c(&mut o, 8); o.push(0x6a); w_load_i64(&mut o); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 5); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 5);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_i64c(&mut o, TAG_UNIT);
+    o
+}
+
+fn w_map_set_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=map,1=key,2=val；locals: 3 obj,4 len i64,5 cap i64,6 data i32,7 i i32,8 newcap i64,9 newdata i32
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_load_i64(&mut o); w_set(&mut o, 4);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_load_i64(&mut o); w_set(&mut o, 5);
+    w_get(&mut o, 3); w_i32c(&mut o, 16); o.push(0x6a); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 6);
+    // 查找已有键
+    w_i32c(&mut o, 0); w_set(&mut o, 7);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 7); o.push(0xad); w_get(&mut o, 4); o.push(0x59); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 6); w_get(&mut o, 7); w_i32c(&mut o, 4); o.push(0x74); o.push(0x6a);
+    w_load_i64(&mut o); w_get(&mut o, 1); w_call(&mut o, F_STR_EQ);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 6); w_get(&mut o, 7); w_i32c(&mut o, 4); o.push(0x74); o.push(0x6a);
+    w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 2); w_store_i64(&mut o);
+    w_i64c(&mut o, TAG_UNIT); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 7); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 7);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    // 扩容
+    w_get(&mut o, 4); w_get(&mut o, 5); o.push(0x59);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 5); w_i64c(&mut o, 2); o.push(0x7e); w_i64c(&mut o, 4); o.push(0x7c); w_set(&mut o, 8);
+    w_get(&mut o, 8); w_i64c(&mut o, 16); o.push(0x7e); o.push(0xa7);
+    w_call(&mut o, F_ALLOC); w_set(&mut o, 9);
+    w_i32c(&mut o, 0); w_set(&mut o, 7);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 7); o.push(0xad); w_get(&mut o, 4); w_i64c(&mut o, 2); o.push(0x7e); o.push(0x59);
+    o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 9); w_get(&mut o, 7); w_i32c(&mut o, 3); o.push(0x74); o.push(0x6a);
+    w_get(&mut o, 6); w_get(&mut o, 7); w_i32c(&mut o, 3); o.push(0x74); o.push(0x6a); w_load_i64(&mut o);
+    w_store_i64(&mut o);
+    w_get(&mut o, 7); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 7);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 8); w_store_i64(&mut o);
+    w_get(&mut o, 3); w_i32c(&mut o, 16); o.push(0x6a); w_get(&mut o, 9); o.push(0xad); w_store_i64(&mut o);
+    w_get(&mut o, 9); w_set(&mut o, 6);
+    o.push(0x0b);
+    // 追加键值
+    w_get(&mut o, 6); w_get(&mut o, 4); w_i64c(&mut o, 4); o.push(0x86); o.push(0xa7); o.push(0x6a);
+    w_get(&mut o, 1); w_store_i64(&mut o);
+    w_get(&mut o, 6); w_get(&mut o, 4); w_i64c(&mut o, 4); o.push(0x86); o.push(0xa7); o.push(0x6a);
+    w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 2); w_store_i64(&mut o);
+    w_get(&mut o, 3); w_get(&mut o, 4); w_i64c(&mut o, 1); o.push(0x7c); w_store_i64(&mut o);
+    w_i64c(&mut o, TAG_UNIT);
+    o
+}
+
+fn w_index_any_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_get(&mut o, 0); w_i64c(&mut o, 7); o.push(0x83); w_i64c(&mut o, 4); o.push(0x51);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_get(&mut o, 1); w_call(&mut o, F_LIST_GET); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 0); w_i64c(&mut o, 7); o.push(0x83); w_i64c(&mut o, 5); o.push(0x51);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_get(&mut o, 1); w_call(&mut o, F_MAP_GET); o.push(0x0f);
+    o.push(0x0b);
+    w_i64c(&mut o, TAG_UNIT);
+    o
+}
+
+fn w_index_set_any_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_get(&mut o, 0); w_i64c(&mut o, 7); o.push(0x83); w_i64c(&mut o, 4); o.push(0x51);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_get(&mut o, 1); w_get(&mut o, 2); w_call(&mut o, F_LIST_SET); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 0); w_i64c(&mut o, 7); o.push(0x83); w_i64c(&mut o, 5); o.push(0x51);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_get(&mut o, 1); w_get(&mut o, 2); w_call(&mut o, F_MAP_SET); o.push(0x0f);
+    o.push(0x0b);
+    w_i64c(&mut o, TAG_UNIT);
+    o
+}
+
+fn w_len_any_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // 字符串
+    w_get(&mut o, 0); w_i64c(&mut o, 7); o.push(0x83); w_i64c(&mut o, 2); o.push(0x51);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); w_load_i64(&mut o); w_tag_int(&mut o); o.push(0x0f);
+    o.push(0x0b);
+    // 列表或映射
+    w_get(&mut o, 0); w_i64c(&mut o, 7); o.push(0x83); w_i64c(&mut o, 4); o.push(0x51);
+    w_get(&mut o, 0); w_i64c(&mut o, 7); o.push(0x83); w_i64c(&mut o, 5); o.push(0x51);
+    o.push(0x72);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); w_load_i64(&mut o); w_tag_int(&mut o); o.push(0x0f);
+    o.push(0x0b);
+    w_i64c(&mut o, TAG_UNIT);
+    o
+}
+
+fn w_fnv1a_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0=value；locals: 1 p,2 len,3 i,4 hash i64,5 obj,6 j,7 tmp i64,8 nibble,9 ch
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_i64c(&mut o, -3750763034362895579); w_set(&mut o, 4);
+    w_i32c(&mut o, 0); w_set(&mut o, 3);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 3); w_get(&mut o, 2); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 4);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 3); o.push(0x6a);
+    o.extend_from_slice(&[0x2d, 0x00, 0x00]); o.push(0xad);
+    o.push(0x85); w_set(&mut o, 4);
+    w_get(&mut o, 4); w_i64c(&mut o, 1099511628211); o.push(0x7e); w_set(&mut o, 4);
+    w_get(&mut o, 3); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 3);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_i32c(&mut o, 24); w_call(&mut o, F_ALLOC); w_set(&mut o, 5);
+    w_get(&mut o, 5); w_i64c(&mut o, 16); w_store_i64(&mut o);
+    w_get(&mut o, 4); w_set(&mut o, 7);
+    w_i32c(&mut o, 15); w_set(&mut o, 6);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 6); w_i32c(&mut o, 0); o.push(0x48); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 7); w_i64c(&mut o, 15); o.push(0x83); o.push(0xa7); w_set(&mut o, 8);
+    w_get(&mut o, 8); w_i32c(&mut o, 10); o.push(0x48);
+    o.push(0x04); o.push(V_I32);
+    w_get(&mut o, 8); w_i32c(&mut o, 48); o.push(0x6a);
+    o.push(0x05);
+    w_get(&mut o, 8); w_i32c(&mut o, 87); o.push(0x6a);
+    o.push(0x0b); w_set(&mut o, 9);
+    w_get(&mut o, 5); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 6); o.push(0x6a);
+    w_get(&mut o, 9); w_store_i32_8(&mut o);
+    w_get(&mut o, 7); w_i64c(&mut o, 4); o.push(0x88); w_set(&mut o, 7);
+    w_get(&mut o, 6); w_i32c(&mut o, 1); o.push(0x6b); w_set(&mut o, 6);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 5); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o
+}
+
+fn w_hex_encode_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0；locals 1 p,2 len,3 i,4 obj,5 byte,6 hi,7 lo,8 ch
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_i32c(&mut o, 1); o.push(0x74); w_i32c(&mut o, 8); o.push(0x6a);
+    w_call(&mut o, F_ALLOC); w_set(&mut o, 4);
+    w_get(&mut o, 4); w_get(&mut o, 2); o.push(0xad); w_i64c(&mut o, 1); o.push(0x86); w_store_i64(&mut o);
+    w_i32c(&mut o, 0); w_set(&mut o, 3);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 3); w_get(&mut o, 2); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 3); o.push(0x6a);
+    o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 5);
+    w_get(&mut o, 5); w_i32c(&mut o, 4); o.push(0x76); w_set(&mut o, 6);
+    w_get(&mut o, 5); w_i32c(&mut o, 15); o.push(0x71); w_set(&mut o, 7);
+    // 高半字节
+    w_get(&mut o, 6); w_i32c(&mut o, 10); o.push(0x48);
+    o.push(0x04); o.push(V_I32);
+    w_get(&mut o, 6); w_i32c(&mut o, 48); o.push(0x6a);
+    o.push(0x05);
+    w_get(&mut o, 6); w_i32c(&mut o, 87); o.push(0x6a);
+    o.push(0x0b); w_set(&mut o, 8);
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 3); w_i32c(&mut o, 1); o.push(0x74); o.push(0x6a);
+    w_get(&mut o, 8); w_store_i32_8(&mut o);
+    // 低半字节
+    w_get(&mut o, 7); w_i32c(&mut o, 10); o.push(0x48);
+    o.push(0x04); o.push(V_I32);
+    w_get(&mut o, 7); w_i32c(&mut o, 48); o.push(0x6a);
+    o.push(0x05);
+    w_get(&mut o, 7); w_i32c(&mut o, 87); o.push(0x6a);
+    o.push(0x0b); w_set(&mut o, 8);
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 3); w_i32c(&mut o, 1); o.push(0x74); o.push(0x6a);
+    w_i32c(&mut o, 1); o.push(0x6a); w_get(&mut o, 8); w_store_i32_8(&mut o);
+    w_get(&mut o, 3); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 3);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 4); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o
+}
+
+fn w_hex_decode_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0；locals 1 p,2 len,3 out_len,4 obj,5 i,6 c,7 v
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_i32c(&mut o, 1); o.push(0x76); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_call(&mut o, F_ALLOC); w_set(&mut o, 4);
+    w_get(&mut o, 4); w_get(&mut o, 3); o.push(0xad); w_store_i64(&mut o);
+    w_i32c(&mut o, 0); w_set(&mut o, 5);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 5); w_get(&mut o, 3); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); w_i32c(&mut o, 1); o.push(0x74); o.push(0x6a);
+    o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 6);
+    // 高半字节
+    w_get(&mut o, 6); w_i32c(&mut o, 97); o.push(0x4e);
+    o.push(0x04); o.push(V_I32);
+    w_get(&mut o, 6); w_i32c(&mut o, 87); o.push(0x6b);
+    o.push(0x05);
+    w_get(&mut o, 6); w_i32c(&mut o, 65); o.push(0x4e);
+    o.push(0x04); o.push(V_I32);
+    w_get(&mut o, 6); w_i32c(&mut o, 55); o.push(0x6b);
+    o.push(0x05);
+    w_get(&mut o, 6); w_i32c(&mut o, 48); o.push(0x6b);
+    o.push(0x0b); o.push(0x0b); w_set(&mut o, 7);
+    w_get(&mut o, 7); w_i32c(&mut o, 4); o.push(0x74); w_set(&mut o, 7);
+    // 低半字节
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); w_i32c(&mut o, 1); o.push(0x74); o.push(0x6a);
+    w_i32c(&mut o, 1); o.push(0x6a); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 6);
+    w_get(&mut o, 6); w_i32c(&mut o, 97); o.push(0x4e);
+    o.push(0x04); o.push(V_I32);
+    w_get(&mut o, 6); w_i32c(&mut o, 87); o.push(0x6b);
+    o.push(0x05);
+    w_get(&mut o, 6); w_i32c(&mut o, 65); o.push(0x4e);
+    o.push(0x04); o.push(V_I32);
+    w_get(&mut o, 6); w_i32c(&mut o, 55); o.push(0x6b);
+    o.push(0x05);
+    w_get(&mut o, 6); w_i32c(&mut o, 48); o.push(0x6b);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 7); o.push(0x72); w_set(&mut o, 7);
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    w_get(&mut o, 7); w_store_i32_8(&mut o);
+    w_get(&mut o, 5); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 5);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 4); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o
+}
+
+pub fn compile(bc: &Bytecode) -> Result<Vec<u8>, String> {
+    for f in &bc.funcs {
+        for ins in &f.code {
+            match ins.op {
+                OP_RANGE | OP_TRY =>
+                    return Err(format!("wasm backend does not support opcode `{}` in `{}`", Instr::mnemonic(ins.op), f.name)),
+                _ => {}
+            }
+        }
+    }
+
+    let mut globals: HashMap<String, i32> = HashMap::new();
+    for f in &bc.funcs {
+        for ins in &f.code {
+            if ins.op == OP_GLOAD || ins.op == OP_GSTORE {
+                let name = match bc.consts.get(ins.b as usize) {
+                    Some(Const::Str(s)) => s.clone(),
+                    _ => return Err("global name must be a string constant".to_string()),
+                };
+                if !globals.contains_key(&name) {
+                    let addr = GLOBAL_BASE + 8 * globals.len() as i32;
+                    globals.insert(name, addr);
+                }
+            }
+        }
+    }
+
+    let mut data = vec![0u8; 16];
+    let newline_off = w_add_object(&mut data, b"\n");
+    let true_off = w_add_object(&mut data, b"true");
+    let false_off = w_add_object(&mut data, b"false");
+    let lbrack_off = w_add_object(&mut data, b"[");
+    let rbrack_off = w_add_object(&mut data, b"]");
+    let lbrace_off = w_add_object(&mut data, b"{");
+    let rbrace_off = w_add_object(&mut data, b"}");
+    let comma_off = w_add_object(&mut data, b",");
+    let colon_off = w_add_object(&mut data, b":");
+    let null_off = w_add_object(&mut data, b"null");
+    let mut const_off = vec![None; bc.consts.len()];
+    for (i, c) in bc.consts.iter().enumerate() {
+        match c {
+            Const::Str(s) => const_off[i] = Some(w_add_object(&mut data, s.as_bytes())),
+            Const::Bytes(b) => const_off[i] = Some(w_add_object(&mut data, b)),
+            _ => {}
+        }
+    }
+    if data.len() > IOVEC as usize { return Err("wasm data segment exceeds scratch area".to_string()); }
+
+    let mut func_map: HashMap<String, usize> = HashMap::new();
+    for (i, f) in bc.funcs.iter().enumerate() { func_map.insert(f.name.clone(), i); }
+    let init_idx = func_map.get("$init").copied();
+
+    let mut types: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let t_fd_write = w_intern_type(&mut types, vec![V_I32; 4], vec![V_I32]);
+    let t_proc_exit = w_intern_type(&mut types, vec![V_I32], vec![]);
+    let t_2i32_i32 = w_intern_type(&mut types, vec![V_I32, V_I32], vec![V_I32]);
+    let t_clock = w_intern_type(&mut types, vec![V_I32, V_I64, V_I32], vec![V_I32]);
+    let t_path_open = w_intern_type(&mut types,
+        vec![V_I32, V_I32, V_I32, V_I32, V_I32, V_I64, V_I64, V_I32, V_I32], vec![V_I32]);
+    let t_i32_i32 = w_intern_type(&mut types, vec![V_I32], vec![V_I32]);
+    let t_i64_void = w_intern_type(&mut types, vec![V_I64], vec![]);
+    let t_void = w_intern_type(&mut types, vec![], vec![]);
+    let t_print_tagged = w_intern_type(&mut types, vec![V_I64, V_I32], vec![]);
+    let t_now = w_intern_type(&mut types, vec![], vec![V_I64]);
+    let t_rand = w_intern_type(&mut types, vec![V_I64, V_I64], vec![V_I64]);
+    let t_alloc = w_intern_type(&mut types, vec![V_I32], vec![V_I32]);
+    let t_i64_i64 = w_intern_type(&mut types, vec![V_I64], vec![V_I64]);
+    let t_to_str_ptr = w_intern_type(&mut types, vec![V_I64], vec![V_I32]);
+    let t_concat = w_intern_type(&mut types, vec![V_I64, V_I64], vec![V_I64]);
+    let t_3i64_i64 = w_intern_type(&mut types, vec![V_I64, V_I64, V_I64], vec![V_I64]);
+    let t_2i64_i32 = w_intern_type(&mut types, vec![V_I64, V_I64], vec![V_I32]);
+
+    let mut import_types = Vec::new();
+    import_types.push(("fd_write", t_fd_write));
+    import_types.push(("proc_exit", t_proc_exit));
+    import_types.push(("args_sizes_get", t_2i32_i32));
+    import_types.push(("args_get", t_2i32_i32));
+    import_types.push(("environ_sizes_get", t_2i32_i32));
+    import_types.push(("environ_get", t_2i32_i32));
+    import_types.push(("clock_time_get", t_clock));
+    import_types.push(("random_get", t_2i32_i32));
+    import_types.push(("path_open", t_path_open));
+    import_types.push(("fd_read", t_fd_write));
+    import_types.push(("fd_close", t_i32_i32));
+
+    let mut func_types = Vec::new();
+    func_types.extend_from_slice(&[
+        t_i64_void, t_i64_void, t_i64_void, t_void,
+        t_print_tagged, t_now, t_now, t_rand,
+        t_alloc, t_i64_i64, t_to_str_ptr, t_i64_i64, t_concat, t_concat,
+        t_i64_i64, t_concat, t_concat, t_3i64_i64, t_i64_i64,
+        t_i64_i64, t_3i64_i64, t_concat, t_concat, t_3i64_i64, t_i64_i64, t_2i64_i32,
+        t_i64_i64, t_i64_i64, t_i64_i64,
+        t_i64_i64, t_i64_i64, t_void, t_now, t_now, t_now, t_now, t_now, t_i64_i64,
+        t_i64_i64, t_i64_i64, t_concat,
+    ]);
+    let mut user_types = Vec::new();
+    for f in &bc.funcs {
+        let p = vec![V_I64; f.param_count as usize];
+        user_types.push(w_intern_type(&mut types, p, vec![V_I64]));
+    }
+    func_types.extend_from_slice(&user_types);
+    func_types.push(t_void); // _start
+
+    let mut bodies = Vec::new();
+    bodies.push(w_body(&[], w_put_str_body()));
+    bodies.push(w_body(&[(3, V_I32)], w_put_int_body()));
+    bodies.push(w_body(&[], w_put_bool_body(true_off, false_off)));
+    bodies.push(w_body(&[], w_newline_body(newline_off)));
+    bodies.push(w_body(&[], w_print_tagged_body()));
+    bodies.push(w_body(&[], w_now_body(1_000_000)));
+    bodies.push(w_body(&[], w_now_body(1_000_000_000)));
+    bodies.push(w_body(&[], w_rand_int_body()));
+    bodies.push(w_body(&[(1, V_I32)], w_alloc_body()));
+    bodies.push(w_body(&[(6, V_I32)], w_i64_to_str_body()));
+    bodies.push(w_body(&[], w_to_str_ptr_body(true_off, false_off)));
+    bodies.push(w_body(&[], w_to_str_body()));
+    bodies.push(w_body(&[(7, V_I32)], w_concat_body()));
+    bodies.push(w_body(&[], w_add_body()));
+    bodies.push(w_body(&[(2, V_I32)], w_list_new_body()));
+    bodies.push(w_body(&[(1, V_I32), (2, V_I64), (1, V_I32), (1, V_I64), (2, V_I32)], w_list_push_body()));
+    bodies.push(w_body(&[(1, V_I32), (2, V_I64), (1, V_I32)], w_list_get_body()));
+    bodies.push(w_body(&[(1, V_I32), (2, V_I64), (1, V_I32)], w_list_set_body()));
+    bodies.push(w_body(&[(1, V_I32), (1, V_I64)], w_list_pop_body()));
+    bodies.push(w_body(&[(2, V_I32)], w_map_new_body()));
+    bodies.push(w_body(&[(1, V_I32), (2, V_I64), (2, V_I32), (1, V_I64), (1, V_I32)], w_map_set_body()));
+    bodies.push(w_body(&[(1, V_I32), (1, V_I64), (2, V_I32), (1, V_I64)], w_map_get_body()));
+    bodies.push(w_body(&[], w_index_any_body()));
+    bodies.push(w_body(&[], w_index_set_any_body()));
+    bodies.push(w_body(&[], w_len_any_body()));
+    bodies.push(w_body(&[(2, V_I32), (1, V_I64), (1, V_I32)], w_str_eq_body()));
+    bodies.push(w_body(&[(3, V_I32), (1, V_I64), (2, V_I32), (1, V_I64), (2, V_I32)], w_fnv1a_body()));
+    bodies.push(w_body(&[(8, V_I32)], w_hex_encode_body()));
+    bodies.push(w_body(&[(7, V_I32)], w_hex_decode_body()));
+    bodies.push(w_body(&[(6, V_I32)], w_json_quote_body()));
+    bodies.push(w_body(&[(3, V_I32), (4, V_I64), (1, V_I32)],
+        w_json_stringify_body(lbrack_off, rbrack_off, lbrace_off, rbrace_off,
+                              comma_off, colon_off, null_off)));
+    bodies.push(w_body(&[(4, V_I32)], w_json_skip_ws_body()));
+    bodies.push(w_body(&[(6, V_I32)], w_json_parse_string_body()));
+    bodies.push(w_body(&[(5, V_I32), (1, V_I64)], w_json_parse_number_body()));
+    bodies.push(w_body(&[(5, V_I32), (1, V_I64)], w_json_parse_value_body()));
+    bodies.push(w_body(&[(2, V_I64), (3, V_I32), (1, V_I64)], w_json_parse_array_body()));
+    bodies.push(w_body(&[(4, V_I64), (3, V_I32)], w_json_parse_object_body()));
+    bodies.push(w_body(&[(4, V_I32)], w_json_parse_body()));
+    bodies.push(w_body(&[(3, V_I32)], w_fs_exists_body()));
+    bodies.push(w_body(&[(6, V_I32)], w_fs_read_body()));
+    bodies.push(w_body(&[(7, V_I32)], w_fs_write_body()));
+
+    let ctx = WCtx { bc, const_off: &const_off, globals: &globals, func_map: &func_map };
+    for (i, f) in bc.funcs.iter().enumerate() {
+        bodies.push(w_compile_function(&ctx, f, i)?);
+    }
+
+    let mut start = Vec::new();
+    if let Some(ii) = init_idx {
+        w_call(&mut start, USER_BASE + ii as u32);
+        start.push(0x1a);
+    }
+    w_call(&mut start, USER_BASE + bc.entry);
+    start.push(0x1a);
+    w_i32c(&mut start, 0);
+    w_call(&mut start, PROC_EXIT);
+    bodies.push(w_body(&[], start));
+
+    let start_index = USER_BASE + bc.funcs.len() as u32;
+    let mut m = Vec::new();
+    m.extend_from_slice(b"\0asm");
+    m.extend_from_slice(&[1, 0, 0, 0]);
+
+    let mut ts = Vec::new();
+    leb_u32(&mut ts, types.len() as u32);
+    for (p, r) in &types {
+        ts.push(0x60);
+        leb_u32(&mut ts, p.len() as u32);
+        ts.extend_from_slice(p);
+        leb_u32(&mut ts, r.len() as u32);
+        ts.extend_from_slice(r);
+    }
+    section(&mut m, 1, &ts);
+
+    let mut imports = Vec::new();
+    leb_u32(&mut imports, import_types.len() as u32);
+    for (fname, ty) in &import_types {
+        name(&mut imports, "wasi_snapshot_preview1");
+        name(&mut imports, fname);
+        imports.push(0x00);
+        leb_u32(&mut imports, *ty);
+    }
+    section(&mut m, 2, &imports);
+
+    let mut fs = Vec::new();
+    leb_u32(&mut fs, func_types.len() as u32);
+    for t in &func_types { leb_u32(&mut fs, *t); }
+    section(&mut m, 3, &fs);
+
+    section(&mut m, 5, &[1, 0x00, 2]);
+    let mut gs = vec![1, V_I32, 0x01, 0x41];
+    leb_i32(&mut gs, HEAP_START);
+    gs.push(0x0b);
+    section(&mut m, 6, &gs);
+
+    let mut exports = Vec::new();
+    leb_u32(&mut exports, 2);
+    name(&mut exports, "memory"); exports.push(0x02); leb_u32(&mut exports, 0);
+    name(&mut exports, "_start"); exports.push(0x00); leb_u32(&mut exports, start_index);
+    section(&mut m, 7, &exports);
+
+    let mut cs = Vec::new();
+    leb_u32(&mut cs, bodies.len() as u32);
+    for b in &bodies { leb_u32(&mut cs, b.len() as u32); cs.extend_from_slice(b); }
+    section(&mut m, 10, &cs);
+
+    let mut ds = Vec::new();
+    leb_u32(&mut ds, 1);
+    ds.push(0x00);
+    ds.push(0x41); leb_i32(&mut ds, 0); ds.push(0x0b);
+    leb_u32(&mut ds, data.len() as u32);
+    ds.extend_from_slice(&data);
+    section(&mut m, 11, &ds);
+
+    Ok(m)
+}
+
+struct WCtx<'a> {
+    bc: &'a Bytecode,
+    const_off: &'a [Option<i64>],
+    globals: &'a HashMap<String, i32>,
+    func_map: &'a HashMap<String, usize>,
+}
+
+fn w_name<'a>(ctx: &WCtx<'a>, idx: u32) -> Result<&'a str, String> {
+    match ctx.bc.consts.get(idx as usize) {
+        Some(Const::Str(s)) => Ok(s.as_str()),
+        _ => Err("call target must be a string constant".to_string()),
+    }
+}
+
+fn w_compile_function(ctx: &WCtx, f: &crate::bc::Func, fi: usize) -> Result<Vec<u8>, String> {
+    let p = f.param_count as usize;
+    let lc = f.local_count as usize;
+    let slot = |i: usize| (p + i) as u32;
+    let scratch_a = (p + lc) as u32;
+    let scratch_b = scratch_a + 1;
+    let scratch_c = scratch_b + 1;
+    let tmp32 = scratch_c + 1;
+    let pc = tmp32 + 1;
+    let sp = pc + 1;
+    let mut locals = Vec::new();
+    if lc > 0 { locals.push((lc as u32, V_I64)); }
+    locals.push((3, V_I64));
+    locals.push((3, V_I32));
+
+    let mut o = Vec::new();
+    for i in 0..p { w_get(&mut o, i as u32); w_set(&mut o, slot(i)); }
+    w_i32c(&mut o, 0); w_set(&mut o, pc);
+    w_i32c(&mut o, STACK_TOP - (fi as i32) * STACK_PER_FUNC); w_set(&mut o, sp);
+    o.push(0x02); o.push(0x40);
+    o.push(0x03); o.push(0x40);
+
+    let len = f.code.len();
+    for (pi, ins) in f.code.iter().enumerate() {
+        w_get(&mut o, pc); w_i32c(&mut o, pi as i32); o.push(0x46);
+        o.push(0x04); o.push(0x40);
+        let mut next_pc = true;
+        match ins.op {
+            OP_NOP | OP_REGION_ENTER | OP_REGION_EXIT => {}
+            OP_PUSH_CONST => {
+                let c = ctx.bc.consts.get(ins.b as usize).ok_or("constant index out of bounds")?;
+                match c {
+                    Const::Int(v) => { w_i64c(&mut o, v.wrapping_shl(3)); w_push_stack(&mut o, sp, scratch_a); }
+                    Const::Bool(b) => { w_i64c(&mut o, ((*b as i64) << 3) | TAG_BOOL); w_push_stack(&mut o, sp, scratch_a); }
+                    Const::Str(_) | Const::Bytes(_) => {
+                        let off = ctx.const_off.get(ins.b as usize).and_then(|x| *x)
+                            .ok_or("string constant offset missing")?;
+                        w_i64c(&mut o, (off << 3) | TAG_STR); w_push_stack(&mut o, sp, scratch_a);
+                    }
+                }
+            }
+            OP_LOAD => {
+                if ins.a as usize >= lc { return Err("local slot out of bounds".to_string()); }
+                w_push_from(&mut o, sp, slot(ins.a as usize));
+            }
+            OP_STORE => {
+                if ins.a as usize >= lc { return Err("local slot out of bounds".to_string()); }
+                w_pop_to(&mut o, sp, slot(ins.a as usize));
+            }
+            OP_GLOAD => {
+                let name_s = w_name(ctx, ins.b)?;
+                let addr = *ctx.globals.get(name_s).ok_or("unknown global")?;
+                w_i32c(&mut o, addr); w_load_i64(&mut o); w_push_stack(&mut o, sp, scratch_a);
+            }
+            OP_GSTORE => {
+                let name_s = w_name(ctx, ins.b)?;
+                let addr = *ctx.globals.get(name_s).ok_or("unknown global")?;
+                w_pop_to(&mut o, sp, scratch_a);
+                w_i32c(&mut o, addr); w_get(&mut o, scratch_a); w_store_i64(&mut o);
+            }
+            OP_POP => { w_get(&mut o, sp); w_i32c(&mut o, 8); o.push(0x6a); w_set(&mut o, sp); }
+            OP_DUP => {
+                w_pop_to(&mut o, sp, scratch_a);
+                w_push_from(&mut o, sp, scratch_a);
+                w_push_from(&mut o, sp, scratch_a);
+            }
+            OP_ADD => {
+                w_pop_to(&mut o, sp, scratch_b);
+                w_pop_to(&mut o, sp, scratch_a);
+                w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                w_call(&mut o, F_ADD);
+                w_push_stack(&mut o, sp, scratch_a);
+            }
+            OP_SUB | OP_MUL | OP_DIV | OP_MOD => {
+                w_pop_to(&mut o, sp, scratch_b);
+                w_pop_to(&mut o, sp, scratch_a);
+                w_get(&mut o, scratch_a); w_untag_i64(&mut o);
+                w_get(&mut o, scratch_b); w_untag_i64(&mut o);
+                let op = match ins.op { OP_SUB => 0x7d, OP_MUL => 0x7e, OP_DIV => 0x7f, _ => 0x81 };
+                o.push(op); w_tag_int(&mut o); w_push_stack(&mut o, sp, scratch_a);
+            }
+            OP_NEG => {
+                w_pop_to(&mut o, sp, scratch_a);
+                w_i64c(&mut o, 0); w_get(&mut o, scratch_a); w_untag_i64(&mut o); o.push(0x7d);
+                w_tag_int(&mut o); w_push_stack(&mut o, sp, scratch_a);
+            }
+            OP_EQ | OP_NE | OP_LT | OP_LE | OP_GT | OP_GE => {
+                w_pop_to(&mut o, sp, scratch_b);
+                w_pop_to(&mut o, sp, scratch_a);
+                w_get(&mut o, scratch_a); w_untag_i64(&mut o);
+                w_get(&mut o, scratch_b); w_untag_i64(&mut o);
+                let op = match ins.op { OP_EQ => 0x51, OP_NE => 0x52, OP_LT => 0x53, OP_LE => 0x57, OP_GT => 0x55, _ => 0x59 };
+                o.push(op); w_tag_bool(&mut o); w_push_stack(&mut o, sp, scratch_a);
+            }
+            OP_NOT => {
+                w_pop_to(&mut o, sp, scratch_a);
+                w_get(&mut o, scratch_a); w_untag_i64(&mut o); o.push(0x50);
+                w_tag_bool(&mut o); w_push_stack(&mut o, sp, scratch_a);
+            }
+            OP_JMP => {
+                next_pc = false;
+                w_i32c(&mut o, ins.b as i32); w_set(&mut o, pc);
+            }
+            OP_JMP_FALSE | OP_JMP_TRUE => {
+                next_pc = false;
+                w_pop_to(&mut o, sp, scratch_a);
+                w_get(&mut o, scratch_a); w_untag_i64(&mut o);
+                if ins.op == OP_JMP_FALSE { o.push(0x50); }
+                else { w_i64c(&mut o, 0); o.push(0x52); }
+                o.push(0x04); o.push(0x40);
+                w_i32c(&mut o, ins.b as i32); w_set(&mut o, pc);
+                o.push(0x05);
+                w_i32c(&mut o, (pi + 1) as i32); w_set(&mut o, pc);
+                o.push(0x0b);
+            }
+            OP_CALL => {
+                let name_s = w_name(ctx, ins.b)?.to_string();
+                if let Some(target) = ctx.func_map.get(&name_s) {
+                    let argc = ins.c as usize;
+                    for i in 0..argc {
+                        w_get(&mut o, sp);
+                        w_i32c(&mut o, 8 * (argc - 1 - i) as i32);
+                        o.push(0x6a);
+                        w_load_i64(&mut o);
+                    }
+                    w_call(&mut o, USER_BASE + *target as u32);
+                    w_set(&mut o, scratch_a);
+                    w_get(&mut o, sp); w_i32c(&mut o, 8 * argc as i32); o.push(0x6a); w_set(&mut o, sp);
+                    w_push_from(&mut o, sp, scratch_a);
+                } else if name_s == "print" || name_s == "std::io::print"
+                    || name_s == "println" || name_s == "std::io::println" {
+                    let nl = if name_s.contains("println") { 1 } else { 0 };
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_i32c(&mut o, nl);
+                    w_call(&mut o, F_PRINT_TAGGED);
+                    w_i64c(&mut o, TAG_UNIT); w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "str" || name_s == "std::core::to_str" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a);
+                    w_call(&mut o, F_TO_STR);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "len" || name_s == "std::str::len" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_LEN_ANY);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "push" || name_s == "std::core::push" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_LIST_PUSH); o.push(0x1a);
+                    w_i64c(&mut o, TAG_UNIT); w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "pop" || name_s == "std::core::pop" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_LIST_POP);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "get" || name_s == "std::core::get" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_INDEX_ANY);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "set" || name_s == "std::core::set" {
+                    w_pop_to(&mut o, sp, scratch_c);
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b); w_get(&mut o, scratch_c);
+                    w_call(&mut o, F_INDEX_SET_ANY); o.push(0x1a);
+                    w_i64c(&mut o, TAG_UNIT); w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "fnv1a" || name_s == "std::hash::fnv1a" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_FNV1A);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "hex_encode" || name_s == "std::encoding::hex_encode" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_HEX_ENCODE);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "hex_decode" || name_s == "std::encoding::hex_decode" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_HEX_DECODE);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "json_parse" || name_s == "std::json::parse" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_JSON_PARSE);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "json_stringify" || name_s == "std::json::stringify" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_JSON_STRINGIFY);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "file_exists" || name_s == "std::fs::exists" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_FS_EXISTS);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "read_file" || name_s == "std::fs::read_file" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_call(&mut o, F_FS_READ_FILE);
+                    w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "write_file" || name_s == "std::fs::write_file" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_FS_WRITE_FILE); o.push(0x1a);
+                    w_i64c(&mut o, TAG_UNIT); w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "now_ms" || name_s == "std::time::now_ms" {
+                    w_call(&mut o, F_NOW_MS); w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "now_sec" || name_s == "std::time::now_sec" {
+                    w_call(&mut o, F_NOW_SEC); w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "rand_int" || name_s == "std::rand::int" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_untag_i64(&mut o);
+                    w_get(&mut o, scratch_b); w_untag_i64(&mut o);
+                    w_call(&mut o, F_RAND_INT);
+                    w_tag_int(&mut o); w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "exit" || name_s == "std::io::exit" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_untag_i64(&mut o); o.push(0xa7);
+                    w_call(&mut o, PROC_EXIT);
+                    w_i64c(&mut o, TAG_UNIT); w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "panic" || name_s == "std::core::panic" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_i32c(&mut o, 1);
+                    w_call(&mut o, F_PRINT_TAGGED);
+                    w_i32c(&mut o, 1); w_call(&mut o, PROC_EXIT);
+                    w_i64c(&mut o, TAG_UNIT); w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::assert::that" {
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_untag_i64(&mut o); o.push(0x50);
+                    o.push(0x04); o.push(0x40);
+                    w_i32c(&mut o, 1); w_call(&mut o, PROC_EXIT);
+                    o.push(0x0b);
+                    w_i64c(&mut o, TAG_UNIT); w_push_stack(&mut o, sp, scratch_a);
+                } else if name_s == "std::assert::eq" {
+                    w_pop_to(&mut o, sp, scratch_b);
+                    w_pop_to(&mut o, sp, scratch_a);
+                    w_get(&mut o, scratch_a); w_untag_i64(&mut o);
+                    w_get(&mut o, scratch_b); w_untag_i64(&mut o);
+                    o.push(0x52);
+                    o.push(0x04); o.push(0x40);
+                    w_i32c(&mut o, 1); w_call(&mut o, PROC_EXIT);
+                    o.push(0x0b);
+                    w_i64c(&mut o, TAG_UNIT); w_push_stack(&mut o, sp, scratch_a);
+                } else {
+                    return Err(format!("wasm backend does not support builtin `{}`", name_s));
+                }
+            }
+            OP_RET => {
+                next_pc = false;
+                w_pop_to(&mut o, sp, scratch_a);
+                w_get(&mut o, scratch_a);
+                o.push(0x0f);
+            }
+            OP_PUSH_TRUE => { w_i64c(&mut o, (1 << 3) | TAG_BOOL); w_push_stack(&mut o, sp, scratch_a); }
+            OP_PUSH_FALSE => { w_i64c(&mut o, TAG_BOOL); w_push_stack(&mut o, sp, scratch_a); }
+            OP_PUSH_UNIT => { w_i64c(&mut o, TAG_UNIT); w_push_stack(&mut o, sp, scratch_a); }
+            OP_DROP => { w_pop_to(&mut o, sp, scratch_a); }
+            OP_MAKE_LIST => {
+                let c = ins.c as usize;
+                w_i64c(&mut o, 0); w_call(&mut o, F_LIST_NEW); w_set(&mut o, scratch_a);
+                for i in 0..c {
+                    w_get(&mut o, sp); w_i32c(&mut o, 8 * (c - 1 - i) as i32); o.push(0x6a);
+                    w_load_i64(&mut o); w_set(&mut o, scratch_b);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_call(&mut o, F_LIST_PUSH); o.push(0x1a);
+                }
+                w_get(&mut o, sp); w_i32c(&mut o, 8 * c as i32); o.push(0x6a); w_set(&mut o, sp);
+                w_push_from(&mut o, sp, scratch_a);
+            }
+            OP_MAKE_MAP => {
+                let c = ins.c as usize;
+                w_i64c(&mut o, 0); w_call(&mut o, F_MAP_NEW); w_set(&mut o, scratch_a);
+                for i in 0..c {
+                    w_get(&mut o, sp); w_i32c(&mut o, 8 * (2 * c - 1 - 2 * i) as i32); o.push(0x6a);
+                    w_load_i64(&mut o); w_set(&mut o, scratch_b);
+                    w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                    w_get(&mut o, sp); w_i32c(&mut o, 8 * (2 * c - 2 - 2 * i) as i32); o.push(0x6a);
+                    w_load_i64(&mut o);
+                    w_call(&mut o, F_MAP_SET); o.push(0x1a);
+                }
+                w_get(&mut o, sp); w_i32c(&mut o, 16 * c as i32); o.push(0x6a); w_set(&mut o, sp);
+                w_push_from(&mut o, sp, scratch_a);
+            }
+            OP_INDEX => {
+                w_pop_to(&mut o, sp, scratch_b);
+                w_pop_to(&mut o, sp, scratch_a);
+                w_get(&mut o, scratch_a); w_get(&mut o, scratch_b);
+                w_call(&mut o, F_INDEX_ANY); w_set(&mut o, scratch_a);
+                w_push_from(&mut o, sp, scratch_a);
+            }
+            OP_INDEX_SET => {
+                w_get(&mut o, sp); w_i32c(&mut o, 16); o.push(0x6a); w_load_i64(&mut o);
+                w_get(&mut o, sp); w_i32c(&mut o, 8); o.push(0x6a); w_load_i64(&mut o);
+                w_get(&mut o, sp); w_load_i64(&mut o);
+                w_call(&mut o, F_INDEX_SET_ANY); w_set(&mut o, scratch_a);
+                w_get(&mut o, sp); w_i32c(&mut o, 24); o.push(0x6a); w_set(&mut o, sp);
+                w_push_from(&mut o, sp, scratch_a);
+            }
+            OP_LEN => {
+                w_pop_to(&mut o, sp, scratch_a);
+                w_get(&mut o, scratch_a); w_call(&mut o, F_LEN_ANY); w_set(&mut o, scratch_a);
+                w_push_from(&mut o, sp, scratch_a);
+            }
+            _ => return Err(format!("wasm backend does not support opcode `{}`", Instr::mnemonic(ins.op))),
+        }
+        if next_pc { w_i32c(&mut o, (pi + 1) as i32); w_set(&mut o, pc); }
+        o.push(0x0b);
+    }
+
+    w_get(&mut o, pc); w_i32c(&mut o, len as i32); o.push(0x4e);
+    o.push(0x04); o.push(0x40); o.push(0x0c); leb_u32(&mut o, 1); o.push(0x0b);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b);
+    o.push(0x0b);
+    w_i64c(&mut o, TAG_UNIT);
+    o.push(0x0f);
+
+    Ok(w_body(&locals, o))
+}
+
+fn w_json_quote_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0；locals: 1 p,2 len,3 obj,4 i,5 out,6 b
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_i32c(&mut o, 1); o.push(0x74); w_i32c(&mut o, 10); o.push(0x6a);
+    w_call(&mut o, F_ALLOC); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_i32c(&mut o, 34); w_store_i32_8(&mut o);
+    w_i32c(&mut o, 1); w_set(&mut o, 5);
+    w_i32c(&mut o, 0); w_set(&mut o, 4);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 4); w_get(&mut o, 2); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 4); o.push(0x6a);
+    o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 6);
+    w_get(&mut o, 6); w_i32c(&mut o, 34); o.push(0x46);
+    w_get(&mut o, 6); w_i32c(&mut o, 92); o.push(0x46); o.push(0x72);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    w_i32c(&mut o, 92); w_store_i32_8(&mut o);
+    w_get(&mut o, 5); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 5);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    w_get(&mut o, 6); w_store_i32_8(&mut o);
+    w_get(&mut o, 5); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 5);
+    o.push(0x05);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    w_get(&mut o, 6); w_store_i32_8(&mut o);
+    w_get(&mut o, 5); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 5);
+    o.push(0x0b);
+    w_get(&mut o, 4); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 4);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    w_i32c(&mut o, 34); w_store_i32_8(&mut o);
+    w_get(&mut o, 5); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 5);
+    w_get(&mut o, 3); w_get(&mut o, 5); o.push(0xad); w_store_i64(&mut o);
+    w_get(&mut o, 3); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o
+}
+
+fn w_json_stringify_body(lbrack_off: i64, rbrack_off: i64, lbrace_off: i64, rbrace_off: i64,
+                         comma_off: i64, colon_off: i64, null_off: i64) -> Vec<u8> {
+    let mut o = Vec::new();
+    // param 0；locals: 1 obj,2 data,3 i,4 len i64,5 result i64,6 elem i64,7 tmp i64,8 tag i32
+    w_get(&mut o, 0); w_i64c(&mut o, 7); o.push(0x83); o.push(0xa7); w_set(&mut o, 8);
+    w_get(&mut o, 8); w_i32c(&mut o, 1); o.push(0x4c);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 8); w_i32c(&mut o, 3); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i64c(&mut o, (null_off << 3) | TAG_STR); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 8); w_i32c(&mut o, 2); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 0); w_call(&mut o, F_JSON_QUOTE); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 8); w_i32c(&mut o, 4); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i64c(&mut o, (lbrack_off << 3) | TAG_STR); w_set(&mut o, 5);
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); w_set(&mut o, 4);
+    w_get(&mut o, 1); w_i32c(&mut o, 16); o.push(0x6a); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_i32c(&mut o, 0); w_set(&mut o, 3);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 3); o.push(0xad); w_get(&mut o, 4); o.push(0x59); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 2); w_get(&mut o, 3); w_i32c(&mut o, 3); o.push(0x74); o.push(0x6a); w_load_i64(&mut o); w_set(&mut o, 6);
+    w_get(&mut o, 6); w_call(&mut o, F_JSON_STRINGIFY); w_set(&mut o, 7);
+    w_get(&mut o, 3);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 5); w_i64c(&mut o, (comma_off << 3) | TAG_STR); w_call(&mut o, F_CONCAT); w_set(&mut o, 5);
+    o.push(0x0b);
+    w_get(&mut o, 5); w_get(&mut o, 7); w_call(&mut o, F_CONCAT); w_set(&mut o, 5);
+    w_get(&mut o, 3); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 3);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 5); w_i64c(&mut o, (rbrack_off << 3) | TAG_STR); w_call(&mut o, F_CONCAT); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 8); w_i32c(&mut o, 5); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i64c(&mut o, (lbrace_off << 3) | TAG_STR); w_set(&mut o, 5);
+    w_get(&mut o, 0); w_untag_i64(&mut o); o.push(0xa7); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); w_set(&mut o, 4);
+    w_get(&mut o, 1); w_i32c(&mut o, 16); o.push(0x6a); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_i32c(&mut o, 0); w_set(&mut o, 3);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 3); o.push(0xad); w_get(&mut o, 4); o.push(0x59); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 2); w_get(&mut o, 3); w_i32c(&mut o, 4); o.push(0x74); o.push(0x6a); w_load_i64(&mut o);
+    w_call(&mut o, F_JSON_QUOTE); w_set(&mut o, 6);
+    w_get(&mut o, 2); w_get(&mut o, 3); w_i32c(&mut o, 4); o.push(0x74); o.push(0x6a);
+    w_i32c(&mut o, 8); o.push(0x6a); w_load_i64(&mut o);
+    w_call(&mut o, F_JSON_STRINGIFY); w_set(&mut o, 7);
+    w_get(&mut o, 6); w_i64c(&mut o, (colon_off << 3) | TAG_STR); w_call(&mut o, F_CONCAT);
+    w_get(&mut o, 7); w_call(&mut o, F_CONCAT); w_set(&mut o, 6);
+    w_get(&mut o, 3);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 5); w_i64c(&mut o, (comma_off << 3) | TAG_STR); w_call(&mut o, F_CONCAT); w_set(&mut o, 5);
+    o.push(0x0b);
+    w_get(&mut o, 5); w_get(&mut o, 6); w_call(&mut o, F_CONCAT); w_set(&mut o, 5);
+    w_get(&mut o, 3); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 3);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 5); w_i64c(&mut o, (rbrace_off << 3) | TAG_STR); w_call(&mut o, F_CONCAT); o.push(0x0f);
+    o.push(0x0b);
+    w_i64c(&mut o, (null_off << 3) | TAG_STR);
+    o
+}
+
+fn w_json_skip_ws_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_i32c(&mut o, PSTATE); w_load_i32(&mut o); w_set(&mut o, 1);
+    w_i32c(&mut o, PEND); w_load_i32(&mut o); w_set(&mut o, 2);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 1); w_get(&mut o, 2); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 1); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_i32c(&mut o, 32); o.push(0x4a); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 1); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 1);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 1); w_store_i32(&mut o);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    o
+}
+
+fn w_json_parse_string_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_i32c(&mut o, PSTATE); w_load_i32(&mut o); w_set(&mut o, 1);
+    w_i32c(&mut o, PEND); w_load_i32(&mut o); w_set(&mut o, 2);
+    w_get(&mut o, 1); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 1);
+    w_get(&mut o, 2); w_get(&mut o, 1); o.push(0x6b); w_i32c(&mut o, 8); o.push(0x6a);
+    w_call(&mut o, F_ALLOC); w_set(&mut o, 3);
+    w_i32c(&mut o, 0); w_set(&mut o, 4);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 1); w_get(&mut o, 2); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 1); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 5);
+    w_get(&mut o, 5); w_i32c(&mut o, 34); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 1); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 1);
+    o.push(0x0c); leb_u32(&mut o, 2);
+    o.push(0x0b);
+    w_get(&mut o, 5); w_i32c(&mut o, 92); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_get(&mut o, 1); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_get(&mut o, 2); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 2);
+    w_get(&mut o, 1); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 5);
+    w_get(&mut o, 5); w_i32c(&mut o, 110); o.push(0x46);
+    o.push(0x04); o.push(0x40); w_i32c(&mut o, 10); w_set(&mut o, 5); o.push(0x0b);
+    w_get(&mut o, 5); w_i32c(&mut o, 116); o.push(0x46);
+    o.push(0x04); o.push(0x40); w_i32c(&mut o, 9); w_set(&mut o, 5); o.push(0x0b);
+    o.push(0x0b);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 4); o.push(0x6a);
+    w_get(&mut o, 5); w_store_i32_8(&mut o);
+    w_get(&mut o, 4); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 4);
+    w_get(&mut o, 1); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 1);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 3); w_get(&mut o, 4); o.push(0xad); w_store_i64(&mut o);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 1); w_store_i32(&mut o);
+    w_get(&mut o, 3); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o
+}
+
+fn w_json_parse_number_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_i32c(&mut o, PSTATE); w_load_i32(&mut o); w_set(&mut o, 1);
+    w_i32c(&mut o, PEND); w_load_i32(&mut o); w_set(&mut o, 2);
+    w_i32c(&mut o, 0); w_set(&mut o, 4);
+    w_get(&mut o, 1); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_i32c(&mut o, 45); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, 1); w_set(&mut o, 4);
+    w_get(&mut o, 1); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 1);
+    o.push(0x0b);
+    w_i64c(&mut o, 0); w_set(&mut o, 5);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 1); w_get(&mut o, 2); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 1); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_i32c(&mut o, 48); o.push(0x48); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 3); w_i32c(&mut o, 57); o.push(0x4a); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 5); w_i64c(&mut o, 10); o.push(0x7e);
+    w_get(&mut o, 3); w_i32c(&mut o, 48); o.push(0x6b); o.push(0xad); o.push(0x7c); w_set(&mut o, 5);
+    w_get(&mut o, 1); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 1);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 4);
+    o.push(0x04); o.push(0x40);
+    w_i64c(&mut o, 0); w_get(&mut o, 5); o.push(0x7d); w_set(&mut o, 5);
+    o.push(0x0b);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 1); w_store_i32(&mut o);
+    w_get(&mut o, 5); w_tag_int(&mut o);
+    o
+}
+
+fn w_json_parse_value_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_call(&mut o, F_JSON_SKIP_WS);
+    w_i32c(&mut o, PSTATE); w_load_i32(&mut o); w_set(&mut o, 1);
+    w_i32c(&mut o, PEND); w_load_i32(&mut o); w_set(&mut o, 2);
+    w_get(&mut o, 1); w_get(&mut o, 2); o.push(0x4e);
+    o.push(0x04); o.push(0x40);
+    w_i64c(&mut o, TAG_UNIT); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 1); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_i32c(&mut o, 34); o.push(0x46);
+    o.push(0x04); o.push(0x40); w_call(&mut o, F_JSON_PARSE_STRING); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 3); w_i32c(&mut o, 91); o.push(0x46);
+    o.push(0x04); o.push(0x40); w_call(&mut o, F_JSON_PARSE_ARRAY); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 3); w_i32c(&mut o, 123); o.push(0x46);
+    o.push(0x04); o.push(0x40); w_call(&mut o, F_JSON_PARSE_OBJECT); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 3); w_i32c(&mut o, 116); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 1); w_i32c(&mut o, 4); o.push(0x6a); w_store_i32(&mut o);
+    w_i64c(&mut o, (1 << 3) | TAG_BOOL); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 3); w_i32c(&mut o, 102); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 1); w_i32c(&mut o, 5); o.push(0x6a); w_store_i32(&mut o);
+    w_i64c(&mut o, TAG_BOOL); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 3); w_i32c(&mut o, 110); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 1); w_i32c(&mut o, 4); o.push(0x6a); w_store_i32(&mut o);
+    w_i64c(&mut o, TAG_UNIT); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 3); w_i32c(&mut o, 45); o.push(0x46);
+    w_get(&mut o, 3); w_i32c(&mut o, 48); o.push(0x4e);
+    w_get(&mut o, 3); w_i32c(&mut o, 57); o.push(0x4c); o.push(0x71);
+    o.push(0x72);
+    o.push(0x04); o.push(0x40); w_call(&mut o, F_JSON_PARSE_NUMBER); o.push(0x0f); o.push(0x0b);
+    w_i64c(&mut o, TAG_UNIT);
+    o
+}
+
+fn w_json_parse_array_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_i32c(&mut o, PSTATE); w_load_i32(&mut o); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 2);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 2); w_store_i32(&mut o);
+    w_i64c(&mut o, 0); w_call(&mut o, F_LIST_NEW); w_set(&mut o, 1);
+    w_call(&mut o, F_JSON_SKIP_WS);
+    w_i32c(&mut o, PSTATE); w_load_i32(&mut o); w_set(&mut o, 2);
+    w_i32c(&mut o, PEND); w_load_i32(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_get(&mut o, 3); o.push(0x4e);
+    o.push(0x04); o.push(0x40); w_i64c(&mut o, 0); w_call(&mut o, F_LIST_NEW); w_set(&mut o, 1); o.push(0x0b);
+    w_get(&mut o, 2); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_i32c(&mut o, 93); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 2); w_i32c(&mut o, 1); o.push(0x6a); w_store_i32(&mut o);
+    w_get(&mut o, 1); o.push(0x0f);
+    o.push(0x0b);
+    o.push(0x03); o.push(0x40);
+    w_call(&mut o, F_JSON_PARSE_VALUE); w_set(&mut o, 5);
+    w_get(&mut o, 1); w_get(&mut o, 5); w_call(&mut o, F_LIST_PUSH); o.push(0x1a);
+    w_call(&mut o, F_JSON_SKIP_WS);
+    w_i32c(&mut o, PSTATE); w_load_i32(&mut o); w_set(&mut o, 2);
+    w_i32c(&mut o, PEND); w_load_i32(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_get(&mut o, 3); o.push(0x4e);
+    o.push(0x04); o.push(0x40); w_get(&mut o, 1); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 2); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 4);
+    w_get(&mut o, 4); w_i32c(&mut o, 44); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 2); w_i32c(&mut o, 1); o.push(0x6a); w_store_i32(&mut o);
+    o.push(0x0c); leb_u32(&mut o, 1);
+    o.push(0x0b);
+    w_get(&mut o, 4); w_i32c(&mut o, 93); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 2); w_i32c(&mut o, 1); o.push(0x6a); w_store_i32(&mut o);
+    w_get(&mut o, 1); o.push(0x0f);
+    o.push(0x0b);
+    o.push(0x0b);
+    w_get(&mut o, 1);
+    o
+}
+
+fn w_json_parse_object_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_i32c(&mut o, PSTATE); w_load_i32(&mut o); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 4);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 4); w_store_i32(&mut o);
+    w_i64c(&mut o, 0); w_call(&mut o, F_MAP_NEW); w_set(&mut o, 1);
+    w_call(&mut o, F_JSON_SKIP_WS);
+    w_i32c(&mut o, PSTATE); w_load_i32(&mut o); w_set(&mut o, 4);
+    w_i32c(&mut o, PEND); w_load_i32(&mut o); w_set(&mut o, 5);
+    w_get(&mut o, 4); w_get(&mut o, 5); o.push(0x4e);
+    o.push(0x04); o.push(0x40); w_get(&mut o, 1); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 4); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_i32c(&mut o, 125); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 4); w_i32c(&mut o, 1); o.push(0x6a); w_store_i32(&mut o);
+    w_get(&mut o, 1); o.push(0x0f);
+    o.push(0x0b);
+    o.push(0x03); o.push(0x40);
+    w_call(&mut o, F_JSON_SKIP_WS);
+    w_i32c(&mut o, PSTATE); w_load_i32(&mut o); w_set(&mut o, 4);
+    w_i32c(&mut o, PEND); w_load_i32(&mut o); w_set(&mut o, 5);
+    w_get(&mut o, 4); w_get(&mut o, 5); o.push(0x4e);
+    o.push(0x04); o.push(0x40); w_get(&mut o, 1); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 4); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_i32c(&mut o, 34); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_call(&mut o, F_JSON_PARSE_STRING); w_set(&mut o, 2);
+    o.push(0x05);
+    w_get(&mut o, 1); o.push(0x0f);
+    o.push(0x0b);
+    w_call(&mut o, F_JSON_SKIP_WS);
+    w_i32c(&mut o, PSTATE); w_load_i32(&mut o); w_set(&mut o, 4);
+    w_i32c(&mut o, PEND); w_load_i32(&mut o); w_set(&mut o, 5);
+    w_get(&mut o, 4); w_get(&mut o, 5); o.push(0x4e);
+    o.push(0x04); o.push(0x40); w_get(&mut o, 1); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 4); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_i32c(&mut o, 58); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 4); w_i32c(&mut o, 1); o.push(0x6a); w_store_i32(&mut o);
+    o.push(0x0b);
+    w_call(&mut o, F_JSON_PARSE_VALUE); w_set(&mut o, 3);
+    w_get(&mut o, 1); w_get(&mut o, 2); w_get(&mut o, 3); w_call(&mut o, F_MAP_SET); o.push(0x1a);
+    w_call(&mut o, F_JSON_SKIP_WS);
+    w_i32c(&mut o, PSTATE); w_load_i32(&mut o); w_set(&mut o, 4);
+    w_i32c(&mut o, PEND); w_load_i32(&mut o); w_set(&mut o, 5);
+    w_get(&mut o, 4); w_get(&mut o, 5); o.push(0x4e);
+    o.push(0x04); o.push(0x40); w_get(&mut o, 1); o.push(0x0f); o.push(0x0b);
+    w_get(&mut o, 4); o.extend_from_slice(&[0x2d, 0x00, 0x00]); w_set(&mut o, 6);
+    w_get(&mut o, 6); w_i32c(&mut o, 44); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 4); w_i32c(&mut o, 1); o.push(0x6a); w_store_i32(&mut o);
+    o.push(0x0c); leb_u32(&mut o, 1);
+    o.push(0x0b);
+    w_get(&mut o, 6); w_i32c(&mut o, 125); o.push(0x46);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 4); w_i32c(&mut o, 1); o.push(0x6a); w_store_i32(&mut o);
+    w_get(&mut o, 1); o.push(0x0f);
+    o.push(0x0b);
+    o.push(0x0b);
+    w_get(&mut o, 1);
+    o
+}
+
+fn w_json_parse_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_set(&mut o, 3);
+    w_i32c(&mut o, PSTATE); w_get(&mut o, 3); w_store_i32(&mut o);
+    w_i32c(&mut o, PEND); w_get(&mut o, 3); w_get(&mut o, 2); o.push(0x6a); w_store_i32(&mut o);
+    w_call(&mut o, F_JSON_PARSE_VALUE);
+    o
+}
+
+fn w_fs_exists_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param0 path；locals 1 p,2 len,3 fd
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_i32c(&mut o, 3); w_set(&mut o, 3);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 3); w_i32c(&mut o, 0);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 2);
+    w_i32c(&mut o, 0); w_i64c(&mut o, 511); w_i64c(&mut o, 0); w_i32c(&mut o, 0); w_i32c(&mut o, FD_SLOT);
+    w_call(&mut o, PATH_OPEN);
+    o.push(0x45);
+    o.push(0x04); o.push(0x40);
+    w_i32c(&mut o, FD_SLOT); w_load_i32(&mut o); w_call(&mut o, FD_CLOSE); o.push(0x1a);
+    w_i64c(&mut o, (1 << 3) | TAG_BOOL); o.push(0x0f);
+    o.push(0x0b);
+    w_get(&mut o, 3); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_i32c(&mut o, 10); o.push(0x4c); o.push(0x0d); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_i64c(&mut o, TAG_BOOL);
+    o
+}
+
+fn w_fs_write_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // params 0=path,1=content；locals: 2 p1,3 l1,4 p1bytes,5 p2,6 l2,7 p2bytes,8 fd
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 2);
+    w_get(&mut o, 2); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 3);
+    w_get(&mut o, 2); w_i32c(&mut o, 8); o.push(0x6a); w_set(&mut o, 4);
+    w_get(&mut o, 1); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 5);
+    w_get(&mut o, 5); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 6);
+    w_get(&mut o, 5); w_i32c(&mut o, 8); o.push(0x6a); w_set(&mut o, 7);
+    w_i32c(&mut o, FD_SLOT); w_i32c(&mut o, -1); w_store_i32(&mut o);
+    w_i32c(&mut o, 3); w_set(&mut o, 8);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 8); w_i32c(&mut o, 0);
+    w_get(&mut o, 4); w_get(&mut o, 3);
+    w_i32c(&mut o, 9); w_i64c(&mut o, 511); w_i64c(&mut o, 0); w_i32c(&mut o, 0); w_i32c(&mut o, FD_SLOT);
+    w_call(&mut o, PATH_OPEN);
+    o.push(0x45);
+    o.push(0x04); o.push(0x40); o.push(0x0c); leb_u32(&mut o, 2); o.push(0x0b);
+    w_get(&mut o, 8); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 8);
+    w_get(&mut o, 8); w_i32c(&mut o, 10); o.push(0x4c); o.push(0x0d); leb_u32(&mut o, 0);
+    o.push(0x0c); leb_u32(&mut o, 1);
+    o.push(0x0b); o.push(0x0b);
+    w_i32c(&mut o, FD_SLOT); w_load_i32(&mut o); w_i32c(&mut o, 0); o.push(0x48);
+    o.push(0x04); o.push(0x40); w_i64c(&mut o, TAG_UNIT); o.push(0x0f); o.push(0x0b);
+    w_i32c(&mut o, IOVEC); w_get(&mut o, 7); w_store_i32(&mut o);
+    w_i32c(&mut o, IOVEC + 4); w_get(&mut o, 6); w_store_i32(&mut o);
+    w_i32c(&mut o, FD_SLOT); w_load_i32(&mut o);
+    w_i32c(&mut o, IOVEC); w_i32c(&mut o, 1); w_i32c(&mut o, NWRITTEN);
+    w_call(&mut o, FD_WRITE); o.push(0x1a);
+    w_i32c(&mut o, FD_SLOT); w_load_i32(&mut o); w_call(&mut o, FD_CLOSE); o.push(0x1a);
+    w_i64c(&mut o, TAG_UNIT);
+    o
+}
+
+fn w_fs_read_body() -> Vec<u8> {
+    let mut o = Vec::new();
+    // param0 path；locals: 1 p,2 len,3 nread,4 obj,5 i,6 fd
+    w_get(&mut o, 0); w_call(&mut o, F_TO_STR_PTR); w_set(&mut o, 1);
+    w_get(&mut o, 1); w_load_i64(&mut o); o.push(0xa7); w_set(&mut o, 2);
+    w_i32c(&mut o, FD_SLOT); w_i32c(&mut o, -1); w_store_i32(&mut o);
+    w_i32c(&mut o, 3); w_set(&mut o, 6);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 6); w_i32c(&mut o, 0);
+    w_get(&mut o, 1); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 2);
+    w_i32c(&mut o, 0); w_i64c(&mut o, 511); w_i64c(&mut o, 0); w_i32c(&mut o, 0); w_i32c(&mut o, FD_SLOT);
+    w_call(&mut o, PATH_OPEN);
+    o.push(0x45);
+    o.push(0x04); o.push(0x40); o.push(0x0c); leb_u32(&mut o, 2); o.push(0x0b);
+    w_get(&mut o, 6); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 6);
+    w_get(&mut o, 6); w_i32c(&mut o, 10); o.push(0x4c); o.push(0x0d); leb_u32(&mut o, 0);
+    o.push(0x0c); leb_u32(&mut o, 1);
+    o.push(0x0b); o.push(0x0b);
+    w_i32c(&mut o, FD_SLOT); w_load_i32(&mut o); w_i32c(&mut o, 0); o.push(0x48);
+    o.push(0x04); o.push(0x40); w_i64c(&mut o, TAG_UNIT); o.push(0x0f); o.push(0x0b);
+    w_i32c(&mut o, IOVEC); w_i32c(&mut o, READ_BUF); w_store_i32(&mut o);
+    w_i32c(&mut o, IOVEC + 4); w_i32c(&mut o, READ_CAP); w_store_i32(&mut o);
+    w_i32c(&mut o, FD_SLOT); w_load_i32(&mut o);
+    w_i32c(&mut o, IOVEC); w_i32c(&mut o, 1); w_i32c(&mut o, NWRITTEN);
+    w_call(&mut o, FD_READ); o.push(0x1a);
+    w_i32c(&mut o, FD_SLOT); w_load_i32(&mut o); w_call(&mut o, FD_CLOSE); o.push(0x1a);
+    w_i32c(&mut o, NWRITTEN); w_load_i32(&mut o); w_set(&mut o, 3);
+    w_get(&mut o, 3); w_i32c(&mut o, 8); o.push(0x6a); w_call(&mut o, F_ALLOC); w_set(&mut o, 4);
+    w_get(&mut o, 4); w_get(&mut o, 3); o.push(0xad); w_store_i64(&mut o);
+    w_i32c(&mut o, 0); w_set(&mut o, 5);
+    o.push(0x02); o.push(0x40); o.push(0x03); o.push(0x40);
+    w_get(&mut o, 5); w_get(&mut o, 3); o.push(0x4e); o.push(0x0d); leb_u32(&mut o, 1);
+    w_get(&mut o, 4); w_i32c(&mut o, 8); o.push(0x6a); w_get(&mut o, 5); o.push(0x6a);
+    w_i32c(&mut o, READ_BUF); w_get(&mut o, 5); o.push(0x6a); o.extend_from_slice(&[0x2d, 0x00, 0x00]);
+    w_store_i32_8(&mut o);
+    w_get(&mut o, 5); w_i32c(&mut o, 1); o.push(0x6a); w_set(&mut o, 5);
+    o.push(0x0c); leb_u32(&mut o, 0);
+    o.push(0x0b); o.push(0x0b);
+    w_get(&mut o, 4); o.push(0xad); w_i64c(&mut o, 3); o.push(0x86); w_i64c(&mut o, 2); o.push(0x84);
+    o.push(0x0f);
+    w_i64c(&mut o, TAG_UNIT);
+    o
 }

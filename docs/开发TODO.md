@@ -109,7 +109,8 @@
   - 已完成：`std::env::set` 与 `std::env::all` 后端支持（覆盖表叠加 envp、支持标量转字符串），测试 `原生编译器支持env_set_all`；重建原生种子。
   - 已完成：`std::time::format_utc` 后端支持（civil_from_days 日期换算与 20 字节 UTC 字符串），测试 `原生编译器支持time_format_utc`；重建原生种子。
   - 已完成：动态 `any` 支持（显式 `any` 形参装箱、调用边界转换、`type_of`/`str`/`len`/`print` 动态分发），测试 `原生编译器支持动态any`；重建原生种子。
-  - 待做：任务/通道、诊断文本对齐。
+  - 已完成：任务/通道基础支持（`spawn` 入队、`join`/`wait_all`/`recv` 协作式确定性执行，通道 FIFO），测试 `原生编译器支持任务与通道`；`examples/channels.ru`、`examples/concurrency.ru` 可原生构建运行；重建原生种子。
+  - 待做：真 OS 线程调度、诊断文本对齐。
 - [ ] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
 - [ ] **P3-4 原生 Stage 1 自编译不动点**：逐字节一致，纳入 CI 与 `self-host`。
 - [ ] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
@@ -121,7 +122,9 @@
 - [ ] **P4-1** 其余五平台（windows/macos × x86-64/arm64、linux arm64）纯 rulang 后端 + 固定种子。
 - [ ] **P4-2** WASM：`wasm32-wasi` 目标，syscall 映射 WASI import，CI 用 wasmtime 执行。
   - 已完成 WASM-1：`src/wasm.rs` 最小 wasm 模块生成器（模块头、type/import/function/memory/export/code/data 段），`ruc build --native --target wasm32-wasi` 产出 `hello world` 模块（经 `wasi_snapshot_preview1.fd_write`）；`TargetInfo.pointer_bits: 32`；测试 `wasm最小模块可生成`。
-  - 待做 WASM-2：WASI TargetAbi 接 `native_rt`；WASM-3 std 覆盖；WASM-4 CI wasmtime。
+  - 已完成 WASM-2：`src/wasm.rs` 直接字节码 wasm 后端，导入完整 WASI 基础接口（fd_write/proc_exit/args_get/args_sizes_get/environ_get/environ_sizes_get/clock_time_get/random_get），支持整数/布尔/字符串、函数调用、分支循环、字符串拼接、time/rand/print/exit/assert；测试 `wasm最小模块可生成`、`wasm后端编译基础程序`，存在 wasmtime 时自动执行比对。
+  - 已完成 WASM-3 基础：容器（list/map 构造、索引、读写、len、push/pop）、JSON（parse/stringify 标量与嵌套容器）、hash（fnv1a）、encoding（hex encode/decode）、fs（file_exists/read_file/write_file 经 WASI path_open/fd_read/fd_write）；net/task 在 wasm32-wasi 明确拒绝；测试 `wasm容器JSON哈希编码`、`wasm文件系统基础`、`wasm拒绝网络与任务`。
+  - 待做 WASM-3 剩余：base64、sha256、bytes/完整 str 与 math/fs 扩展；WASM-4 CI wasmtime。
 - [ ] **P4-3** 嵌入式 E1：定长数组静态内存布局（替换 bytes 的 arena 方案）+ 索引/写入/len/越界测试。
 - [ ] **P4-4** 嵌入式 E2：`#[interrupt]`、向量表、MMIO 样例与 QEMU 回归。
 - [ ] **P4-5** 嵌入式 E3：Cortex-M 与 RISC-V 后端；**E4**：BSP 源码层。
