@@ -883,6 +883,24 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if name == "env_all" || name == "std::env::all" {
                 if c != 0 { panic("env::all takes no arguments"); }
                 push(stack, "map:str");
+            } else if name == "mmio_read8" || name == "std::mmio::read8"
+                || name == "mmio_read16" || name == "std::mmio::read16"
+                || name == "mmio_read32" || name == "std::mmio::read32"
+                || name == "mmio_read64" || name == "std::mmio::read64" {
+                if c != 1 { panic("mmio read expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "int");
+            } else if name == "mmio_write8" || name == "std::mmio::write8"
+                || name == "mmio_write16" || name == "std::mmio::write16"
+                || name == "mmio_write32" || name == "std::mmio::write32"
+                || name == "mmio_write64" || name == "std::mmio::write64" {
+                if c != 2 { panic("mmio write expects two arguments"); }
+                take_type(stack, "int");
+                take_type(stack, "int");
+                push(stack, "unit");
+            } else if name == "mmio_barrier" || name == "std::mmio::barrier" {
+                if c != 0 { panic("mmio barrier takes no arguments"); }
+                push(stack, "unit");
             } else if name == "input" || name == "std::io::input" {
                 if c > 1 { panic("input accepts at most one prompt string"); }
                 if c == 1 { take_type(stack, "str"); }
@@ -1573,6 +1591,24 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 } else if name == "env_all" || name == "std::env::all" {
                     add_relocation(relocations, emit_branch(code, [232]), -71);
                     push(code, 80);
+                } else if name == "mmio_read8" || name == "std::mmio::read8" {
+                    emit_bytes(code, [88, 15, 182, 0, 80]);
+                } else if name == "mmio_read16" || name == "std::mmio::read16" {
+                    emit_bytes(code, [88, 15, 183, 0, 80]);
+                } else if name == "mmio_read32" || name == "std::mmio::read32" {
+                    emit_bytes(code, [88, 139, 0, 80]);
+                } else if name == "mmio_read64" || name == "std::mmio::read64" {
+                    emit_bytes(code, [88, 72, 139, 0, 80]);
+                } else if name == "mmio_write8" || name == "std::mmio::write8" {
+                    emit_bytes(code, [89, 88, 136, 8, 49, 192, 80]);
+                } else if name == "mmio_write16" || name == "std::mmio::write16" {
+                    emit_bytes(code, [89, 88, 102, 137, 8, 49, 192, 80]);
+                } else if name == "mmio_write32" || name == "std::mmio::write32" {
+                    emit_bytes(code, [89, 88, 137, 8, 49, 192, 80]);
+                } else if name == "mmio_write64" || name == "std::mmio::write64" {
+                    emit_bytes(code, [89, 88, 72, 137, 8, 49, 192, 80]);
+                } else if name == "mmio_barrier" || name == "std::mmio::barrier" {
+                    emit_bytes(code, [15, 174, 240, 49, 192, 80]);
                 } else if name == "input" || name == "std::io::input" {
                     if c == 1 {
                         push(code, 88);

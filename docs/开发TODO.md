@@ -105,7 +105,7 @@
   - 已完成：Stage 1 与 native_compiler 的前端支持 `?` 与 option/result（`?` token、`OP_TRY`、option/result 内建表与返回类型、`option`/`result` 类型名与 `std::option`/`std::result` 能力名）；`tests/benchmark/t6.ru`、`t7.ru` 的 Stage 0/Stage 1 字节码逐字节一致（并入 `原生Stage1字节码与Stage0一致` 测试）。
   - 已完成：`native_compiler` 后端支持 `OP_TRY` 与 option/result 运行时（二元组 (tag,payload) 表示、some/none/ok/err/is_*/unwrap*/unwrap_or 代码生成、`?` 提前返回）；重建原生种子 `bootstrap/native_seed/linux-x86_64/ruc` + SHA256SUMS，新增测试 `原生编译器支持问号与option`。
   - 已完成：native_compiler 前端同步所有权 move 检查（`let y = x` / `y = x` / `free(x)` / `task::send` 后使用报 `use of moved value`）与 P2 FFI 前端（`extern "C"` 声明、`unsafe { ... }` 块、`*T` 指针类型、`#[repr(C)]`、`null_ptr`/`cstr`/`malloc`/`free` 内建、unsafe 外调用 extern 报错）；重建原生种子；测试 `原生编译器所有权与FFI前端`。
-  - 已完成：`native_x64` 后端补齐 `std::time::format_utc` 与 `std::env::get/set/all/cwd`（Python seed 编译并在 Debian WSL 运行验证）。
+  - 已完成：`native_x64` 后端补齐 `std::time::format_utc`、`std::env::get/set/all/cwd` 与 `std::mmio`（Python seed 编译并在 Debian WSL 运行验证）。
   - 待做：native_x64 其余 std 同步；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
   - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。
