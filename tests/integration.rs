@@ -4213,3 +4213,27 @@ fn 裸机中断向量表与MMIO样例() {
         }
     }
 }
+
+#[test]
+fn 示例工程可发布到注册表() {
+    let base = root().join(".ruc").join("test").join("publish_demo");
+    let _ = fs::remove_dir_all(&base);
+    let reg = base.join("reg");
+    let home = base.join("home");
+    fs::create_dir_all(&reg).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let key = base.join("key.txt");
+    let env = [("RUC_HOME", home.to_str().unwrap())];
+    let (ok, out, err) = run_cli_env(
+        &["keygen", "--email", "demo@example.com", "--out", key.to_str().unwrap()], &env,
+    );
+    assert!(ok, "keygen failed: {}{}", out, err);
+    let (ok, out, err) = run_cli_env(
+        &["publish", "examples/demo_project", "--registry", reg.to_str().unwrap(), "--key", key.to_str().unwrap()],
+        &env,
+    );
+    assert!(ok, "publish failed: {}{}", out, err);
+    assert!(out.contains("published demo_project 0.1.0"), "{}", out);
+    let index = fs::read_to_string(reg.join("index").join("demo_project.idx")).unwrap();
+    assert!(index.contains("demo@example.com"), "{}", index);
+}

@@ -544,3 +544,38 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
     out.push(Token { kind: TokKind::Eof, lexeme: String::new(), line, col });
     Ok(out)
 }
+
+#[cfg(test)]
+mod monoid_oracle_tests {
+    use super::*;
+
+    fn sig(tokens: &[Token]) -> Vec<(TokKind, String)> {
+        tokens.iter()
+            .filter(|t| t.kind != TokKind::Eof)
+            .map(|t| (t.kind, t.lexeme.clone()))
+            .collect()
+    }
+
+    /// 词法 oracle：在 token 边界的空白处切分后逐块词法，拼接结果应与整段词法一致。
+    #[test]
+    fn 分块词法与整体词法一致() {
+        let sources = [
+            "fn main() { let x = 1 + 2; println(str(x)); }\n",
+            "use std::io;\nfn add(a: int, b: int) -> int { return a + b; }\n",
+            "var out = [];\nfor i in 0..10 { push(out, i * 2); }\n",
+            "let m = {\"k\": 1, \"j\": true};\n",
+        ];
+        for src in sources {
+            let whole = sig(&lex(src).unwrap());
+            for (i, ch) in src.char_indices() {
+                if !ch.is_whitespace() {
+                    continue;
+                }
+                let split = i + ch.len_utf8();
+                let mut combined = sig(&lex(&src[..split]).unwrap());
+                combined.extend(sig(&lex(&src[split..]).unwrap()));
+                assert_eq!(combined, whole, "split at byte {}", split);
+            }
+        }
+    }
+}

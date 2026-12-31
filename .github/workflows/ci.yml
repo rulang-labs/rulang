@@ -117,6 +117,7 @@ jobs:
         run: |
           mkdir -p .ruc
           ./target/debug/ruc build --native --target aarch64-unknown-none examples/embedded_uart.ru -o .ruc/embedded_uart.elf
+          ./target/debug/ruc build --native --target aarch64-unknown-none examples/embedded_mmio.ru -o .ruc/embedded_mmio.elf
 
       - name: Run bare-metal ELF in QEMU
         shell: bash
@@ -126,6 +127,9 @@ jobs:
           cat .ruc/embedded_uart.out
           grep -q "rulang bare-metal aarch64: hello from UART" .ruc/embedded_uart.out
           grep -q "1 + 2 = 3" .ruc/embedded_uart.out
+          timeout 10s qemu-system-aarch64 -machine virt -cpu cortex-a57 -nographic -m 256M -kernel .ruc/embedded_mmio.elf > .ruc/embedded_mmio.out 2>&1
+          cat .ruc/embedded_mmio.out
+          grep -q "rulang bare-metal aarch64: MMIO UART ok" .ruc/embedded_mmio.out
           exit 0
 
   linux-aarch64:

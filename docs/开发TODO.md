@@ -152,7 +152,8 @@
 - [ ] **P4-4** 嵌入式 E2：`#[interrupt]`、向量表、MMIO 样例与 QEMU 回归。
   - 已完成（部分）：`#[interrupt]` 属性语法接受（`src/parser.rs`，测试 `中断属性语法接受`）。
   - 已完成：裸机 AArch64 中断向量表——映像内 0x4007F000（2 KB 对齐）处写入 16 项向量表（每项 0x80 字节，默认入口 `b .`），启动序言用 `MSR VBAR_EL1` 指向该地址（`src/target.rs` 的 `BARE_ARM64_VBAR`、`src/arm64.rs` 的 `set_vbar`）；新增 `examples/embedded_mmio.ru`（PL011 UART MMIO 读/写示例）；测试 `裸机中断向量表与MMIO样例`。
-  - 待做：`#[interrupt]` 函数与向量表入口的绑定（当前所有入口都是自旋占位）、QEMU 回归用例。
+  - 已完成（部分）：CI 的 `embedded-qemu` job 增加 `examples/embedded_mmio.ru` 的 QEMU 构建与运行回归。
+  - 待做：`#[interrupt]` 函数与向量表入口的绑定（当前所有入口都是自旋占位）。
 - [ ] **P4-5** 嵌入式 E3：Cortex-M 与 RISC-V 后端；**E4**：BSP 源码层。
 
 ---
@@ -206,9 +207,11 @@
 
 - [ ] **P6-1** 官方包：SQLite、图像、压缩、TLS、HTTP 增强、GUI 绑定等。
 - [ ] **P6-2** 文档站、示例工程、发布/验签流程。
+  - 已完成（部分）：示例工程 `examples/demo_project/`（`ru.toml` + `main.ru`，含 `#[test]`）；`ruc publish` 到本地注册表的流程已用小工程验证（测试 `示例工程可发布到注册表`）。
 - [ ] **P6-3** 验收：3 个真实应用由 rulang 写成并发布。
   - 已完成（部分）：3 个示例应用 `examples/app_wordcount.ru`（词频统计 + JSON 输出）、`examples/app_json_stats.ru`（JSON 解析求和）、`examples/app_fizzbuzz.ru`（FizzBuzz），各自带 `#[test]`，`ruc test` 通过。
-  - 待做：发布到注册表（`ruc publish` 到自建注册表）。
+  - 已完成（部分）：`ruc publish examples/demo_project` 到本地注册表（测试 `示例工程可发布到注册表`）。
+  - 待做：正式发布到可访问的注册表站点。
 
 ---
 
@@ -233,6 +236,7 @@
 - [x] **P8-1** G1：daemon 缓存/内存 VFS 完善（已有基础）。
   - 已完成：内容寻址缓存 + 32MB 修剪（`maybe_trim_cache`）、内存 VFS 改为带 LRU 上限（64 条目 / 4 MiB）；单测 `vfs_entries_are_bounded` 等。
 - [ ] **P8-2** G2：monoid GPU 词法与顺序 oracle 对照。
+  - 已完成（部分）：词法分块 oracle 单测 `lexer::monoid_oracle_tests::分块词法与整体词法一致`（在 token 边界的空白处切块后逐块 lex，拼合结果与整段 lex 一致）。
 - [ ] **P8-3** G3：GPU 函数级代码生成。
 - [ ] **P8-4** G4：常驻 GPU 编译。
 

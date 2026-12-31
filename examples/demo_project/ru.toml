@@ -1,0 +1,6 @@
+# 示例工程清单：演示 ru.toml 字段与依赖声明
+[package]
+name = "demo_project"
+version = "0.1.0"
+edition = "ru0.1"
+entry = "main.ru"
