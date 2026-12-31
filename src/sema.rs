@@ -59,6 +59,7 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
     let mut funcs: HashMap<String, (usize, Vec<(String, String)>, Option<String>)> = HashMap::new();
     let mut uses: HashSet<String> = HashSet::new();
     let mut globals: HashMap<String, String> = HashMap::new();
+    let mut extern_names: HashSet<String> = HashSet::new();
 
     // 第一遍：收集 use、全局量、函数签名
     for &id in &prog.top {
@@ -125,6 +126,7 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
                         }
                     }
                     funcs.insert(name.clone(), (id as usize, params.clone(), ret.clone()));
+                    extern_names.insert(name.clone());
                 }
             }
             _ => {}
@@ -181,7 +183,93 @@ pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<
             _ => {}
         }
     }
+    // raw/safe 双层：裸 extern 函数只能在 `unsafe { ... }` 里调用。
+    check_extern_calls(prog, &extern_names, &uses, &mut diags);
     diags
+}
+
+/// 遍历 AST 检查：调用 extern 函数必须位于 `unsafe` 块内（raw 层隔离）。
+fn check_extern_calls(prog: &Program, externs: &HashSet<String>, uses: &HashSet<String>, diags: &mut Vec<Diag>) {
+    for &id in &prog.top {
+        match prog.get(id) {
+            Node::Fn { body, .. } => walk_stmts(prog, body, externs, uses, 0, diags),
+            Node::Let { init, .. } => walk_expr(prog, *init, externs, uses, 0, diags),
+            _ => {}
+        }
+    }
+}
+
+fn walk_stmts(prog: &Program, body: &[u32], externs: &HashSet<String>, uses: &HashSet<String>, depth: u32, diags: &mut Vec<Diag>) {
+    for &sid in body {
+        walk_stmt(prog, sid, externs, uses, depth, diags);
+    }
+}
+
+fn walk_stmt(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<String>, depth: u32, diags: &mut Vec<Diag>) {
+    match prog.get(id) {
+        Node::Unsafe(body) => walk_stmts(prog, body, externs, uses, depth + 1, diags),
+        Node::Let { init, .. } => walk_expr(prog, *init, externs, uses, depth, diags),
+        Node::Assign { target, value } => {
+            walk_expr(prog, *target, externs, uses, depth, diags);
+            walk_expr(prog, *value, externs, uses, depth, diags);
+        }
+        Node::If { cond, then_body, else_body } => {
+            walk_expr(prog, *cond, externs, uses, depth, diags);
+            walk_stmts(prog, then_body, externs, uses, depth, diags);
+            walk_stmts(prog, else_body, externs, uses, depth, diags);
+        }
+        Node::While { cond, body } => {
+            walk_expr(prog, *cond, externs, uses, depth, diags);
+            walk_stmts(prog, body, externs, uses, depth, diags);
+        }
+        Node::For { iter, body, .. } => {
+            walk_expr(prog, *iter, externs, uses, depth, diags);
+            walk_stmts(prog, body, externs, uses, depth, diags);
+        }
+        Node::Return(Some(v)) => walk_expr(prog, *v, externs, uses, depth, diags),
+        Node::ExprStmt(e) => walk_expr(prog, *e, externs, uses, depth, diags),
+        _ => {}
+    }
+}
+
+fn walk_expr(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<String>, depth: u32, diags: &mut Vec<Diag>) {
+    match prog.get(id) {
+        Node::Call { callee, args } => {
+            if depth == 0 && externs.contains(&resolve_callee(callee, uses)) {
+                let (line, col) = prog.span(id);
+                diags.push(Diag {
+                    line, col,
+                    message: format!("call to extern function `{}` must be inside an `unsafe` block", callee),
+                });
+            }
+            for &a in args {
+                walk_expr(prog, a, externs, uses, depth, diags);
+            }
+        }
+        Node::Unary { expr, .. } | Node::Try { expr } => walk_expr(prog, *expr, externs, uses, depth, diags),
+        Node::Binary { lhs, rhs, .. } => {
+            walk_expr(prog, *lhs, externs, uses, depth, diags);
+            walk_expr(prog, *rhs, externs, uses, depth, diags);
+        }
+        Node::Range { start, end } => {
+            walk_expr(prog, *start, externs, uses, depth, diags);
+            walk_expr(prog, *end, externs, uses, depth, diags);
+        }
+        Node::Index { target, index } => {
+            walk_expr(prog, *target, externs, uses, depth, diags);
+            walk_expr(prog, *index, externs, uses, depth, diags);
+        }
+        Node::List(items) => {
+            for &i in items { walk_expr(prog, i, externs, uses, depth, diags); }
+        }
+        Node::Map(pairs) => {
+            for &(k, v) in pairs {
+                walk_expr(prog, k, externs, uses, depth, diags);
+                walk_expr(prog, v, externs, uses, depth, diags);
+            }
+        }
+        _ => {}
+    }
 }
 
 type FuncTable = HashMap<String, (usize, Vec<(String, String)>, Option<String>)>;
@@ -309,6 +397,12 @@ fn check_stmt(
             if let Node::Call { callee, args } = prog.get(*e) {
                 if resolve_callee(callee, uses) == "std::task::send" && args.len() == 2 {
                     if let Node::Var(src) = prog.get(args[1]) {
+                        moved.insert(src.clone());
+                    }
+                }
+                // C 内存所有权：free(p) 消费 p，之后再使用 p 会被 move 检查拦下。
+                if crate::stdlib::canonical_name(&resolve_callee(callee, uses)) == "std::core::free" && args.len() == 1 {
+                    if let Node::Var(src) = prog.get(args[0]) {
                         moved.insert(src.clone());
                     }
                 }

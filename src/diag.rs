@@ -111,6 +111,8 @@ pub const DIAGNOSTICS: &[DiagInfo] = &[
         help: "the literal does not fit in the target integer type", fix: "use a value in range" },
     DiagInfo { code: "S022", category: "semantic", prefix: "array type expects",
         help: "fixed-size array literal has the wrong element count", fix: "match the declared length" },
+    DiagInfo { code: "S023", category: "semantic", prefix: "call to extern function",
+        help: "extern functions are the raw FFI layer and may only be called inside `unsafe { ... }`", fix: "wrap the call in an `unsafe { ... }` block" },
 ];
 
 fn default_code(category: &str) -> &'static str {

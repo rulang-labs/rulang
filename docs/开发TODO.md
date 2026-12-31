@@ -79,12 +79,17 @@
 - [ ] **P2-1 语法**：`extern "C" { ... }`、`unsafe { ... }` 调用点、`*T` 指针类型、`null_ptr`、`#[repr(C)]`；解析器/词法/诊断。
   - 已完成：`extern "C" { fn name(params) -> ret; }` 顶层声明（解析 + sema 登记，非 C ABI 报错）、`unsafe { ... }` 语句块（解析 + sema 作用域 + codegen 与普通块一致）、`*T` 指针类型名（sema `known_type_name` 支持）、`#[repr(C)]` 属性放行；测试 `ffi语法解析`。
   - 已完成：`null_ptr()` 内建（VM/原生均返回 0，可赋给 `*T`）；原生后端 extern 调用代码生成：Linux x86-64 通过 GOT 槽间接调用 + 动态链接（PT_PHDR/PT_INTERP/PT_DYNAMIC、.dynstr/.dynsym/SysV hash/.rela.plt、R_X86_64_JUMP_SLOT），测试 `原生extern调用`（调 libc `abs`）。
-  - 限制：extern 参数目前仅整型（`str` 需要 cstr 转换，属 P2-6）；非 Linux x86-64 目标报未支持。
+  - 已完成：`str` 参数经 `rt_cstr`（arena 内复制并补 `\0`）转成 C 串指针再按 ABI 传参；测试 `extern字符串参数经cstr转换`（`strlen("hello")` → 5）。
+  - 限制：非 Linux x86-64 目标报未支持；`*T` 指针参数按整数直接传递。
 - [ ] **P2-2 能力与授权**：`needs { ffi "lib" }`；`--allow ffi:lib`；`--sandbox` 默认拒绝；第三方包不能声明 FFI。
 - [ ] **P2-3 原生代码生成**：C ABI 调用约定（x86-64 SysV/Win64、AArch64 AAPCS）；外部函数调用（PLT/GOT 或导入表）。
 - [ ] **P2-4 链接**：Linux ELF 动态链接（先做 x86-64）、静态 `.a`；Windows PE 导入表；macOS dyld。
 - [ ] **P2-5 bindgen**：C 头文件 → rulang `extern` 源码（开发期工具，生成物纯 rulang）。
-- [ ] **P2-6 安全封装**：raw/safe 双层；C 内存 `owned`/`borrowed` 规则；`cstr` 转换。
+- [x] **P2-6 安全封装**：raw/safe 双层；C 内存 `owned`/`borrowed` 规则；`cstr` 转换。
+  - 已完成：`str` → C 串转换（`rt_cstr`，extern 调用的 str 参数自动转换）。
+  - 已完成：显式 `cstr(str) -> *unit` 内建（VM 返回原串，原生返回 NUL 结尾 C 串指针）；测试 `cstr显式转换`、`extern指针参数与cstr转换`。
+  - 已完成：raw/safe 双层——sema 强制 extern 调用必须在 `unsafe { ... }` 块内（诊断 `S023`），测试 `extern调用必须在unsafe块内`。
+  - 已完成：C 内存所有权——`malloc(n)` / `free(p)` 内建（原生经 GOT 调 libc），`free(p)` 消费 `p`（之后使用报 `use of moved value`）；测试 `free后使用指针报错`、`malloc与free原生`。
 - [ ] **P2-7 验收**：调用 libc `puts` 与 sqlite3；sandbox 被拒；文档样例入 `examples/`。
 
 ---

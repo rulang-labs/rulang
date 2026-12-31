@@ -85,7 +85,7 @@ enum Builtin {
     MmioRead8, MmioWrite8, MmioRead16, MmioWrite16, MmioRead32, MmioWrite32,
     MmioRead64, MmioWrite64, MmioBarrier,
     Abs, Min, Max, Clamp, Gcd, Pow, Sqrt,
-    AssertThat, AssertEq, AssertFail, TypeOf, Clone, NullPtr,
+    AssertThat, AssertEq, AssertFail, TypeOf, Clone, NullPtr, CStr, Malloc, Free,
     ToIntWidth { lo: i64, hi: i64 },
 }
 
@@ -203,6 +203,9 @@ fn builtin(name: &str) -> Option<Builtin> {
         "std::core::type_of" => Some(Builtin::TypeOf),
         "std::core::clone" => Some(Builtin::Clone),
         "std::core::null_ptr" => Some(Builtin::NullPtr),
+        "std::core::cstr" => Some(Builtin::CStr),
+        "std::core::malloc" => Some(Builtin::Malloc),
+        "std::core::free" => Some(Builtin::Free),
         "std::core::to_i8" => Some(Builtin::ToIntWidth { lo: -128, hi: 127 }),
         "std::core::to_i16" => Some(Builtin::ToIntWidth { lo: -32768, hi: 32767 }),
         "std::core::to_i32" => Some(Builtin::ToIntWidth { lo: -2_147_483_648, hi: 2_147_483_647 }),
@@ -1674,6 +1677,24 @@ fn analyze_fn(
                             }
                             st.push(Ty::I64);
                         }
+                        Builtin::CStr => {
+                            if argc != 1 || args[0] != Ty::Str {
+                                return Err("cstr expects one str argument".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::Malloc => {
+                            if argc != 1 || args[0] != Ty::I64 {
+                                return Err("malloc expects one int argument".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::Free => {
+                            if argc != 1 || args[0] != Ty::I64 {
+                                return Err("free expects one pointer argument".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
                     }
                 } else if let Some(ret) = externs.get(name) {
                     st.push(*ret);
@@ -2068,6 +2089,15 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                             return Err(format!("extern `{}` has {} arguments (register limit {})", name, argc, reg_n));
                         }
                         let arg_regs = self.abi.arg_regs();
+                        // str 参数先转成 NUL 结尾的 C 串指针（arena 内复制），再按 ABI 传参。
+                        for i in 0..argc {
+                            if st[sp - argc + i] == Ty::Str {
+                                a.load_base(A0, FP, ss(sp - argc + i));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.cstr as i64 - base as i64);
+                                a.store_base(FP, ss(sp - argc + i), RET);
+                            }
+                        }
                         for i in 0..argc {
                             a.load_base(arg_regs[i], FP, ss(sp - argc + i));
                         }
@@ -3242,6 +3272,36 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 if argc != 0 { return Err("null_ptr takes no arguments".to_string()); }
                                 a.mov_imm64(RET, 0);
                                 a.store_base(FP, ss(sp), RET);
+                            }
+                            Builtin::CStr => {
+                                if argc != 1 { return Err("cstr expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.cstr as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::Malloc => {
+                                if argc != 1 { return Err("malloc expects 1 argument".to_string()); }
+                                let arg_regs = self.abi.arg_regs();
+                                a.load_base(arg_regs[0], FP, ss(sp - 1));
+                                let slot_off = self.img.add_extern_slot("malloc")?;
+                                let from = self.img.text_rva(base);
+                                let target = self.img.data_rva(slot_off);
+                                let p = a.call_indirect_data(target, from);
+                                a.patch_indirect_data(p, target, from);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::Free => {
+                                if argc != 1 { return Err("free expects 1 argument".to_string()); }
+                                let arg_regs = self.abi.arg_regs();
+                                a.load_base(arg_regs[0], FP, ss(sp - 1));
+                                let slot_off = self.img.add_extern_slot("free")?;
+                                let from = self.img.text_rva(base);
+                                let target = self.img.data_rva(slot_off);
+                                let p = a.call_indirect_data(target, from);
+                                a.patch_indirect_data(p, target, from);
+                                a.mov_imm64(RET, 0);
+                                a.store_base(FP, ss(sp - 1), RET);
                             }
                             Builtin::ToIntWidth { lo, hi } => {
                                 if argc != 1 { return Err("fixed-width integer conversion expects 1 argument".to_string()); }

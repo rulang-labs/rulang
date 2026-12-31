@@ -326,6 +326,7 @@ pub struct RuntimeLabels {
     pub i64_to_str: usize,
     pub str_new: usize,
     pub copy_str: usize,
+    pub cstr: usize,
     pub cat: usize,
     pub str_cmp: usize,
     pub str_starts_with: usize,
@@ -1131,6 +1132,34 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     a.mov_rr(A1, T2);
     rcall!(RtLabel::StrNew);
     a.add_sp(24);
+    a.ret();
+
+    // ---- rt_cstr(A0=id) -> RET 指向 NUL 结尾 C 串的 arena 指针（FFI 字符串参数） ----
+    l.cstr = base + a.pos();
+    guard_id(&mut a, base, img, rt, A0, T0, l.panic_invalid);
+    lea_data(&mut a, base, img, T0, rt.str_ptrs_off);
+    a.load_indexed(T5, T0, A0, 3);
+    lea_data(&mut a, base, img, T0, rt.str_lens_off);
+    a.load_indexed(T2, T0, A0, 3);
+    lea_data(&mut a, base, img, T1, rt.globals_off);
+    a.load_base(T3, T1, OFF_USED as i32);
+    a.mov_rr(T6, T3);
+    a.add_rr(T6, T2);
+    a.mov_imm32(T4, 1);
+    a.add_rr(T6, T4);
+    a.load_base(T7, T1, OFF_ARENA_CAP as i32);
+    a.cmp_rr(T6, T7);
+    let p = a.jcc(Cond::Ugt);
+    a.patch_branch(p, l.panic_arena_cap as i64 - base as i64);
+    lea_data(&mut a, base, img, T8, rt.arena_off);
+    a.load_base(T8, T8, 0);
+    a.add_rr(T8, T3);
+    a.copy_bytes(T8, T5, T2);
+    a.mov_rr(RET, T8);
+    a.add_rr(T8, T2);
+    a.clear_r(T0);
+    a.store_byte(T8, 0, T0);
+    a.store_base(T1, OFF_USED as i32, T6);
     a.ret();
 
     // ---- rt_cat(A0=tag_l, A1=val_l, A2=tag_r, A3=val_r) -> RET=str_id ----

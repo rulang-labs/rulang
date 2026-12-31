@@ -732,7 +732,9 @@ extern "C" {
 
 fn main() {
     needs { std::io }
-    println(str(abs(-5)));
+    unsafe {
+        println(str(abs(-5)));
+    }
 }
 "#);
     let out_path = root().join(".ruc").join("test").join("extern_call.bin");
@@ -742,6 +744,156 @@ fn main() {
     let res = Command::new(&out_path).output().unwrap();
     assert!(res.status.success(), "native extern call failed: {:?}", res);
     assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), "5");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn extern字符串参数经cstr转换() {
+    let src = temp_file("extern_cstr.ru", r#"
+use std::io;
+
+extern "C" {
+    fn strlen(s: str) -> int;
+}
+
+fn main() {
+    needs { std::io }
+    unsafe {
+        println(str(strlen("hello")));
+    }
+}
+"#);
+    let out_path = root().join(".ruc").join("test").join("extern_cstr.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    make_executable(&out_path);
+    let res = Command::new(&out_path).output().unwrap();
+    assert!(res.status.success(), "extern strlen failed: {:?}", res);
+    assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), "5");
+}
+
+#[test]
+fn cstr显式转换() {
+    let src = temp_file("cstr_basic.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    let p = cstr("hi");
+    println(str(p));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert_eq!(out.trim(), "hi");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn extern指针参数与cstr转换() {
+    let src = temp_file("extern_ptr_cstr.ru", r#"
+use std::io;
+
+extern "C" {
+    fn strlen(p: *unit) -> int;
+}
+
+fn main() {
+    needs { std::io }
+    let p = cstr("hello");
+    unsafe {
+        println(str(strlen(p)));
+    }
+}
+"#);
+    let out_path = root().join(".ruc").join("test").join("extern_ptr_cstr.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    make_executable(&out_path);
+    let res = Command::new(&out_path).output().unwrap();
+    assert!(res.status.success(), "extern strlen(*unit) failed: {:?}", res);
+    assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), "5");
+}
+
+#[test]
+fn extern调用必须在unsafe块内() {
+    let src = temp_file("extern_outside_unsafe.ru", r#"
+extern "C" {
+    fn abs(x: int) -> int;
+}
+
+fn main() {
+    let x = abs(-1);
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", src.to_str().unwrap()]);
+    assert!(!ok, "calling an extern function outside unsafe must fail: {}", err);
+    assert!(err.contains("must be inside an `unsafe` block"), "{}", err);
+
+    let ok_src = temp_file("extern_inside_unsafe.ru", r#"
+extern "C" {
+    fn abs(x: int) -> int;
+}
+
+fn main() {
+    unsafe {
+        let x = abs(-1);
+    }
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", ok_src.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+}
+
+#[test]
+fn free后使用指针报错() {
+    let src = temp_file("cmem_use_after_free.ru", r#"
+use std::io;
+
+fn main() {
+    needs { std::io }
+    let p = malloc(8);
+    free(p);
+    println(str(p));
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", src.to_str().unwrap()]);
+    assert!(!ok, "using a pointer after free() must be rejected: {}", err);
+    assert!(err.contains("use of moved value"), "{}", err);
+
+    let ok_src = temp_file("cmem_free_ok.ru", r#"
+use std::io;
+
+fn main() {
+    needs { std::io }
+    let p = malloc(8);
+    free(p);
+    println("ok");
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", ok_src.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn malloc与free原生() {
+    let src = temp_file("cmem_malloc_free.ru", r#"
+use std::io;
+
+fn main() {
+    needs { std::io }
+    let p = malloc(8);
+    println(str(p != null_ptr()));
+    free(p);
+}
+"#);
+    let out_path = root().join(".ruc").join("test").join("cmem_malloc_free.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    make_executable(&out_path);
+    let res = Command::new(&out_path).output().unwrap();
+    assert!(res.status.success(), "native malloc/free failed: {:?}", res);
+    assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), "true");
 }
 
 #[test]
