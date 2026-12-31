@@ -1281,6 +1281,25 @@ fn 原生编译器支持time_format_utc() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器支持sha256() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let src = temp_file("nc_sha256.ru",
+        "use std::io;\nuse std::hash;\nfn main() {\n    needs { std::io, std::hash }\n    println(hash::sha256(\"\"));\n    println(hash::sha256(\"abc\"));\n    println(hash::sha256(\"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq\"));\n}\n");
+    let elf = root().join(".ruc").join("test").join("nc_sha256.elf");
+    let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    make_executable(&elf);
+    let run = Command::new(&elf).current_dir(root()).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n\
+         ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n\
+         248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生编译器支持动态any() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);

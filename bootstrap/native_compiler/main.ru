@@ -3278,6 +3278,10 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 if c != 1 { panic("fnv1a expects one argument"); }
                 take_type(stack, "str");
                 push(stack, "str");
+            } else if name == "sha256" || name == "std::hash::sha256" {
+                if c != 1 { panic("sha256 expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "str");
             } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
                 if c != 1 { panic("hex_encode expects one argument"); }
                 let kind = take_type(stack, "any");
@@ -4125,6 +4129,10 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 } else if name == "fnv1a" || name == "std::hash::fnv1a" {
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -61);
+                    push(code, 80);
+                } else if name == "sha256" || name == "std::hash::sha256" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -83);
                     push(code, 80);
                 } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
@@ -6113,6 +6121,409 @@ fn emit_fnv1a(code: bytes, relocations: list) -> unit {
     patch_branch(code, continue_convert, convert);
     emit_bytes(code, [77, 141, 108, 36, 24, 76, 137, 224, 65, 95, 65, 92, 91, 195]);
 }
+// 32 位寄存器算术编码辅助：dst = dst OP src。
+fn emit_alu_rr32(code: bytes, opcode: int, dst: int, src: int) -> unit {
+    push(code, 64 + (src / 8) * 4 + dst / 8);
+    push(code, opcode);
+    push(code, 192 + (src % 8) * 8 + dst % 8);
+}
+
+// 32 位移位立即数：kind 1=ror 4=shl 5=shr。
+fn emit_shift_imm32(code: bytes, kind: int, reg: int, amount: int) -> unit {
+    if reg >= 8 { push(code, 65); }
+    push(code, 193);
+    push(code, 192 + kind * 8 + reg % 8);
+    push(code, amount);
+}
+
+// 32 位移位用 cl 计数。
+fn emit_shift_cl32(code: bytes, kind: int, reg: int) -> unit {
+    if reg >= 8 { push(code, 65); }
+    push(code, 211);
+    push(code, 192 + kind * 8 + reg % 8);
+}
+
+fn emit_load_rsp32(code: bytes, dst: int, disp: int) -> unit {
+    push(code, 64 + (dst / 8) * 4);
+    push(code, 139);
+    push(code, 132 + (dst % 8) * 8);
+    push(code, 36);
+    write_integer(code, disp, 4);
+}
+
+fn emit_store_rsp32(code: bytes, src: int, disp: int) -> unit {
+    push(code, 64 + (src / 8) * 4);
+    push(code, 137);
+    push(code, 132 + (src % 8) * 8);
+    push(code, 36);
+    write_integer(code, disp, 4);
+}
+
+fn emit_store_imm_rsp32(code: bytes, disp: int, value: int) -> unit {
+    push(code, 199);
+    push(code, 132);
+    push(code, 36);
+    write_integer(code, disp, 4);
+    write_integer(code, value, 4);
+}
+
+fn emit_load_rsp64(code: bytes, dst: int, disp: int) -> unit {
+    push(code, 72 + (dst / 8) * 4);
+    push(code, 139);
+    push(code, 132 + (dst % 8) * 8);
+    push(code, 36);
+    write_integer(code, disp, 4);
+}
+
+fn emit_store_rsp64(code: bytes, src: int, disp: int) -> unit {
+    push(code, 72 + (src / 8) * 4);
+    push(code, 137);
+    push(code, 132 + (src % 8) * 8);
+    push(code, 36);
+    write_integer(code, disp, 4);
+}
+
+fn emit_cmp_rsp64(code: bytes, reg: int, disp: int) -> unit {
+    push(code, 72 + (reg / 8) * 4);
+    push(code, 59);
+    push(code, 132 + (reg % 8) * 8);
+    push(code, 36);
+    write_integer(code, disp, 4);
+}
+
+fn emit_lea_rsp64(code: bytes, dst: int, disp: int) -> unit {
+    push(code, 72 + (dst / 8) * 4);
+    push(code, 141);
+    push(code, 132 + (dst % 8) * 8);
+    push(code, 36);
+    write_integer(code, disp, 4);
+}
+
+fn emit_signed_byte(value: int) -> int {
+    if value < 0 { return value + 256; }
+    return value;
+}
+
+fn emit_load_r15_32(code: bytes, dst: int, disp: int) -> unit {
+    push(code, 65 + (dst / 8) * 4);
+    push(code, 139);
+    push(code, 64 + (dst % 8) * 8 + 7);
+    push(code, emit_signed_byte(disp));
+}
+
+fn emit_store_r15_32(code: bytes, src: int, disp: int) -> unit {
+    push(code, 65 + (src / 8) * 4);
+    push(code, 137);
+    push(code, 64 + (src % 8) * 8 + 7);
+    push(code, emit_signed_byte(disp));
+}
+
+fn emit_add_imm64(code: bytes, reg: int, value: int) -> unit {
+    push(code, 72 + reg / 8);
+    push(code, 131);
+    push(code, 192 + reg % 8);
+    push(code, emit_signed_byte(value));
+}
+
+// SHA-256：入参 rax 指向 [len][data] 字符串，返回 rax 指向 64 位小写十六进制字符串。
+// 使用栈上的工作变量与 64 个常量，逐块处理 512 位分组。
+fn emit_sha256(code: bytes, relocations: list) -> unit {
+    let state = 256;
+    let iv = 288;
+    let len_off = 320;
+    let data_off = 328;
+    let nblocks_off = 336;
+    let last8_off = 352;
+    let bitlen_off = 360;
+    let t1_off = 368;
+
+    emit_bytes(code, [83, 85, 65, 84, 65, 87]);
+    emit_bytes(code, [72, 129, 236, 32, 2, 0, 0]);
+
+    emit_store_rsp64(code, 0, data_off);
+    emit_bytes(code, [72, 139, 8]);
+    emit_store_rsp64(code, 1, len_off);
+    emit_bytes(code, [72, 141, 81, 72]);
+    emit_bytes(code, [72, 193, 234, 6]);
+    emit_store_rsp64(code, 2, nblocks_off);
+    emit_bytes(code, [72, 137, 208]);
+    emit_bytes(code, [72, 193, 224, 6]);
+    emit_bytes(code, [72, 131, 232, 8]);
+    emit_store_rsp64(code, 0, last8_off);
+    emit_load_rsp64(code, 0, len_off);
+    emit_bytes(code, [72, 193, 224, 3]);
+    emit_store_rsp64(code, 0, bitlen_off);
+
+    let ivs = [1779033703, 3144134277, 1013904242, 2773480762,
+               1359893119, 2600822924, 528734635, 1541459225];
+    var i = 0;
+    while i < 8 {
+        emit_store_imm_rsp32(code, iv + i * 4, get(ivs, i));
+        i = i + 1;
+    }
+
+    emit_bytes(code, [49, 219]);
+    let block_loop = len(code);
+    emit_cmp_rsp64(code, 3, nblocks_off);
+    let block_done = emit_branch(code, [15, 131]);
+
+    emit_lea_rsp64(code, 15, 0);
+    emit_lea_rsp64(code, 12, 64);
+    let load_loop = len(code);
+    emit_bytes(code, [77, 57, 231]);
+    let load_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [69, 49, 201]);
+    emit_bytes(code, [69, 49, 210]);
+    let load_inner = len(code);
+    emit_bytes(code, [73, 131, 250, 4]);
+    let load_inner_done = emit_branch(code, [15, 131]);
+
+    emit_bytes(code, [77, 137, 251]);
+    emit_bytes(code, [73, 41, 227]);
+    emit_bytes(code, [72, 137, 216]);
+    emit_bytes(code, [72, 193, 224, 6]);
+    emit_bytes(code, [73, 1, 195]);
+    emit_bytes(code, [77, 1, 211]);
+
+    emit_cmp_rsp64(code, 11, len_off);
+    let have_byte = emit_branch(code, [15, 130]);
+    let pad_byte = emit_branch(code, [15, 132]);
+    emit_cmp_rsp64(code, 11, last8_off);
+    let zero_byte = emit_branch(code, [15, 130]);
+    emit_bytes(code, [76, 137, 217]);
+    emit_load_rsp64(code, 0, last8_off);
+    emit_bytes(code, [72, 41, 193]);
+    emit_bytes(code, [184, 7, 0, 0, 0]);
+    emit_bytes(code, [72, 41, 200]);
+    emit_bytes(code, [72, 193, 224, 3]);
+    emit_bytes(code, [72, 137, 193]);
+    emit_load_rsp64(code, 2, bitlen_off);
+    emit_bytes(code, [72, 211, 234]);
+    emit_bytes(code, [137, 208]);
+    emit_bytes(code, [37, 255, 0, 0, 0]);
+    let byte_join = emit_branch(code, [233]);
+    patch_branch(code, have_byte, len(code));
+    emit_load_rsp64(code, 2, data_off);
+    emit_bytes(code, [72, 131, 194, 8]);
+    emit_bytes(code, [66, 15, 182, 4, 26]);
+    let byte_store = emit_branch(code, [233]);
+    patch_branch(code, pad_byte, len(code));
+    emit_bytes(code, [184, 128, 0, 0, 0]);
+    let pad_join = emit_branch(code, [233]);
+    patch_branch(code, zero_byte, len(code));
+    emit_bytes(code, [49, 192]);
+    patch_branch(code, byte_join, len(code));
+    patch_branch(code, byte_store, len(code));
+    patch_branch(code, pad_join, len(code));
+
+    emit_shift_imm32(code, 4, 9, 8);
+    emit_alu_rr32(code, 9, 9, 0);
+    emit_add_imm64(code, 10, 1);
+    let inner_again = emit_branch(code, [233]);
+    patch_branch(code, inner_again, load_inner);
+    patch_branch(code, load_inner_done, len(code));
+    emit_store_r15_32(code, 9, 0);
+    emit_add_imm64(code, 15, 4);
+    let load_again = emit_branch(code, [233]);
+    patch_branch(code, load_again, load_loop);
+    patch_branch(code, load_done, len(code));
+
+    emit_lea_rsp64(code, 15, 64);
+    emit_lea_rsp64(code, 12, 256);
+    let sched_loop = len(code);
+    emit_bytes(code, [77, 57, 231]);
+    let sched_done = emit_branch(code, [15, 131]);
+
+    emit_load_r15_32(code, 0, -60);
+    emit_bytes(code, [137, 193]);
+    emit_shift_imm32(code, 1, 1, 7);
+    emit_bytes(code, [137, 194]);
+    emit_shift_imm32(code, 1, 2, 18);
+    emit_bytes(code, [49, 209]);
+    emit_bytes(code, [137, 194]);
+    emit_shift_imm32(code, 5, 2, 3);
+    emit_bytes(code, [49, 209]);
+    emit_bytes(code, [65, 137, 201]);
+    emit_load_r15_32(code, 0, -8);
+    emit_bytes(code, [137, 193]);
+    emit_shift_imm32(code, 1, 1, 17);
+    emit_bytes(code, [137, 194]);
+    emit_shift_imm32(code, 1, 2, 19);
+    emit_bytes(code, [49, 209]);
+    emit_bytes(code, [137, 194]);
+    emit_shift_imm32(code, 5, 2, 10);
+    emit_bytes(code, [49, 209]);
+    emit_bytes(code, [69, 3, 79, 192]);
+    emit_bytes(code, [69, 3, 79, 228]);
+    emit_bytes(code, [65, 1, 201]);
+    emit_store_r15_32(code, 9, 0);
+    emit_add_imm64(code, 15, 4);
+    let sched_again = emit_branch(code, [233]);
+    patch_branch(code, sched_again, sched_loop);
+    patch_branch(code, sched_done, len(code));
+
+    i = 0;
+    while i < 8 {
+        emit_load_rsp32(code, 0, iv + i * 4);
+        emit_store_rsp32(code, 0, state + i * 4);
+        i = i + 1;
+    }
+    emit_lea_rsp64(code, 15, 0);
+    emit_lea_rsp64(code, 5, 256);
+    emit_bytes(code, [76, 141, 37]);
+    let k_disp = len(code);
+    write_integer(code, 0, 4);
+
+    let comp_loop = len(code);
+    emit_bytes(code, [73, 57, 239]);
+    let comp_done = emit_branch(code, [15, 131]);
+    emit_load_rsp32(code, 0, state + 16);
+    emit_bytes(code, [137, 193]);
+    emit_shift_imm32(code, 1, 1, 6);
+    emit_bytes(code, [137, 194]);
+    emit_shift_imm32(code, 1, 2, 11);
+    emit_bytes(code, [49, 209]);
+    emit_bytes(code, [137, 194]);
+    emit_shift_imm32(code, 1, 2, 25);
+    emit_bytes(code, [49, 209]);
+    emit_bytes(code, [65, 137, 201]);
+    emit_load_rsp32(code, 0, state + 16);
+    emit_load_rsp32(code, 2, state + 20);
+    emit_bytes(code, [33, 208]);
+    emit_load_rsp32(code, 2, state + 16);
+    emit_bytes(code, [247, 210]);
+    emit_load_rsp32(code, 1, state + 24);
+    emit_bytes(code, [33, 209]);
+    emit_bytes(code, [49, 200]);
+    emit_bytes(code, [68, 1, 200]);
+    emit_load_rsp32(code, 1, state + 28);
+    emit_bytes(code, [1, 200]);
+    emit_bytes(code, [65, 3, 4, 36]);
+    emit_bytes(code, [65, 3, 7]);
+    emit_store_rsp32(code, 0, t1_off);
+    emit_load_rsp32(code, 0, state);
+    emit_bytes(code, [137, 193]);
+    emit_shift_imm32(code, 1, 1, 2);
+    emit_bytes(code, [137, 194]);
+    emit_shift_imm32(code, 1, 2, 13);
+    emit_bytes(code, [49, 209]);
+    emit_bytes(code, [137, 194]);
+    emit_shift_imm32(code, 1, 2, 22);
+    emit_bytes(code, [49, 209]);
+    emit_load_rsp32(code, 0, state);
+    emit_load_rsp32(code, 2, state + 4);
+    emit_bytes(code, [33, 208]);
+    emit_load_rsp32(code, 2, state);
+    emit_load_rsp32(code, 11, state + 8);
+    emit_bytes(code, [68, 33, 218]);
+    emit_bytes(code, [49, 208]);
+    emit_load_rsp32(code, 2, state + 4);
+    emit_bytes(code, [68, 33, 218]);
+    emit_bytes(code, [49, 208]);
+    emit_bytes(code, [1, 200]);
+    emit_bytes(code, [65, 137, 194]);
+    emit_load_rsp32(code, 0, state + 24);
+    emit_store_rsp32(code, 0, state + 28);
+    emit_load_rsp32(code, 0, state + 20);
+    emit_store_rsp32(code, 0, state + 24);
+    emit_load_rsp32(code, 0, state + 16);
+    emit_store_rsp32(code, 0, state + 20);
+    emit_load_rsp32(code, 0, state + 12);
+    emit_load_rsp32(code, 1, t1_off);
+    emit_bytes(code, [1, 200]);
+    emit_store_rsp32(code, 0, state + 16);
+    emit_load_rsp32(code, 0, state + 8);
+    emit_store_rsp32(code, 0, state + 12);
+    emit_load_rsp32(code, 0, state + 4);
+    emit_store_rsp32(code, 0, state + 8);
+    emit_load_rsp32(code, 0, state);
+    emit_store_rsp32(code, 0, state + 4);
+    emit_load_rsp32(code, 0, t1_off);
+    emit_bytes(code, [68, 1, 208]);
+    emit_store_rsp32(code, 0, state);
+    emit_add_imm64(code, 15, 4);
+    emit_add_imm64(code, 12, 4);
+    let comp_again = emit_branch(code, [233]);
+    patch_branch(code, comp_again, comp_loop);
+    patch_branch(code, comp_done, len(code));
+
+    i = 0;
+    while i < 8 {
+        emit_load_rsp32(code, 0, state + i * 4);
+        emit_load_rsp32(code, 1, iv + i * 4);
+        emit_bytes(code, [1, 200]);
+        emit_store_rsp32(code, 0, iv + i * 4);
+        i = i + 1;
+    }
+    emit_add_imm64(code, 3, 1);
+    let block_again = emit_branch(code, [233]);
+    patch_branch(code, block_again, block_loop);
+    patch_branch(code, block_done, len(code));
+
+    emit_bytes(code, [77, 141, 93, 72]);
+    emit_bytes(code, [77, 57, 243]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [73, 199, 69, 0, 64, 0, 0, 0]);
+    emit_lea_rsp64(code, 15, iv);
+    emit_lea_rsp64(code, 12, iv + 32);
+    emit_bytes(code, [73, 141, 125, 8]);
+    let hex_loop = len(code);
+    emit_bytes(code, [77, 57, 231]);
+    let hex_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [65, 139, 7]);
+    emit_bytes(code, [65, 186, 28, 0, 0, 0]);
+    let digit_loop = len(code);
+    emit_bytes(code, [68, 137, 209]);
+    emit_bytes(code, [137, 194]);
+    emit_shift_cl32(code, 5, 2);
+    emit_bytes(code, [131, 226, 15]);
+    emit_bytes(code, [131, 250, 10]);
+    let digit_small = emit_branch(code, [15, 130]);
+    emit_bytes(code, [131, 194, 87]);
+    let digit_store = emit_branch(code, [233]);
+    patch_branch(code, digit_small, len(code));
+    emit_bytes(code, [131, 194, 48]);
+    patch_branch(code, digit_store, len(code));
+    emit_bytes(code, [136, 23]);
+    emit_bytes(code, [72, 255, 199]);
+    emit_bytes(code, [65, 131, 234, 4]);
+    let digit_again = emit_branch(code, [15, 137]);
+    patch_branch(code, digit_again, digit_loop);
+    emit_add_imm64(code, 15, 4);
+    let hex_again = emit_branch(code, [233]);
+    patch_branch(code, hex_again, hex_loop);
+    patch_branch(code, hex_done, len(code));
+    emit_bytes(code, [76, 137, 232]);
+    emit_bytes(code, [77, 137, 221]);
+    emit_bytes(code, [72, 129, 196, 32, 2, 0, 0]);
+    emit_bytes(code, [65, 95, 65, 92, 93, 91]);
+    emit_bytes(code, [195]);
+
+    patch_branch(code, k_disp, len(code));
+    let ks = [1116352408, 1899447441, 3049323471, 3921009573,
+              961987163, 1508970993, 2453635748, 2870763221,
+              3624381080, 310598401, 607225278, 1426881987,
+              1925078388, 2162078206, 2614888103, 3248222580,
+              3835390401, 4022224774, 264347078, 604807628,
+              770255983, 1249150122, 1555081692, 1996064986,
+              2554220882, 2821834349, 2952996808, 3210313671,
+              3336571891, 3584528711, 113926993, 338241895,
+              666307205, 773529912, 1294757372, 1396182291,
+              1695183700, 1986661051, 2177026350, 2456956037,
+              2730485921, 2820302411, 3259730800, 3345764771,
+              3516065817, 3600352804, 4094571909, 275423344,
+              430227734, 506948616, 659060556, 883997877,
+              958139571, 1322822218, 1537002063, 1747873779,
+              1955562222, 2024104815, 2227730452, 2361852424,
+              2428436474, 2756734187, 3204031479, 3329325298];
+    i = 0;
+    while i < 64 {
+        write_integer(code, get(ks, i), 4);
+        i = i + 1;
+    }
+}
+
+
 
 // 把 UTF-8 字节编码为固定小写十六进制文本。
 fn generate_hex_encode(code: bytes, links: list) -> unit {
@@ -6460,6 +6871,8 @@ fn nx_compile_program(program: map) -> bytes {
     emit_input(code, relocations);
     let fnv_entry = len(code);
     emit_fnv1a(code, relocations);
+    let sha_entry = len(code);
+    emit_sha256(code, relocations);
     let hex_encode_entry = len(code);
     generate_hex_encode(code, relocations);
     let hex_decode_entry = len(code);
@@ -6566,6 +6979,7 @@ fn nx_compile_program(program: map) -> bytes {
         else if target == -80 { offset = task_recv_entry; }
         else if target == -81 { offset = task_wait_entry; }
         else if target == -82 { offset = task_dispatch_entry; }
+        else if target == -83 { offset = sha_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;

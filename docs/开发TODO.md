@@ -119,7 +119,8 @@
   - 已完成（部分）：native_x64 的 `bool(...)` 扩展到 `str`（按长度非空判定）；测试 `自托管整数后端支持to_bool` 覆盖 `""`/`"x"`。
   - 已完成（部分）：native_x64 补齐 `std::str::upper`/`lower`（ASCII 大小写转换 helper，测试 `自托管整数后端支持upper_lower`）。
   - 已完成（部分）：native_x64 的 `std::core::to_i64`/`i64(...)` 恒等转换（测试 `自托管整数后端支持i64转换`）。
-  - 待做：native_x64 其余 std 同步（`sha256`、`json` 等）；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
+  - 已完成（部分）：`std::hash::sha256` 在 native_x64 与 native_compiler 后端实现（手写 SHA-256 机器码与 64 个常量表，输出 64 位小写十六进制）；测试 `自托管整数后端支持sha256`、`原生编译器支持sha256`；重建原生种子（SHA-256 `9365b231…`）。
+  - 待做：native_x64 其余 std 同步（`json`、`list_dir`、`net` 等）；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
   - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。
   - 已完成：`std::testing::seed` 后端 no-op 支持，重建原生种子。
