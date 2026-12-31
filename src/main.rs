@@ -18,6 +18,7 @@ mod ast;
 mod bc;
 mod bindgen;
 mod codegen;
+mod cpu;
 mod daemon;
 mod diag;
 mod doc;
@@ -315,6 +316,7 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
         .position(|x| x == "--target")
         .map(|p| args.get(p + 1).map(|s| s.as_str()).ok_or("--target requires a platform name"))
         .transpose()?;
+    let mut cpu_name: Option<String> = None;
     let target = match target_str {
         Some(s) => native::Target::parse(s)?,
         None => native::Target::host(),
@@ -327,6 +329,11 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
         let x = &args[i];
         if x == "--native" { i += 1; continue; }
         if x == "--target" { i += 2; continue; }
+        if x == "--cpu" {
+            cpu_name = Some(args.get(i + 1).ok_or("--cpu requires a level name")?.clone());
+            i += 2;
+            continue;
+        }
         if x == "--link" || x == "-l" {
             link_libs.push(args.get(i + 1).ok_or("--link requires a library name")?.clone());
             i += 2;
@@ -341,6 +348,11 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
         rest.push(x.clone());
         i += 1;
     }
+    let target_arch = if target.name().contains("aarch64") { "aarch64" } else { "x86_64" };
+    let cpu = match &cpu_name {
+        Some(name) => Some(cpu::parse(name, target_arch)?),
+        None => None,
+    };
     let file = rest.first().ok_or("usage: ruc build [--native] [--target windows|linux|linux-aarch64|windows-aarch64] <file.ru> [-o out]")?;
     let default_ext = if native { target.default_ext() } else { "rubc" };
     let mut out = Path::new(file).with_extension(default_ext).to_string_lossy().to_string();
@@ -363,7 +375,11 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
         out, bytes.len(), bc.funcs.len(),
         bc.funcs.iter().map(|f| f.code.len()).sum::<usize>(),
         t0.elapsed().as_micros(),
-        if native { format!(" [{}]", target.name()) } else { String::new() });
+        match (native, cpu) {
+            (true, Some(c)) => format!(" [{} / cpu {}]", target.name(), c.name),
+            (true, None) => format!(" [{}]", target.name()),
+            _ => String::new(),
+        });
     Ok(())
 }
 
@@ -609,6 +625,9 @@ fn cmd_targets(_args: &[String]) -> Result<(), String> {
     for info in native::TARGETS {
         println!("  {:<22} {:<8} {:<8} {}", info.name, info.arch, info.format, info.os);
     }
+    println!();
+    println!("cpu levels (--cpu):");
+    print!("{}", cpu::describe());
     println!();
     println!("std module support (supported / unsupported / compile-error):");
     println!();

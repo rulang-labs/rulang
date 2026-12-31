@@ -4292,3 +4292,27 @@ fn elf节头表含链接段布局() {
         assert!(names.iter().any(|n| n == want), "missing section {} in {:?}", want, names);
     }
 }
+
+#[test]
+fn cpu特性级别选项() {
+    let out = root().join(".ruc").join("test").join("cpu_v3.bin");
+    let (ok, stdout, err) = run_cli(&[
+        "build", "--native", "--cpu", "x86-64-v3", "examples/hello.ru", "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{}", err);
+    assert!(stdout.contains("cpu x86-64-v3"), "{}", stdout);
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--cpu", "no-such", "examples/hello.ru", "-o", out.to_str().unwrap(),
+    ]);
+    assert!(!ok, "unknown cpu level must be rejected");
+    assert!(err.contains("unknown cpu level"), "{}", err);
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--target", "linux-aarch64", "--cpu", "x86-64",
+        "examples/hello.ru", "-o", out.to_str().unwrap(),
+    ]);
+    assert!(!ok, "arch mismatch must be rejected");
+    assert!(err.contains("is for x86_64"), "{}", err);
+    let (ok, out2, _) = run_cli(&["targets"]);
+    assert!(ok);
+    assert!(out2.contains("x86-64-v3"), "{}", out2);
+}
