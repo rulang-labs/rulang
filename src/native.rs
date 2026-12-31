@@ -2104,8 +2104,11 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                         let slot_off = self.img.add_extern_slot(name)?;
                         let from = self.img.text_rva(base);
                         let target = self.img.data_rva(slot_off);
+                        let shadow = self.abi.shadow_space::<M>();
+                        if shadow != 0 { a.sub_sp(shadow as i32); }
                         let p = a.call_indirect_data(target, from);
                         a.patch_indirect_data(p, target, from);
+                        if shadow != 0 { a.add_sp(shadow as i32); }
                         a.store_base(FP, ss(sp - argc), RET);
                     } else {
                         let b = builtin(name)

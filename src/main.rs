@@ -227,6 +227,84 @@ fn collect_externs(path: &str) -> Result<Vec<native::ExternSig>, String> {
     Ok(out)
 }
 
+/// 向上查找最近的 `ru.toml` 所在目录。
+fn find_project_root(entry: &Path) -> Option<PathBuf> {
+    let mut dir = entry.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    if dir.as_os_str().is_empty() {
+        dir = PathBuf::from(".");
+    }
+    loop {
+        if dir.join("ru.toml").is_file() {
+            return Some(dir);
+        }
+        match dir.parent() {
+            Some(p) if !p.as_os_str().is_empty() => dir = p.to_path_buf(),
+            _ => return None,
+        }
+    }
+}
+
+fn collect_ru_source_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| format!("failed to read `{}`: {}", dir.display(), e))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            collect_ru_source_files(&p, out)?;
+        } else if p.extension().and_then(|e| e.to_str()) == Some("ru") {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+/// 把 `ru.toml` 依赖图里可用的依赖源码合并到入口源码之前（P5-6）。
+fn dependency_source_bundle(entry: &str) -> Result<Option<String>, String> {
+    let entry_path = Path::new(entry);
+    let project_dir = match find_project_root(entry_path) {
+        Some(d) => d,
+        None => return Ok(None),
+    };
+    let root = manifest::load(&project_dir.join("ru.toml"))?;
+    if root.dependencies.is_empty() {
+        return Ok(None);
+    }
+    let cfg = manifest::load_config();
+    let packages = manifest::resolve_packages(&cfg, &root, &project_dir, true)?;
+    let mut files: Vec<PathBuf> = Vec::new();
+    for p in &packages {
+        if p.source == "path:." {
+            continue;
+        }
+        let dep_dir: Option<PathBuf> = if let Some(rel) = p.source.strip_prefix("path:") {
+            Some(project_dir.join(rel))
+        } else if let Some(sha) = p.checksum.strip_prefix("sha256:") {
+            let c = manifest::cache_dir().join(sha);
+            if c.is_dir() { Some(c) } else { None }
+        } else {
+            None
+        };
+        if let Some(d) = dep_dir {
+            if d.is_dir() {
+                collect_ru_source_files(&d, &mut files)?;
+            }
+        }
+    }
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut combined = String::new();
+    for f in &files {
+        combined.push_str(&fs::read_to_string(f)
+            .map_err(|e| format!("failed to read `{}`: {}", f.display(), e))?);
+        combined.push('\n');
+    }
+    combined.push_str(&read_src(entry)?);
+    Ok(Some(combined))
+}
+
 fn cmd_build(args: &[String]) -> Result<(), String> {
     let native = args.iter().any(|x| x == "--native");
     let target_str = args.iter()
@@ -252,7 +330,10 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
         out = rest.get(p + 1).ok_or("-o requires a path")?.clone();
     }
     let t0 = Instant::now();
-    let bc = compile_file(file)?;
+    let bc = match dependency_source_bundle(file)? {
+        Some(combined) => daemon::compile_source(&combined)?,
+        None => compile_file(file)?,
+    };
     let bytes = if native {
         let externs = collect_externs(file)?;
         native::compile_target_with(&bc, target, &externs)?

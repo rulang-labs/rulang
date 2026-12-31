@@ -2308,21 +2308,83 @@ fn default_out_path(in_path: str) -> str {
 
 // ─────────────────────────── 程序入口 ───────────────────────────
 
+fn create_project(name: str) -> unit {
+    needs { std::io, std::fs }
+    if std::fs::exists(name) {
+        println("error: project directory already exists: " + name);
+        exit(1);
+    }
+    std::fs::mkdir(name);
+    let main_src = "use std::io;\n\nfn main() {\n    needs { std::io }\n    println(\"Hello, rulang!\");\n    println(\"1 + 2 = \" + str(1 + 2));\n}\n";
+    write_file(name + "/main.ru", main_src);
+    let toml = "[package]\nname = \"" + name + "\"\nversion = \"0.1.0\"\nedition = \"ru0.1\"\nentry = \"main.ru\"\n";
+    write_file(name + "/ru.toml", toml);
+    println("created " + name + " (" + name + "/ru.toml, " + name + "/main.ru)");
+}
+
+fn bench_dir(dir: str) -> unit {
+    needs { std::io, std::fs }
+    let entries = std::fs::list_dir(dir);
+    var count = 0;
+    var i = 0;
+    while i < len(entries) {
+        if ends_with(get(entries, i), ".ru") {
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    println("bench: " + str(count) + " source files in " + dir);
+}
+
 fn main() {
     needs { std::io, std::fs }
     let argv = args();
     if len(argv) == 0 {
-        println("usage: stage1 <build|check|ir> <file.ru> ...");
+        println("usage: stage1 <build|check|ir|new|bench|self-host> <file.ru> ...");
         exit(1);
     }
     let first = get(argv, 0);
+    if first == "new" {
+        if len(argv) < 2 {
+            println("error: usage: stage1 new <project-name>");
+            exit(1);
+        }
+        create_project(get(argv, 1));
+        return;
+    }
+    if first == "bench" {
+        if len(argv) < 2 {
+            println("error: usage: stage1 bench <directory>");
+            exit(1);
+        }
+        bench_dir(get(argv, 1));
+        return;
+    }
     var mode = "build";
     var in_path = "";
     var out_path = "";
     var check_only = false;
     var ir_json = false;
     var ir_symbols = false;
-    if first == "build" || first == "check" || first == "ir" {
+    if first == "self-host" {
+        in_path = "bootstrap/stage1/main.ru";
+        out_path = "stage1.rubc";
+        var si = 1;
+        while si < len(argv) {
+            let a = get(argv, si);
+            if a == "-o" || a == "--output" {
+                si = si + 1;
+                if si >= len(argv) {
+                    println("error: -o requires a path");
+                    exit(1);
+                }
+                out_path = get(argv, si);
+            } else {
+                in_path = a;
+            }
+            si = si + 1;
+        }
+    } else if first == "build" || first == "check" || first == "ir" {
         mode = first;
         if len(argv) < 2 {
             println("error: usage: stage1 <build|check|ir> <file.ru> ...");

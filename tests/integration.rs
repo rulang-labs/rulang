@@ -3628,3 +3628,132 @@ fn 包管理与注册表闭环() {
     assert!(!ok, "tampered content must be rejected");
     assert!(err.contains("checksum mismatch"), "{}", err);
 }
+
+#[test]
+fn 构建按依赖图合并依赖源码() {
+    let base = root().join(".ruc").join("test").join("pm_build");
+    let _ = fs::remove_dir_all(&base);
+    let lib = base.join("lib");
+    let app = base.join("app");
+    fs::create_dir_all(&lib).unwrap();
+    fs::create_dir_all(&app).unwrap();
+    fs::write(lib.join("ru.toml"), "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::write(lib.join("lib.ru"), "fn answer() -> int { return 42; }\n").unwrap();
+    fs::write(
+        app.join("ru.toml"),
+        "[package]\nname = \"app\"\nversion = \"1.0.0\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("main.ru"),
+        "use std::io;\nfn main() {\n    needs { std::io }\n    println(str(answer()));\n}\n",
+    )
+    .unwrap();
+    let out = base.join("app.rubc");
+    let (ok, _, err) = run_cli(&[
+        "build",
+        app.join("main.ru").to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "build with path dependency failed: {}", err);
+    let (ok, res, err) = run_cli(&["run-bc", out.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert_eq!(res.trim(), "42", "dependency function must be callable: {}", res);
+}
+
+fn pe_rva_to_off(bytes: &[u8], rva: u32) -> usize {
+    let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    let opt = pe + 24;
+    let opt_size = u16::from_le_bytes(bytes[pe + 20..pe + 22].try_into().unwrap()) as usize;
+    let sec = opt + opt_size;
+    let count = u16::from_le_bytes(bytes[pe + 6..pe + 8].try_into().unwrap()) as usize;
+    for i in 0..count {
+        let s = sec + i * 40;
+        let va = u32::from_le_bytes(bytes[s + 12..s + 16].try_into().unwrap());
+        let vsize = u32::from_le_bytes(bytes[s + 8..s + 12].try_into().unwrap());
+        let raw = u32::from_le_bytes(bytes[s + 20..s + 24].try_into().unwrap()) as usize;
+        if rva >= va && rva < va + vsize.max(1) {
+            return raw + (rva - va) as usize;
+        }
+    }
+    panic!("rva {} not mapped", rva);
+}
+
+#[test]
+fn windows目标extern生成导入表() {
+    let src = temp_file("extern_win.ru", r#"
+use std::io;
+
+extern "C" {
+    fn abs(x: int) -> int;
+}
+
+fn main() {
+    needs { std::io, ffi "libc" }
+    unsafe {
+        println(str(abs(-5)));
+    }
+}
+"#);
+    let out = root().join(".ruc").join("test").join("extern_win.exe");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--target", "windows", src.to_str().unwrap(), "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "windows PE build failed: {}", err);
+    let bytes = fs::read(&out).unwrap();
+    let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    let opt = pe + 24;
+    let import_rva = u32::from_le_bytes(bytes[opt + 112 + 8..opt + 112 + 12].try_into().unwrap());
+    let import_size = u32::from_le_bytes(bytes[opt + 112 + 12..opt + 112 + 16].try_into().unwrap());
+    assert!(import_rva > 0 && import_size > 0, "PE import directory missing");
+    let mut off = pe_rva_to_off(&bytes, import_rva);
+    let mut found_dll = false;
+    let mut found_symbol = false;
+    loop {
+        let name_rva = u32::from_le_bytes(bytes[off + 12..off + 16].try_into().unwrap());
+        let ilt_rva = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+        if name_rva == 0 && ilt_rva == 0 {
+            break;
+        }
+        let name_off = pe_rva_to_off(&bytes, name_rva);
+        let end = bytes[name_off..].iter().position(|b| *b == 0).unwrap() + name_off;
+        let dll = String::from_utf8_lossy(&bytes[name_off..end]).to_string();
+        if dll == "msvcrt.dll" {
+            found_dll = true;
+            let mut thunk = pe_rva_to_off(&bytes, ilt_rva);
+            loop {
+                let v = u64::from_le_bytes(bytes[thunk..thunk + 8].try_into().unwrap());
+                if v == 0 {
+                    break;
+                }
+                let hint_off = pe_rva_to_off(&bytes, v as u32);
+                let name_start = hint_off + 2;
+                let name_end = bytes[name_start..].iter().position(|b| *b == 0).unwrap() + name_start;
+                let sym = String::from_utf8_lossy(&bytes[name_start..name_end]).to_string();
+                if sym == "abs" {
+                    found_symbol = true;
+                }
+                thunk += 8;
+            }
+        }
+        off += 20;
+    }
+    assert!(found_dll, "PE import table must reference msvcrt.dll");
+    assert!(found_symbol, "PE import table must import the extern symbol");
+}
+
+#[test]
+fn Stage1新增new与bench命令() {
+    let stage1 = root().join("bootstrap").join("seed_py").join("stage1.rubc");
+    let proj = root().join(".ruc").join("test").join("stage1_new_proj");
+    let _ = fs::remove_dir_all(&proj);
+    let (ok, out, err) = run_cli(&["run-bc", stage1.to_str().unwrap(), "--", "new", proj.to_str().unwrap()]);
+    assert!(ok, "{}{}", out, err);
+    assert!(out.contains("created"), "{}", out);
+    assert!(proj.join("ru.toml").is_file());
+    assert!(proj.join("main.ru").is_file());
+    let (ok, out, err) = run_cli(&["run-bc", stage1.to_str().unwrap(), "--", "bench", "examples"]);
+    assert!(ok, "{}{}", out, err);
+    assert!(out.contains("bench:"), "{}", out);
+}

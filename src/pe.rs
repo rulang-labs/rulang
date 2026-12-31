@@ -62,6 +62,8 @@ pub struct PeBuilder {
     pub entry_offset: usize,
     /// COFF Machine：0x8664 = AMD64，0xAA64 = ARM64
     pub machine: u16,
+    /// extern "C" 符号：(符号名, IAT 槽在 .data 中的偏移)
+    pub externs: Vec<(String, usize)>,
 }
 
 impl PeBuilder {
@@ -70,7 +72,7 @@ impl PeBuilder {
     pub fn for_aarch64() -> Self { Self::for_machine(0xAA64) }
 
     pub fn for_machine(machine: u16) -> Self {
-        let mut b = Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, machine };
+        let mut b = Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, machine, externs: Vec::new() };
         let mut cur = HINT_OFF;
         let mut kernel_hints = Vec::new();
         for name in IMPORTS {
@@ -154,14 +156,64 @@ impl PeBuilder {
         self.add_data(&0u64.to_le_bytes())
     }
 
+    /// extern "C" 的 IAT 槽：槽 + 一个 8 字节空终止项，导入表在 `build()` 时追加。
+    pub fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> {
+        if let Some((_, off)) = self.externs.iter().find(|(n, _)| n == name) {
+            return Ok(*off);
+        }
+        let off = self.align_data(8);
+        self.add_data(&[0u8; 16]);
+        self.externs.push((name.to_string(), off));
+        Ok(off)
+    }
+
     /// 生成完整 PE64 字节流。
     pub fn build(&self) -> Result<Vec<u8>, String> {
         if self.text.len() > TEXT_VSIZE {
             return Err("native code exceeds 60 KB .text virtual capacity".to_string());
         }
+        // 追加 extern "C" 导入（msvcrt.dll）：hint/name、INT、描述符与 IAT 槽。
+        let mut data = self.data.clone();
+        let mut import_dir = (DATA_RVA + DESC_OFF, DESC_SIZE);
+        if !self.externs.is_empty() {
+            let dll_off = data.len();
+            data.extend_from_slice(b"msvcrt.dll\0");
+            let mut ints: Vec<usize> = Vec::new();
+            for (name, _) in &self.externs {
+                if data.len() % 2 != 0 {
+                    data.push(0);
+                }
+                let hint_off = data.len();
+                data.extend_from_slice(&[0u8, 0u8]);
+                data.extend_from_slice(name.as_bytes());
+                data.push(0);
+                if data.len() % 2 != 0 {
+                    data.push(0);
+                }
+                let int_off = data.len();
+                data.extend_from_slice(&((DATA_RVA + hint_off) as u64).to_le_bytes());
+                data.extend_from_slice(&0u64.to_le_bytes());
+                ints.push(int_off);
+            }
+            while data.len() % 4 != 0 {
+                data.push(0);
+            }
+            let desc_off = data.len();
+            let orig = self.data[DESC_OFF..DESC_OFF + 2 * 20].to_vec();
+            data.extend_from_slice(&orig);
+            for (i, (_, slot)) in self.externs.iter().enumerate() {
+                data.extend_from_slice(&((DATA_RVA + ints[i]) as u32).to_le_bytes());
+                data.extend_from_slice(&0u32.to_le_bytes());
+                data.extend_from_slice(&0u32.to_le_bytes());
+                data.extend_from_slice(&((DATA_RVA + dll_off) as u32).to_le_bytes());
+                data.extend_from_slice(&((DATA_RVA + *slot) as u32).to_le_bytes());
+            }
+            data.extend_from_slice(&[0u8; 20]);
+            import_dir = (DATA_RVA + desc_off, (2 + self.externs.len() + 1) * 20);
+        }
         let text_rawsize = align_up(self.text.len(), FILE_ALIGN);
-        let data_vsize = align_up(self.data.len(), SECTION_ALIGN);
-        let data_rawsize = align_up(self.data.len(), FILE_ALIGN);
+        let data_vsize = align_up(data.len(), SECTION_ALIGN);
+        let data_rawsize = align_up(data.len(), FILE_ALIGN);
 
         let mut out = Vec::new();
         out.resize(HEADER_SIZE, 0);
@@ -197,8 +249,8 @@ impl PeBuilder {
         put_u64(&mut out, o + 88, 0x100000);
         put_u64(&mut out, o + 96, 0x1000);
         put_u32(&mut out, o + 108, 16);
-        put_u32(&mut out, o + 112 + 8, (DATA_RVA + DESC_OFF) as u32);
-        put_u32(&mut out, o + 112 + 12, DESC_SIZE as u32);
+        put_u32(&mut out, o + 112 + 8, import_dir.0 as u32);
+        put_u32(&mut out, o + 112 + 12, import_dir.1 as u32);
         // DataDirectory[12] = IAT
         put_u32(&mut out, o + 112 + 96, (DATA_RVA + IAT_OFF) as u32);
         put_u32(&mut out, o + 112 + 100, IAT_SIZE as u32);
@@ -211,7 +263,7 @@ impl PeBuilder {
         out.resize(TEXT_RAW + text_rawsize, 0);
         out[TEXT_RAW..TEXT_RAW + self.text.len()].copy_from_slice(&self.text);
         out.resize(data_raw + data_rawsize, 0);
-        out[data_raw..data_raw + self.data.len()].copy_from_slice(&self.data);
+        out[data_raw..data_raw + data.len()].copy_from_slice(&data);
         Ok(out)
     }
 }
@@ -227,6 +279,7 @@ impl Image for PeBuilder {
     fn align_data(&mut self, align: usize) -> usize { PeBuilder::align_data(self, align) }
     fn add_data(&mut self, bytes: &[u8]) -> usize { PeBuilder::add_data(self, bytes) }
     fn add_u64_slot(&mut self) -> usize { PeBuilder::add_u64_slot(self) }
+    fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> { PeBuilder::add_extern_slot(self, name) }
     fn build(&self) -> Result<Vec<u8>, String> { PeBuilder::build(self) }
 }
 

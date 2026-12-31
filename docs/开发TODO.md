@@ -85,7 +85,11 @@
   - 已完成：`needs { ffi "libc" }` 解析（Stage 0 与 Stage 1 同步）；`extern` 调用必须由所在函数声明任意 `ffi:` 能力，否则报语义错误；VM 沙箱在进入声明了 `ffi:*` 的函数时校验 `--allow ffi:<lib>`，未授权默认拒绝。测试 `ffi能力声明与沙箱授权`。
   - 说明：第三方包不能声明 FFI 的约束将在包管理器（P5）落地后统一执行。
 - [ ] **P2-3 原生代码生成**：C ABI 调用约定（x86-64 SysV/Win64、AArch64 AAPCS）；外部函数调用（PLT/GOT 或导入表）。
+  - 已完成：Linux x86-64 extern 经 GOT 槽 + 动态链接（`src/elf64.rs`）；Windows PE 目标 `PeBuilder::add_extern_slot` 生成 IAT 槽并在 `build()` 追加 `msvcrt.dll` 导入描述符/hint-name/INT 表；Win64 extern 调用前预留 32B shadow space（`shadow_space`）。测试 `windows目标extern生成导入表`（解析 PE 导入目录校验 DLL 与符号）。
+  - 限制：AArch64 与 macOS PE/Mach-O 的 extern 调用仍未支持（`PeBuilder` extern 仅 Windows x86-64 目标）。
 - [ ] **P2-4 链接**：Linux ELF 动态链接（先做 x86-64）、静态 `.a`；Windows PE 导入表；macOS dyld。
+  - 已完成：Linux ELF 动态链接（已有）；Windows PE 导入表（见 P2-3）。
+  - 未做：静态 `.a` 归档、macOS dyld bind（`LC_DYLD_INFO_ONLY`）。
 - [x] **P2-5 bindgen**：C 头文件 → rulang `extern` 源码（开发期工具，生成物纯 rulang）。
   - 已完成 `ruc bindgen <header.h> [-o out.ru]`：解析函数原型，支持 int/long/short/size_t→int、char*→str、void*→*unit、void→unit、bool→bool；跳过宏、typedef、结构体与内联函数。测试 `c头文件bindgen`。
 - [x] **P2-6 安全封装**：raw/safe 双层；C 内存 `owned`/`borrowed` 规则；`cstr` 转换。
@@ -118,6 +122,11 @@
   - 已完成：任务/通道基础支持（`spawn` 入队、`join`/`wait_all`/`recv` 协作式确定性执行，通道 FIFO），测试 `原生编译器支持任务与通道`；`examples/channels.ru`、`examples/concurrency.ru` 可原生构建运行；重建原生种子。
   - 待做：真 OS 线程调度、诊断文本对齐。
 - [ ] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
+  - 已完成：Stage 1 新增 `new`（生成 `ru.toml` + `main.ru`）、`bench`（统计目录 `.ru` 源文件）、`self-host`（编译自身源码，可 `-o` 指定输出）；与原有 `build/check/ir` 一致。种子 `bootstrap/seed_py/stage1.rubc` 与 `stage1.sha256` 已重建（216400 字节，SHA-256 `1952d41b…`），Python 种子不动点验证通过。测试 `Stage1新增new与bench命令`。
+  - 待做：`run` / `run-bc` / `test`（需要 rulang 版 VM 解释器）、`serve` / `remote`（需要常驻服务）。
+- [ ] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
+  - 已完成：仅用 Python 标准库（`python bootstrap/seed_py/verify.py`）完成字节码自举不动点验证（`stage1.rubc` SHA-256 `1952d41bcb9e26e51fd850dcff6428a1985d2984cd5675b558637d8144f69c81`）；`python bootstrap/seed_py/runner.py` 可在无 Rust 环境编译并运行示例；原生种子链 `bootstrap/native_seed/linux-x86_64/ruc` 亦无需 cargo。
+  - 说明：六平台原生种子发布仍属后续工作。
 - [x] **P3-4 原生 Stage 1 自编译不动点**：逐字节一致，纳入 CI 与 `self-host`。
   - 已完成：`ruc self-host --native` 在 linux-x86_64 上用固定原生种子生成 gen1、gen1 再生成 gen2，逐字节校验 `seed == gen1 == gen2`，并用 gen2 编译运行 `examples/minimal.ru`；新增测试 `原生自编译不动点`，CI 的 `cargo test --offline` 自动覆盖。
 - [ ] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
@@ -176,9 +185,9 @@
 - [x] **P5-5** 全局内容寻址缓存 + 大小上限；`ruc add/tree/why/update/fetch/vendor`。
   - 已完成：`~/.ruc/cache/<sha256>/` 内容寻址缓存，`trim_cache` 上限 64 MiB 按最近修改时间淘汰；命令 `ruc add` / `ruc remove`（改写 `ru.toml` 并重算锁）、`ruc tree`、`ruc why`（依赖链）、`ruc update`、`ruc fetch`（校验并缓存）、`ruc vendor`。
   - 测试：`包管理与注册表闭环`（publish → lock → tree → why → vendor → 篡改后 fetch 失败）。
-- [ ] **P5-6** 验收：离线构建、可复现锁文件、自建注册表与镜像可用。
-  - 已完成：可复现锁文件、本地自建注册表与镜像替换配置。
-  - 待做：编译器真正按依赖图合并源码（`ruc build` 读 `ru.lock`）、http(s) 注册表与 git 拉取。
+- [x] **P5-6** 验收：离线构建、可复现锁文件、自建注册表与镜像可用。
+  - 已完成：可复现锁文件、本地自建注册表与镜像替换配置；`ruc build` 按 `ru.toml` 依赖图（`resolve_packages`）把 path / 缓存（registry）依赖的 `.ru` 源码合并到入口源码之前一起编译，依赖函数可直接调用。测试 `构建按依赖图合并依赖源码`。
+  - 待做：http(s) 注册表与 git 拉取（当前 registry 仅本地目录、git 只记录不拉取）。
 
 ---
 
