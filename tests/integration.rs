@@ -1352,6 +1352,14 @@ fn main() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生自编译不动点() {
+    let (ok, out, err) = run_cli(&["self-host", "--native"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("native seed == gen1 == gen2"), "{}", out);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生Stage1字节码与Stage0一致() {
     let stage1 = root().join(".ruc").join("test").join("stage1_native_parity");
     let (ok, _, err) = run_cli(&["build", "--native", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]);

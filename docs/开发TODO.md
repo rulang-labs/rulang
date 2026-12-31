@@ -114,7 +114,8 @@
   - 已完成：任务/通道基础支持（`spawn` 入队、`join`/`wait_all`/`recv` 协作式确定性执行，通道 FIFO），测试 `原生编译器支持任务与通道`；`examples/channels.ru`、`examples/concurrency.ru` 可原生构建运行；重建原生种子。
   - 待做：真 OS 线程调度、诊断文本对齐。
 - [ ] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
-- [ ] **P3-4 原生 Stage 1 自编译不动点**：逐字节一致，纳入 CI 与 `self-host`。
+- [x] **P3-4 原生 Stage 1 自编译不动点**：逐字节一致，纳入 CI 与 `self-host`。
+  - 已完成：`ruc self-host --native` 在 linux-x86_64 上用固定原生种子生成 gen1、gen1 再生成 gen2，逐字节校验 `seed == gen1 == gen2`，并用 gen2 编译运行 `examples/minimal.ru`；新增测试 `原生自编译不动点`，CI 的 `cargo test --offline` 自动覆盖。
 - [ ] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
 
 ---

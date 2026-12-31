@@ -45,7 +45,7 @@
 
 新增的 `bootstrap/native_compiler/main.ru` 将 Stage 1 前端与 Linux x86-64 后端合并为单个 rulang 程序，直接完成 `.ru -> .elf`。使用现有种子生成第一代原生编译器后，该可执行文件在不调用 Rust、Python 或 C 工具链的情况下重编译自身，两代 ELF 逐字节一致（382,074 B）。原生编译器还通过了 `examples/minimal.ru` 的编译与运行验证，并成为 `ruc self-host` 的逐字节对照样本。该结果把“自编译编译器”推进到单一原生可执行文件，但首次引导仍依赖既有种子，且只覆盖 Linux x86-64，不能据此判定 B/C 级完整验收通过。
 
-现在已提供固定原生种子 `bootstrap/native_seed/linux-x86_64/ruc`，其 SHA-256 记录在 `bootstrap/native_seed/linux-x86_64/SHA256SUMS`。Linux x86-64 上可直接用该种子从 `bootstrap/native_compiler/main.ru` 重建自身并逐字节比较，无需 Rust、Python 或 C 工具链；CI 中的 `native-seed` 任务持续验证该路径。其他平台仍需各自的固定种子。
+现在已提供固定原生种子 `bootstrap/native_seed/linux-x86_64/ruc`，其 SHA-256 记录在 `bootstrap/native_seed/linux-x86_64/SHA256SUMS`。Linux x86-64 上可直接用该种子从 `bootstrap/native_compiler/main.ru` 重建自身并逐字节比较，无需 Rust、Python 或 C 工具链；CI 中的 `native-seed` 任务持续验证该路径。其他平台仍需各自的固定种子。`ruc self-host --native` 会执行固定种子 → gen1 → gen2 的原生不动点校验，并验证 gen2 能编译运行 `examples/minimal.ru`。
 
 后续主线采用固定 Python 种子加 rulang 原生后端，不再保留 C runtime 作为发布工具链依赖。接下来扩充动态值、标准库与任务语义，补齐 native Stage 1 在 B 级 CLI 中缺少的命令，再为 Windows/macOS 与 AArch64 建立非 Rust 后端；最后在无 Rust、无网络的干净环境运行完整 B 级验收，并记录种子来源与更新流程。每项都需要实际产物与测试记录，测试未覆盖的目标保持未通过状态。
 

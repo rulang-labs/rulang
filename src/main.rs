@@ -66,7 +66,7 @@ fn usage() {
     println!("  ruc remote <file.ru> [--port 7878]                                  request remote compilation");
     println!("  ruc bench <directory> [--threads 8]                                 benchmark parallel compilation");
     println!("  ruc new <project-name>                                              create a project");
-    println!("  ruc self-host                                                       verify compiler fixed point");
+    println!("  ruc self-host [--native]                                            verify compiler fixed point");
 }
 
 fn main() {
@@ -531,7 +531,10 @@ fn cmd_doc(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_self_host(_args: &[String]) -> Result<(), String> {
+fn cmd_self_host(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--native") {
+        return native_self_host();
+    }
     // 自举不动点验证由 bootstrap/stage1 提供，见 docs/设计目标.md §7
     let stage1 = PathBuf::from("bootstrap/stage1/main.ru");
     if !stage1.exists() {
@@ -599,5 +602,81 @@ fn cmd_self_host(_args: &[String]) -> Result<(), String> {
         return Err("self-compilation did not reach a byte-for-byte fixed point (stage2 != stage3)".to_string());
     }
     println!("PASS: compiler fixed point reached (stage1 == stage2 == stage3)");
+    Ok(())
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+fn native_self_host() -> Result<(), String> {
+    Err("native self-host verification currently supports linux-x86_64 only".to_string())
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn native_self_host() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let seed = PathBuf::from("bootstrap/native_seed/linux-x86_64/ruc");
+    let src = PathBuf::from("bootstrap/native_compiler/main.ru");
+    if !seed.exists() {
+        return Err("native seed not found: bootstrap/native_seed/linux-x86_64/ruc".to_string());
+    }
+    if !src.exists() {
+        return Err("native compiler source not found: bootstrap/native_compiler/main.ru".to_string());
+    }
+    fs::create_dir_all(".ruc").map_err(|e| e.to_string())?;
+    let make_exec = |p: &Path| {
+        if let Ok(meta) = fs::metadata(p) {
+            let mut perm = meta.permissions();
+            perm.set_mode(perm.mode() | 0o111);
+            let _ = fs::set_permissions(p, perm);
+        }
+    };
+    make_exec(&seed);
+
+    let gen1 = PathBuf::from(".ruc/native_selfhost_gen1");
+    let gen2 = PathBuf::from(".ruc/native_selfhost_gen2");
+    let sample = PathBuf::from(".ruc/native_selfhost_min");
+
+    println!("=== native compiler fixed-point verification (linux-x86_64) ===");
+    println!("[1/3] fixed native seed compiles native_compiler -> gen1");
+    let st = process::Command::new(&seed)
+        .args(["build", src.to_str().unwrap(), "-o", gen1.to_str().unwrap()])
+        .status().map_err(|e| format!("failed to run native seed: {}", e))?;
+    if !st.success() { return Err("native seed compilation failed".to_string()); }
+    make_exec(&gen1);
+
+    println!("[2/3] gen1 compiles native_compiler -> gen2");
+    let st = process::Command::new(&gen1)
+        .args(["build", src.to_str().unwrap(), "-o", gen2.to_str().unwrap()])
+        .status().map_err(|e| format!("failed to run gen1: {}", e))?;
+    if !st.success() { return Err("gen1 self-compilation failed".to_string()); }
+
+    let b0 = fs::read(&seed).map_err(|e| e.to_string())?;
+    let b1 = fs::read(&gen1).map_err(|e| e.to_string())?;
+    let b2 = fs::read(&gen2).map_err(|e| e.to_string())?;
+    println!("  seed: {} bytes, fingerprint {:016x}", b0.len(), daemon::fingerprint(&b0));
+    println!("  gen1: {} bytes, fingerprint {:016x}", b1.len(), daemon::fingerprint(&b1));
+    println!("  gen2: {} bytes, fingerprint {:016x}", b2.len(), daemon::fingerprint(&b2));
+    if b0 != b1 || b1 != b2 {
+        return Err("native self-compilation did not reach a byte-for-byte fixed point".to_string());
+    }
+
+    println!("[3/3] gen2 compiles and runs examples/minimal.ru");
+    let st = process::Command::new(&gen2)
+        .args(["build", "examples/minimal.ru", "-o", sample.to_str().unwrap()])
+        .status().map_err(|e| format!("failed to run gen2: {}", e))?;
+    if !st.success() { return Err("gen2 failed to compile examples/minimal.ru".to_string()); }
+    make_exec(&sample);
+    let out = process::Command::new(&sample).output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("native sample failed: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    if !text.contains("1+...+10 = 55") {
+        return Err(format!("unexpected native sample output: {}", text));
+    }
+    println!("PASS: native seed == gen1 == gen2 and gen2 builds a runnable program");
+    let _ = fs::remove_file(&gen1);
+    let _ = fs::remove_file(&gen2);
+    let _ = fs::remove_file(&sample);
     Ok(())
 }
