@@ -143,6 +143,7 @@ def main():
         compiler_bc = out / "native_compiler.rubc"
         compiler_elf = out / "native_compiler.elf"
         compiler_self_elf = out / "native_compiler_self.elf"
+        compiler_self2_elf = out / "native_compiler_self2.elf"
         invoke(SEED, "--", "build", NATIVE_COMPILER_SOURCE, "-o", compiler_bc)
         invoke(backend_bc, "--", compiler_bc, compiler_elf)
         if args.wsl_distro:
@@ -156,11 +157,21 @@ def main():
             ]
             commands.append(compiler_self_command)
             subprocess.run(compiler_self_command, check=True)
+            compiler_self2_command = [
+                "wsl.exe", "-d", args.wsl_distro, "--", wsl_path(compiler_self_elf), "build",
+                wsl_path(NATIVE_COMPILER_SOURCE), "-o", wsl_path(compiler_self2_elf),
+            ]
+            commands.append(compiler_self2_command)
+            subprocess.run(compiler_self2_command, check=True)
         else:
             compiler_elf.chmod(0o755)
             run([compiler_elf, "build", NATIVE_COMPILER_SOURCE, "-o", compiler_self_elf])
-        if compiler_elf.read_bytes() != compiler_self_elf.read_bytes():
-            raise SystemExit("native compiler self-hosting did not reach an ELF fixed point")
+            compiler_self_elf.chmod(0o755)
+            run([compiler_self_elf, "build", NATIVE_COMPILER_SOURCE, "-o", compiler_self2_elf])
+        # 第一代由 native_x64 种子生成；native_compiler 已引入更新的语义，
+        # 因此要求第二代与第三代逐字节一致（自编译不动点）。
+        if compiler_self_elf.read_bytes() != compiler_self2_elf.read_bytes():
+            raise SystemExit("native compiler second-generation self-hosting did not reach an ELF fixed point")
 
         stage1_sources = sorted((ROOT / "examples").rglob("*.ru")) + [
             ROOT / "std/collections.ru",
@@ -420,6 +431,7 @@ fn main() {
                 "native_compiler_rubc": sha(compiler_bc),
                 "native_compiler_elf": sha(compiler_elf),
                 "native_compiler_self_elf": sha(compiler_self_elf),
+                "native_compiler_self2_elf": sha(compiler_self2_elf),
                 "self_elf_seed": sha(self_first), "self_elf_native": sha(self_native),
                 "filesystem_rubc": sha(fs_bc), "filesystem_elf": sha(fs_elf),
             },
