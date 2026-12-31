@@ -957,6 +957,14 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 if c != 1 { panic("sha256 expects one argument"); }
                 take_type(stack, "str");
                 push(stack, "str");
+            } else if name == "rand_int" || name == "std::rand::int" {
+                if c != 2 { panic("rand::int expects two arguments"); }
+                take_type(stack, "int"); take_type(stack, "int");
+                push(stack, "int");
+            } else if name == "rand_bytes" || name == "std::rand::bytes" {
+                if c != 1 { panic("rand::bytes expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "bytes");
             } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
                 if c != 1 { panic("hex_encode expects one argument"); }
                 let kind = take_type(stack, "any");
@@ -1753,6 +1761,14 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 } else if name == "sha256" || name == "std::hash::sha256" {
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -74);
+                    push(code, 80);
+                } else if name == "rand_int" || name == "std::rand::int" {
+                    emit_bytes(code, [89, 88]);
+                    add_relocation(relocations, emit_branch(code, [232]), -75);
+                    push(code, 80);
+                } else if name == "rand_bytes" || name == "std::rand::bytes" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -76);
                     push(code, 80);
                 } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
@@ -3724,6 +3740,74 @@ fn emit_sha256(code: bytes, relocations: list) -> unit {
     }
 }
 
+// std::rand::int(lo, hi)：使用 Linux getrandom 系统调用生成 [lo, hi) 内的均匀随机整数。
+fn emit_rand_int(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 57, 193]);                 // cmp rcx, rax (hi vs lo)
+    add_relocation(relocations, emit_branch(code, [15, 142]), -2); // jle fail
+    emit_bytes(code, [73, 137, 192]);                // mov r8, rax (lo)
+    emit_bytes(code, [73, 137, 201]);                // mov r9, rcx (hi)
+    emit_bytes(code, [73, 41, 193]);                 // sub r9, rax (span)
+    emit_bytes(code, [49, 192]);                     // xor eax, eax
+    emit_bytes(code, [76, 41, 200]);                 // sub rax, r9
+    emit_bytes(code, [49, 210]);                     // xor edx, edx
+    emit_bytes(code, [73, 247, 241]);                // div r9
+    emit_bytes(code, [73, 137, 210]);                // mov r10, rdx (threshold)
+    emit_bytes(code, [72, 131, 236, 16]);            // sub rsp, 16
+    let loop = len(code);
+    emit_bytes(code, [184, 62, 1, 0, 0]);            // mov eax, 318 (getrandom)
+    emit_bytes(code, [72, 137, 231]);                // mov rdi, rsp
+    emit_bytes(code, [190, 8, 0, 0, 0]);             // mov esi, 8
+    emit_bytes(code, [49, 210]);                     // xor edx, edx
+    emit_bytes(code, [15, 5]);                       // syscall
+    emit_bytes(code, [72, 131, 248, 8]);             // cmp rax, 8
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2); // jne fail
+    emit_bytes(code, [76, 139, 28, 36]);             // mov r11, [rsp]
+    emit_bytes(code, [77, 57, 211]);                 // cmp r11, r10
+    let below = emit_branch(code, [15, 130]);        // jb loop
+    patch_branch(code, below, loop);
+    emit_bytes(code, [76, 137, 216]);                // mov rax, r11
+    emit_bytes(code, [49, 210]);                     // xor edx, edx
+    emit_bytes(code, [73, 247, 241]);                // div r9
+    emit_bytes(code, [72, 137, 208]);                // mov rax, rdx
+    emit_bytes(code, [76, 1, 192]);                  // add rax, r8
+    emit_bytes(code, [72, 131, 196, 16]);            // add rsp, 16
+    emit_bytes(code, [195]);                         // ret
+}
+
+// std::rand::bytes(n)：返回 n 个由 getrandom 填充的随机字节列表。
+fn emit_rand_bytes(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 133, 192]);                // test rax, rax
+    add_relocation(relocations, emit_branch(code, [15, 136]), -2); // js fail
+    emit_bytes(code, [72, 61, 64, 66, 15, 0]);       // cmp rax, 1000000
+    add_relocation(relocations, emit_branch(code, [15, 143]), -2); // jg fail
+    emit_bytes(code, [72, 131, 236, 32]);            // sub rsp, 32
+    emit_bytes(code, [72, 137, 4, 36]);              // mov [rsp], rax (counter)
+    emit_bytes(code, [49, 192]);                     // xor eax, eax
+    add_relocation(relocations, emit_branch(code, [232]), -11);    // call new_list
+    emit_bytes(code, [72, 137, 68, 36, 8]);          // mov [rsp+8], rax (list)
+    let loop = len(code);
+    emit_bytes(code, [72, 139, 4, 36]);              // mov rax, [rsp]
+    emit_bytes(code, [72, 133, 192]);                // test rax, rax
+    let done = emit_branch(code, [15, 132]);         // jz done
+    emit_bytes(code, [184, 62, 1, 0, 0]);            // mov eax, 318
+    emit_bytes(code, [72, 141, 124, 36, 16]);        // lea rdi, [rsp+16]
+    emit_bytes(code, [190, 1, 0, 0, 0]);             // mov esi, 1
+    emit_bytes(code, [49, 210]);                     // xor edx, edx
+    emit_bytes(code, [15, 5]);                       // syscall
+    emit_bytes(code, [72, 131, 248, 1]);             // cmp rax, 1
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2); // jne fail
+    emit_bytes(code, [15, 182, 76, 36, 16]);         // movzx ecx, byte [rsp+16]
+    emit_bytes(code, [72, 139, 68, 36, 8]);          // mov rax, [rsp+8]
+    add_relocation(relocations, emit_branch(code, [232]), -12);    // call list_push
+    emit_bytes(code, [72, 131, 44, 36, 1]);          // sub qword [rsp], 1
+    let back = emit_branch(code, [233]);
+    patch_branch(code, back, loop);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [72, 139, 68, 36, 8]);          // mov rax, [rsp+8]
+    emit_bytes(code, [72, 131, 196, 32]);            // add rsp, 32
+    emit_bytes(code, [195]);                         // ret
+}
+
 // ASCII 大小写转换：入参 rax=源字符串指针（[len][data]），返回 rax=新字符串指针。
 fn emit_ascii_case(code: bytes, relocations: list, upper: bool) -> unit {
     emit_bytes(code, [83, 72, 137, 195, 72, 139, 8]);
@@ -4117,6 +4201,10 @@ fn compile_program(program: map) -> bytes {
     emit_fnv1a(code, relocations);
     let sha_entry = len(code);
     emit_sha256(code, relocations);
+    let rand_int_entry = len(code);
+    emit_rand_int(code, relocations);
+    let rand_bytes_entry = len(code);
+    emit_rand_bytes(code, relocations);
     let hex_encode_entry = len(code);
     generate_hex_encode(code, relocations);
     let hex_decode_entry = len(code);
@@ -4187,6 +4275,8 @@ fn compile_program(program: map) -> bytes {
         else if target == -72 { offset = upper_entry; }
         else if target == -73 { offset = lower_entry; }
         else if target == -74 { offset = sha_entry; }
+        else if target == -75 { offset = rand_int_entry; }
+        else if target == -76 { offset = rand_bytes_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;

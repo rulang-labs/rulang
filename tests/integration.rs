@@ -1306,6 +1306,22 @@ fn 原生编译器支持宽度转换() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器支持安全随机数() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let src = temp_file("nc_rand.ru",
+        "use std::io;\nuse std::rand;\nuse std::bytes;\nfn main() {\n    needs { std::io, std::rand, std::bytes }\n    var i = 0;\n    var ok = true;\n    while i < 32 {\n        let v = rand::int(-5, 5);\n        if v < -5 || v >= 5 { ok = false; }\n        i = i + 1;\n    }\n    println(str(ok));\n    let b = rand::bytes(8);\n    println(str(len(b)));\n    println(str(bytes::get(b, 0) >= 0));\n}\n");
+    let elf = root().join(".ruc").join("test").join("nc_rand.elf");
+    let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    make_executable(&elf);
+    let run = Command::new(&elf).current_dir(root()).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "true\n8\ntrue\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生编译器支持指针与C内存内建() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
