@@ -153,7 +153,7 @@
   - 已完成（部分）：`#[interrupt]` 属性语法接受（`src/parser.rs`，测试 `中断属性语法接受`）。
   - 已完成：裸机 AArch64 中断向量表——映像内 0x4007F000（2 KB 对齐）处写入 16 项向量表（每项 0x80 字节，默认入口 `b .`），启动序言用 `MSR VBAR_EL1` 指向该地址（`src/target.rs` 的 `BARE_ARM64_VBAR`、`src/arm64.rs` 的 `set_vbar`）；新增 `examples/embedded_mmio.ru`（PL011 UART MMIO 读/写示例）；测试 `裸机中断向量表与MMIO样例`。
   - 已完成（部分）：CI 的 `embedded-qemu` job 增加 `examples/embedded_mmio.ru` 的 QEMU 构建与运行回归。
-  - 待做：`#[interrupt]` 函数与向量表入口的绑定（当前所有入口都是自旋占位）。
+  - 已完成：`#[interrupt]` 与向量表入口绑定——codegen 将 `#[interrupt]` 函数名以 `:<name>` 常量写入常量池，原生后端读到后把 16 个向量入口的分支指向该函数入口（无 interrupt 函数时保持 `b .`）；测试 `中断函数绑定向量表入口`。
 - [ ] **P4-5** 嵌入式 E3：Cortex-M 与 RISC-V 后端；**E4**：BSP 源码层。
 
 ---
@@ -164,6 +164,8 @@
 > 缺口表与里程碑细节见 `docs/操作系统路线.md`；K0 已完成（是 E0 的裸机 UART 示例）。
 
 - [ ] **K1 异常与驱动**：固定宽度整数、`unsafe`/裸指针、链接段布局（`.text/.rodata/.data/.bss`）、异常向量表 + `#[interrupt]` + 每核栈、UART 驱动封装、panic 处理器、qemu 裸机测试框架。
+  - 已完成（部分）：ELF 节头表 `.text/.rodata/.data/.bss/.shstrtab`（`src/elf64.rs`，测试 `elf节头表含链接段布局`）；固定宽度整数、`unsafe`/裸指针、`#[interrupt]` 与向量表、UART panic 处理器已具备。
+  - 待做：每核栈、BSP 封装与 qemu 裸机测试框架。
   - 验收：QEMU 中断计数走 UART；panic 打印位置并停机。
 - [ ] **K2 内存管理**：物理帧分配器、页表 + MMU、内核堆分配器（bump → slab）、地址空间与 MMIO 映射。
   - 验收：打开 MMU 后内核继续运行；页表映射测试在 QEMU 通过。

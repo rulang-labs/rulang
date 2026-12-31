@@ -4237,3 +4237,58 @@ fn 示例工程可发布到注册表() {
     let index = fs::read_to_string(reg.join("index").join("demo_project.idx")).unwrap();
     assert!(index.contains("demo@example.com"), "{}", index);
 }
+
+#[test]
+fn 中断函数绑定向量表入口() {
+    let src = temp_file("irq_binding.ru", r#"
+use std::io;
+
+#[interrupt]
+fn timer_irq() {
+    needs { std::io }
+    println("irq");
+}
+
+fn main() {
+    needs { std::io }
+    println("ok");
+}
+"#);
+    let out = root().join(".ruc").join("test").join("irq_binding.elf");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--target", "aarch64-unknown-none", src.to_str().unwrap(), "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "bare-metal build with #[interrupt] failed: {}", err);
+    let bytes = fs::read(&out).unwrap();
+    let word = u32::from_le_bytes(bytes[0x7f000..0x7f004].try_into().unwrap());
+    assert_ne!(word, 0x1400_0000, "vector table entry must branch to the #[interrupt] handler");
+    assert_eq!(word >> 26, 0x5, "vector table entry must be a B instruction");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn elf节头表含链接段布局() {
+    let src = temp_file("elf_sections.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    println(\"sections\");\n}\n");
+    let out = root().join(".ruc").join("test").join("elf_sections.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let bytes = fs::read(&out).unwrap();
+    let shoff = u64::from_le_bytes(bytes[0x28..0x30].try_into().unwrap()) as usize;
+    let shnum = u16::from_le_bytes(bytes[0x3c..0x3e].try_into().unwrap()) as usize;
+    let shstrndx = u16::from_le_bytes(bytes[0x3e..0x40].try_into().unwrap()) as usize;
+    assert!(shnum >= 5, "expected section headers, got {}", shnum);
+    let str_hdr = shoff + shstrndx * 64;
+    let str_off = u64::from_le_bytes(bytes[str_hdr + 24..str_hdr + 32].try_into().unwrap()) as usize;
+    let str_size = u64::from_le_bytes(bytes[str_hdr + 32..str_hdr + 40].try_into().unwrap()) as usize;
+    let shstr = &bytes[str_off..str_off + str_size];
+    let mut names = Vec::new();
+    for i in 0..shnum {
+        let hdr = shoff + i * 64;
+        let name_off = u32::from_le_bytes(bytes[hdr..hdr + 4].try_into().unwrap()) as usize;
+        let end = shstr[name_off..].iter().position(|b| *b == 0).unwrap() + name_off;
+        names.push(String::from_utf8_lossy(&shstr[name_off..end]).to_string());
+    }
+    for want in [".text", ".rodata", ".data", ".bss", ".shstrtab"] {
+        assert!(names.iter().any(|n| n == want), "missing section {} in {:?}", want, names);
+    }
+}

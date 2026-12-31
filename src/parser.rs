@@ -70,12 +70,14 @@ impl<'a> Parser<'a> {
                 break;
             }
             let mut is_test = false;
+            let mut is_interrupt = false;
             if self.at(TokKind::Attr) {
                 let attr = self.bump().lexeme.clone();
                 if attr == "repr(C)" {
                     // FFI 布局属性：语法接受，当前没有 struct 类型故无需附加语义
                 } else if attr == "interrupt" {
-                    // 裸机中断处理函数属性（P4-4）：语法接受，向量表由后端生成
+                    // 裸机中断处理函数属性（P4-4）：记录标记，向量表由原生后端绑定
+                    is_interrupt = true;
                 } else if attr != "test" {
                     return Err(self.err(format!("attribute `#[{}]` is not supported; only `#[test]`, `#[repr(C)]` and `#[interrupt]` are supported", attr)));
                 } else {
@@ -97,7 +99,7 @@ impl<'a> Parser<'a> {
                     self.prog.top.push(id);
                 }
                 TokKind::Fn => {
-                    let id = self.parse_fn(is_test)?;
+                    let id = self.parse_fn(is_test, is_interrupt)?;
                     self.prog.top.push(id);
                 }
                 TokKind::Let | TokKind::Var => {
@@ -205,7 +207,7 @@ impl<'a> Parser<'a> {
         Ok(self.node(Node::Let { name, ty, init, mutable }, line, col))
     }
 
-    fn parse_fn(&mut self, is_test: bool) -> Result<NodeId, ParseError> {
+    fn parse_fn(&mut self, is_test: bool, is_interrupt: bool) -> Result<NodeId, ParseError> {
         let tok = self.expect(TokKind::Fn, "`fn`")?;
         let (line, col) = (tok.line, tok.col);
         let name = self.expect(TokKind::Ident, "function name")?.lexeme.clone();
@@ -262,7 +264,7 @@ impl<'a> Parser<'a> {
         }
         self.expect(TokKind::RBrace, "`}`")?;
         Ok(self.node(
-            Node::Fn { name, params, ret, body, effects, is_test },
+            Node::Fn { name, params, ret, body, effects, is_test, is_interrupt },
             line, col,
         ))
     }

@@ -56,8 +56,15 @@ pub fn generate(prog: &Program) -> Bytecode {
         g.is_init = false;
     }
     for id in fn_nodes {
-        if let Node::Fn { name, params, ret, body, effects, .. } = g.prog.get(id) {
+        if let Node::Fn { name, params, ret, body, effects, is_interrupt, .. } = g.prog.get(id) {
             g.compile_fn(name, params, ret.as_deref(), body, effects);
+            if *is_interrupt {
+                // 把 `#[interrupt]` 函数名以标记常量写入常量池，供原生后端绑定向量表入口。
+                let marker = format!("$interrupt:{}", name);
+                if !g.consts.iter().any(|c| matches!(c, Const::Str(s) if s == &marker)) {
+                    g.consts.push(Const::Str(marker));
+                }
+            }
         }
     }
 

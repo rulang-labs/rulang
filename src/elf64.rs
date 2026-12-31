@@ -285,6 +285,37 @@ impl Elf64Builder {
 
         out[file_text_off..file_text_off + text.len()].copy_from_slice(&text);
         out[data_off..data_off + data.len()].copy_from_slice(&data);
+
+        // 节头表（K1 链接段布局）：.text / .rodata / .data / .bss / .shstrtab
+        let shstr: &[u8] = b"\0.text\0.rodata\0.data\0.bss\0.shstrtab\0";
+        let shstr_off = out.len();
+        out.extend_from_slice(shstr);
+        while out.len() % 8 != 0 {
+            out.push(0);
+        }
+        let shoff = out.len();
+        out.resize(shoff + 64 * 6, 0);
+        let write_sh = |out: &mut Vec<u8>, idx: usize, name: u32, ty: u32, flags: u64,
+                        addr: u64, off: u64, size: u64, align: u64| {
+            let p = shoff + idx * 64;
+            out[p..p + 4].copy_from_slice(&name.to_le_bytes());
+            out[p + 4..p + 8].copy_from_slice(&ty.to_le_bytes());
+            out[p + 8..p + 16].copy_from_slice(&flags.to_le_bytes());
+            out[p + 16..p + 24].copy_from_slice(&addr.to_le_bytes());
+            out[p + 24..p + 32].copy_from_slice(&off.to_le_bytes());
+            out[p + 32..p + 40].copy_from_slice(&size.to_le_bytes());
+            out[p + 48..p + 56].copy_from_slice(&align.to_le_bytes());
+        };
+        write_sh(&mut out, 1, 1, 1, 0x6, l.text_rva as u64, file_text_off as u64, text.len() as u64, 4);
+        write_sh(&mut out, 2, 7, 1, 0x2, (l.text_rva + text.len()) as u64,
+                 (file_text_off + text.len()) as u64, 0, 1);
+        write_sh(&mut out, 3, 15, 1, 0x3, l.data_rva as u64, data_off as u64, data.len() as u64, 8);
+        write_sh(&mut out, 4, 21, 8, 0x3, (l.data_rva + data.len()) as u64, 0, 0, 8);
+        write_sh(&mut out, 5, 26, 3, 0, 0, shstr_off as u64, shstr.len() as u64, 1);
+        out[0x28..0x30].copy_from_slice(&(shoff as u64).to_le_bytes());
+        out[0x3A..0x3C].copy_from_slice(&64u16.to_le_bytes());
+        out[0x3C..0x3E].copy_from_slice(&6u16.to_le_bytes());
+        out[0x3E..0x40].copy_from_slice(&5u16.to_le_bytes());
         Ok(out)
     }
 }

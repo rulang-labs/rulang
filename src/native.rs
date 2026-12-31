@@ -3897,7 +3897,7 @@ fn check_target_support(bc: &Bytecode, target: Target) -> Result<(), String> {
 
 fn compile_with_img<I: Image, A: TargetAbi, M: MachineCode>(
     bc: &Bytecode, mut img: I, abi: A, str_limit: i64, externs: &HashMap<String, Ty>,
-) -> Result<I, String> {
+) -> Result<(I, Vec<usize>), String> {
     let analysis = analyze_with_externs(bc, externs)?;
     let rt = RuntimeLayout::new(&mut img, &bc.consts, &bc.funcs, analysis.globals.len(), str_limit)?;
     let l = emit_runtime::<I, A, M>(&mut img, &rt, &abi);
@@ -3944,19 +3944,19 @@ fn compile_with_img<I: Image, A: TargetAbi, M: MachineCode>(
             .ok_or_else(|| format!("function `{}` jump target PC={} is out of bounds or not generated yet", fname, target_pc))?;
         M::patch_code(g.img.text_mut(), patch, target as i64);
     }
-    Ok(g.img)
+    Ok((g.img, g.entries.clone()))
 }
 
 fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
     bc: &Bytecode, img: I, abi: A, str_limit: i64, externs: &HashMap<String, Ty>,
 ) -> Result<Vec<u8>, String> {
-    let img = compile_with_img::<I, A, M>(bc, img, abi, str_limit, externs)?;
+    let (img, _) = compile_with_img::<I, A, M>(bc, img, abi, str_limit, externs)?;
     img.build()
 }
 
 /// 裸机 AArch64：在映像文本段内 BARE_ARM64_VBAR 处写入 16 项中断向量表（每项 0x80 字节）。
 /// 每个入口放一条 `b .`（自旋），作为尚未绑定 `#[interrupt]` 处理函数时的默认占位。
-fn emit_bare_arm64_vector_table(img: &mut Elf64Builder) {
+fn emit_bare_arm64_vector_table(img: &mut Elf64Builder, bc: &Bytecode, entries: &[usize]) {
     let base = img.text_base() as u64;
     if crate::target::BARE_ARM64_VBAR < base {
         return;
@@ -3965,12 +3965,33 @@ fn emit_bare_arm64_vector_table(img: &mut Elf64Builder) {
     if img.text.len() < off {
         img.text.resize(off, 0);
     }
+    // `#[interrupt]` 函数（由 codegen 写入常量池的 `$interrupt:<name>` 标记）地址
+    let mut handlers: Vec<usize> = Vec::new();
+    for c in &bc.consts {
+        if let Const::Str(s) = c {
+            if let Some(name) = s.strip_prefix("$interrupt:") {
+                if let Some(i) = bc.funcs.iter().position(|f| f.name == name) {
+                    if i < entries.len() {
+                        handlers.push(entries[i]);
+                    }
+                }
+            }
+        }
+    }
     for i in 0..16 {
         let p = off + i * 0x80;
         if img.text.len() < p + 4 {
             img.text.resize(p + 4, 0);
         }
-        img.text[p..p + 4].copy_from_slice(&0x1400_0000u32.to_le_bytes()); // b .
+        let word: u32 = match handlers.first() {
+            Some(&h) => {
+                // b <handler>：相对分支偏移以指令（4 字节）为单位
+                let delta = (h as i64 - p as i64) / 4;
+                0x1400_0000u32 | ((delta as u32) & 0x03FF_FFFF)
+            }
+            None => 0x1400_0000u32, // b .（默认自旋）
+        };
+        img.text[p..p + 4].copy_from_slice(&word.to_le_bytes());
     }
 }
 
@@ -4013,7 +4034,7 @@ pub fn compile_target_with_link(
                 compile_with::<_, _, Asm>(bc, img, SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map)
             } else {
                 let static_img = Elf64Builder::with_layout(crate::elf64::LAYOUT_X86_64_STATIC);
-                let mut img = compile_with_img::<Elf64Builder, SysVLinuxAbi, Asm>(
+                let (mut img, _) = compile_with_img::<Elf64Builder, SysVLinuxAbi, Asm>(
                     bc, static_img, SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map)?;
                 crate::link::link_static(&mut img, archives)?;
                 img.build()
@@ -4028,10 +4049,10 @@ pub fn compile_target_with_link(
         Target::MacosAarch64 =>
             compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi, crate::native_rt::MAX_STR, &ex_map),
         Target::Aarch64None => {
-            let mut img = compile_with_img::<_, _, Arm64Asm>(
+            let (mut img, entries) = compile_with_img::<_, _, Arm64Asm>(
                 bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi,
                 crate::native_rt::MAX_STR_BARE, &ex_map)?;
-            emit_bare_arm64_vector_table(&mut img);
+            emit_bare_arm64_vector_table(&mut img, bc, &entries);
             img.build()
         }
         // WASM-2：直接字节码后端 + WASI import

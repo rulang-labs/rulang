@@ -62,6 +62,7 @@ pub enum Node {
         body: Vec<NodeId>,
         effects: Vec<String>,
         is_test: bool,
+        is_interrupt: bool,
     },
     /// `extern "C" { fn name(params) -> ret; ... }`：外部函数声明（FFI 语法层）。
     Extern {
