@@ -223,4 +223,6 @@ pub trait MachineCode {
     fn patch_code(buf: &mut [u8], patch: usize, target_off: i64);
     /// AArch64：把寄存器中的地址写入 VBAR_EL1（中断向量表基址）。其它架构为空操作。
     fn set_vbar(&mut self, _reg: u8) {}
+    /// AArch64：`mrs dst, mpidr_el1`（读取当前核心 ID）。其它架构为空操作。
+    fn read_mpidr(&mut self, _dst: u8) {}
 }

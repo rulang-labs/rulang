@@ -4351,3 +4351,26 @@ fn 版本选项() {
     assert!(ok);
     assert_eq!(out, out2);
 }
+
+#[test]
+fn 裸机每核栈读取MPIDR() {
+    let out = root().join(".ruc").join("test").join("percore_stack.elf");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--target", "aarch64-unknown-none", "examples/embedded_uart.ru",
+        "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{}", err);
+    let bytes = fs::read(&out).unwrap();
+    // `mrs xN, mpidr_el1` 的编码低 5 位是 Rt，故匹配 0xD53800A0 的 0x1F 掩码形式
+    let mut found = false;
+    let mut i = 0usize;
+    while i + 4 <= bytes.len() {
+        let w = u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+        if w & 0xFFFF_FFE0 == 0xD538_00A0 {
+            found = true;
+            break;
+        }
+        i += 4;
+    }
+    assert!(found, "bare-metal prologue must read MPIDR_EL1 for per-core stack");
+}

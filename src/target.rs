@@ -1398,9 +1398,16 @@ impl TargetAbi for BareMetalAarch64Abi {
     fn shadow_space<M: MachineCode>(&self) -> usize { 0 }
 
     fn emit_start_prologue<I: Image, M: MachineCode>(&self, a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
-        // QEMU virt 的 RAM 从 0x40000000 开始；栈放在 0x44000000 向下生长。
-        a.mov_imm64(T0, 0x4400_0000);
-        a.mov_rr(SP, T0);
+        // QEMU virt 的 RAM 从 0x40000000 开始；每核栈：栈顶 = 0x44000000 - core * 64KB
+        // （core 取自 MPIDR_EL1.Aff0）。单核时栈顶仍是 0x44000000。
+        a.read_mpidr(T0);
+        a.mov_imm32(T1, 0xff);
+        a.and_rr(T0, T1);
+        a.mov_imm32(T2, 65536);
+        a.imul_rr(T0, T2);
+        a.mov_imm64(T1, 0x4400_0000);
+        a.sub_rr(T1, T0);
+        a.mov_rr(SP, T1);
         a.and_sp_16();
         // 中断向量表基址：VBAR_EL1 指向映像内的固定 2 KB 对齐地址。
         a.mov_imm64(T0, BARE_ARM64_VBAR);

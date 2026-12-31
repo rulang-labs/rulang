@@ -172,7 +172,8 @@
 
 - [ ] **K1 异常与驱动**：固定宽度整数、`unsafe`/裸指针、链接段布局（`.text/.rodata/.data/.bss`）、异常向量表 + `#[interrupt]` + 每核栈、UART 驱动封装、panic 处理器、qemu 裸机测试框架。
   - 已完成（部分）：ELF 节头表 `.text/.rodata/.data/.bss/.shstrtab`（`src/elf64.rs`，测试 `elf节头表含链接段布局`）；固定宽度整数、`unsafe`/裸指针、`#[interrupt]` 与向量表、UART panic 处理器已具备。
-  - 待做：每核栈、BSP 封装与 qemu 裸机测试框架。
+  - 已完成（部分）：裸机 AArch64 每核栈——启动序言读取 MPIDR_EL1.Aff0，栈顶 = 0x44000000 - core*64KB（测试 `裸机每核栈读取MPIDR`）。
+  - 待做：BSP 封装与 qemu 裸机测试框架。
   - 验收：QEMU 中断计数走 UART；panic 打印位置并停机。
 - [ ] **K2 内存管理**：物理帧分配器、页表 + MMU、内核堆分配器（bump → slab）、地址空间与 MMIO 映射。
   - 验收：打开 MMU 后内核继续运行；页表映射测试在 QEMU 通过。
