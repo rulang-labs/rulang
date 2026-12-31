@@ -967,6 +967,79 @@ fn wasm最小模块可生成() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器支持env_get() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let src = temp_file("nc_env_get.ru", "use std::env;\nfn main() {\n    println(env::get(\"RULANG_TEST_ENV\"));\n    println(env::get(\"RULANG_MISSING_ENV\"));\n}\n");
+    let elf = root().join(".ruc").join("test").join("nc_env_get.elf");
+    let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    make_executable(&elf);
+    let run = Command::new(&elf).current_dir(root()).env("RULANG_TEST_ENV", "hello-env").output().unwrap();
+    assert!(run.status.success());
+    let text = String::from_utf8_lossy(&run.stdout);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.first().copied(), Some("hello-env"), "env::get should find RULANG_TEST_ENV");
+    assert_eq!(lines.get(1).copied(), Some(""), "missing env var should yield empty string");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器支持env_set_all() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let src = temp_file("nc_env_set_all.ru",
+        "use std::env;\nfn main() {\n    env::set(\"RULANG_SET_TEST\", \"value-世界\");\n    println(env::get(\"RULANG_SET_TEST\"));\n    env::set(\"RULANG_SET_TEST\", \"updated\");\n    env::set(\"RULANG_NUM\", 42);\n    let m = env::all();\n    println(str(has(m, \"RULANG_SET_TEST\")));\n    println(m[\"RULANG_SET_TEST\"]);\n    println(str(has(m, \"RULANG_NUM\")));\n    println(m[\"RULANG_NUM\"]);\n    println(str(has(m, \"RULANG_FROM_OS\")));\n    println(m[\"RULANG_FROM_OS\"]);\n    println(str(has(m, \"RULANG_MISSING\")));\n}\n");
+    let elf = root().join(".ruc").join("test").join("nc_env_set_all.elf");
+    let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    make_executable(&elf);
+    let run = Command::new(&elf).current_dir(root())
+        .env("RULANG_FROM_OS", "from-os")
+        .env_remove("RULANG_SET_TEST")
+        .env_remove("RULANG_NUM")
+        .env_remove("RULANG_MISSING")
+        .output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout),
+        "value-世界\ntrue\nupdated\ntrue\n42\ntrue\nfrom-os\nfalse\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器支持time_format_utc() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let src = temp_file("nc_format_utc.ru", "use std::time;\nfn main() {\n    println(time::format_utc(0));\n    println(time::format_utc(1700000000000));\n    println(time::format_utc(-1));\n}\n");
+    let elf = root().join(".ruc").join("test").join("nc_format_utc.elf");
+    let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    make_executable(&elf);
+    let run = Command::new(&elf).current_dir(root()).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout),
+        "1970-01-01T00:00:00Z\n2023-11-14T22:13:20Z\n1969-12-31T23:59:59Z\n");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器支持动态any() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let src = temp_file("nc_dynamic_any.ru",
+        "use std::io;\nfn describe(v: any) -> str {\n    if type_of(v) == \"int\" { return \"int:\" + str(v); }\n    if type_of(v) == \"bool\" { return \"bool:\" + str(v); }\n    return \"str:\" + str(v);\n}\nfn size_of(v: any) -> int { return len(v); }\nfn kind(v: any) -> str { return type_of(v); }\nfn main() {\n    println(describe(42));\n    println(describe(true));\n    println(describe(\"hi\"));\n    println(str(size_of(\"abcd\")));\n    println(str(size_of([1, 2, 3])));\n    println(kind([1, 2]));\n    println(kind({\"a\": 1}));\n    println(kind(42));\n    println(kind(\"x\"));\n}\n");
+    let elf = root().join(".ruc").join("test").join("nc_dynamic_any.elf");
+    let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    make_executable(&elf);
+    let run = Command::new(&elf).current_dir(root()).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout),
+        "int:42\nbool:true\nstr:hi\n4\n3\nlist\nmap\nint\nstr\n");
+}
+
+#[test]
 fn 目标平台矩阵() {
     let (ok, out, err) = run_cli(&["targets"]);
     assert!(ok, "ruc targets 失败：{}", err);

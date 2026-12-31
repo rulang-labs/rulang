@@ -2704,9 +2704,7 @@ fn merge_types(left: str, right: str) -> str {
 
 fn is_map_type(kind: str) -> bool {
     return starts_with(kind, "map:") || starts_with(kind, "record:");
-}
-
-fn is_list_type(kind: str) -> bool {
+}fn is_list_type(kind: str) -> bool {
     return starts_with(kind, "list:") || starts_with(kind, "tuple:");
 }
 
@@ -3066,7 +3064,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if name == "len" || name == "std::str::len" {
                 if c != 1 { panic("len expects one argument"); }
                 let kind = take_type(stack, "any");
-                if kind != "str" && kind != "bytes" && !is_list_type(kind) && !is_map_type(kind) && !starts_with(kind, "@") { panic("len does not support " + kind + ", at " + merge_context); }
+                if kind != "str" && kind != "bytes" && kind != "any" && !is_list_type(kind) && !is_map_type(kind) && !starts_with(kind, "@") { panic("len does not support " + kind + ", at " + merge_context); }
                 push(stack, "int");
             } else if name == "get" || name == "std::core::get" || name == "std::bytes::get" {
                 if c != 2 { panic("get expects two arguments"); }
@@ -3235,7 +3233,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if name == "str" || name == "std::core::to_str" {
                 if c != 1 { panic("str expects one argument"); }
                 let kind = take_type(stack, "any");
-                if kind != "int" && kind != "str" && kind != "bool" { panic("native str does not support this type"); }
+                if kind != "int" && kind != "str" && kind != "bool" && kind != "any" { panic("native str does not support this type"); }
                 push(stack, "str");
             } else if name == "int" || name == "std::core::to_int" {
                 if c != 1 { panic("int expects one argument"); }
@@ -3245,7 +3243,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if name == "print" || name == "std::io::print" || name == "println" || name == "std::io::println" {
                 if c != 1 { panic("native print/println expect one argument"); }
                 let kind = take_type(stack, "any");
-                if kind != "int" && kind != "str" && kind != "bool" { panic("print/println does not support this type"); }
+                if kind != "int" && kind != "str" && kind != "bool" && kind != "any" { panic("print/println does not support this type"); }
                 push(stack, "unit");
             } else if name == "std::assert::that" {
                 if c != 1 { panic("assert::that expects one argument"); }
@@ -3268,6 +3266,10 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 if c != 1 { panic("sleep_ms expects one argument"); }
                 take_type(stack, "int");
                 push(stack, "unit");
+            } else if name == "std::time::format_utc" || name == "format_utc" {
+                if c != 1 { panic("format_utc expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "str");
             } else if name == "input" || name == "std::io::input" {
                 if c > 1 { panic("input accepts at most one prompt string"); }
                 if c == 1 { take_type(stack, "str"); }
@@ -3345,6 +3347,18 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if name == "cwd" || name == "std::env::cwd" {
                 if c != 0 { panic("env::cwd takes no arguments"); }
                 push(stack, "str");
+            } else if name == "env_get" || name == "std::env::get" {
+                if c != 1 { panic("env::get expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "str");
+            } else if name == "env_set" || name == "std::env::set" {
+                if c != 2 { panic("env::set expects two arguments"); }
+                take_type(stack, "any");
+                take_type(stack, "str");
+                push(stack, "unit");
+            } else if name == "env_all" || name == "std::env::all" {
+                if c != 0 { panic("env::all takes no arguments"); }
+                push(stack, "map:str");
             } else { panic("integer backend does not support call " + name); }
         }
         else if op == 28 {
@@ -3416,6 +3430,50 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
 }
 
 // 从入口沿调用关系推断单态签名。递归调用的返回类型由函数体返回路径收敛。
+// 函数形参合并：不同具体类型统一拓宽为动态 any。
+fn merge_dynamic_types(left: str, right: str) -> str {
+    let a = base_type(left);
+    let b = base_type(right);
+    if a == "" { return b; }
+    if b == "" { return a; }
+    if a == b { return a; }
+    return "any";
+}
+
+fn any_tag_for(kind: str) -> int {
+    if kind == "int" { return 0; }
+    if kind == "bool" { return 1; }
+    if kind == "str" { return 2; }
+    if kind == "bytes" { return 3; }
+    if is_list_type(kind) { return 4; }
+    if is_map_type(kind) { return 5; }
+    return 6;
+}
+
+fn signature_param_types(signatures: map, id: int) -> list {
+    let sig = get(signatures, str(id));
+    let encoding = get(sig, "params");
+    let items = split(encoding, "|");
+    if encoding == "" { pop(items); }
+    return items;
+}
+
+fn declared_param_types(program: map, id: int) -> list {
+    if !has(program, "sema_funcs") { return []; }
+    let fname = get(get(get(program, "funcs"), id), "name");
+    let sema = get(program, "sema_funcs");
+    if !has(sema, fname) { return []; }
+    let desc = get(get(sema, fname), "params_desc");
+    let out = [];
+    var i = 0;
+    while i < len(desc) {
+        let parts = split(get(desc, i), ": ");
+        push(out, get(parts, 1));
+        i = i + 1;
+    }
+    return out;
+}
+
 fn infer_types(program: map, id: int, global_types: map, signatures: map, param_encoding: str) -> str {
     let param_types = split(param_encoding, "|");
     if param_encoding == "" { pop(param_types); }
@@ -3426,10 +3484,30 @@ fn infer_types(program: map, id: int, global_types: map, signatures: map, param_
         let existing_params = split(existing_encoding, "|");
         if existing_encoding == "" { pop(existing_params); }
         if existing_encoding != param_encoding {
-            merge_context = "function signature " + key;
-            let after_merge = merge_type_tables(existing_params, param_types);
-            merge_context = "normal";
-            set(existing, "params", join(after_merge, "|"));
+            if len(existing_params) != len(param_types) {
+                panic("function signature parameter count mismatch");
+            }
+            let after_merge = [];
+            let declared = declared_param_types(program, id);
+            var mi = 0;
+            while mi < len(existing_params) {
+                if mi < len(declared) && get(declared, mi) == "any" {
+                    push(after_merge, "any");
+                } else {
+                    push(after_merge, merge_types(get(existing_params, mi), get(param_types, mi)));
+                }
+                mi = mi + 1;
+            }
+            let merged_encoding = join(after_merge, "|");
+            set(existing, "params", merged_encoding);
+            if get(existing, "state") == 2 && merged_encoding != existing_encoding {
+                set(existing, "state", 1);
+                let rerun = analyze_function(program, id, global_types, signatures, after_merge);
+                set(existing, "analysis", rerun);
+                let rerun_return = base_type(get(rerun, "return"));
+                if !starts_with(rerun_return, "@") { set(existing, "return", rerun_return); }
+                set(existing, "state", 2);
+            }
         }
         if get(existing, "state") == 1 {
             set(existing, "recursive", true);
@@ -3712,7 +3790,22 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
             else if op == 27 {
                 let name = get(get(consts, b), "text");
                 if has(index_table, name) {
-                    add_relocation(relocations, emit_branch(code, [232]), get(index_table, name));
+                    let target = get(index_table, name);
+                    let call_types = normalize_stack(get(reachable, str(pc)));
+                    let formal_types = signature_param_types(signatures, target);
+                    var box_index = c;
+                    while box_index > 0 {
+                        box_index = box_index - 1;
+                        let actual_kind = get(call_types, len(call_types) - c + box_index);
+                        if get(formal_types, box_index) == "any" && actual_kind != "any" {
+                            push(code, 88);                       // 弹出实参
+                            emit_bytes(code, [72, 199, 193]);     // mov rcx, 标签
+                            write_integer(code, any_tag_for(actual_kind), 4);
+                            add_relocation(relocations, emit_branch(code, [232]), -72);
+                            push(code, 80);                       // 压回装箱后的 any
+                        }
+                    }
+                    add_relocation(relocations, emit_branch(code, [232]), target);
                     emit_bytes(code, [72, 129, 196]);
                     write_integer(code, c * 8, 4); // 调用者清理参数
                     push(code, 80);
@@ -3929,26 +4022,35 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 } else if name == "type_of" || name == "std::core::type_of" {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
                     let original_kind = get(type_stack, len(type_stack) - 1);
-                    if starts_with(original_kind, "@") { panic("native argument type for type_of is not determined: " + original_kind); }
-                    var text = original_kind;
-                    if is_map_type(original_kind) { text = "map"; }
-                    else if is_list_type(original_kind) { text = "list"; }
-                    let consts = get(program, "consts");
-                    var index_table = -1;
-                    var i = 0;
-                    while i < len(consts) {
-                        let item = get(consts, i);
-                        if get(item, "tag") == 2 && get(item, "text") == text { index_table = i; break; }
-                        i = i + 1;
+                    if original_kind == "any" {
+                        push(code, 88);
+                        add_relocation(relocations, emit_branch(code, [232]), -74);
+                        push(code, 80);
+                    } else {
+                        if starts_with(original_kind, "@") { panic("native argument type for type_of is not determined: " + original_kind); }
+                        var text = original_kind;
+                        if is_map_type(original_kind) { text = "map"; }
+                        else if is_list_type(original_kind) { text = "list"; }
+                        let consts = get(program, "consts");
+                        var index_table = -1;
+                        var i = 0;
+                        while i < len(consts) {
+                            let item = get(consts, i);
+                            if get(item, "tag") == 2 && get(item, "text") == text { index_table = i; break; }
+                            i = i + 1;
+                        }
+                        if index_table < 0 { panic("type_of result constant does not exist: " + text); }
+                        push(string_relocations, [emit_branch(code, [72, 141, 5]), index_table]);
+                        push(code, 80);
                     }
-                    if index_table < 0 { panic("type_of result constant does not exist: " + text); }
-                    push(string_relocations, [emit_branch(code, [72, 141, 5]), index_table]);
-                    push(code, 80);
                 } else if name == "print" || name == "std::io::print" {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
                     let kind = get(type_stack, len(type_stack) - 1);
                     push(code, 88);
-                    if kind == "str" { add_relocation(relocations, emit_branch(code, [232]), -55); }
+                    if kind == "any" {
+                        add_relocation(relocations, emit_branch(code, [232]), -73);
+                        add_relocation(relocations, emit_branch(code, [232]), -55);
+                    } else if kind == "str" { add_relocation(relocations, emit_branch(code, [232]), -55); }
                     else if kind == "bool" {
                         add_relocation(relocations, emit_branch(code, [232]), -8);
                         add_relocation(relocations, emit_branch(code, [232]), -55);
@@ -3985,6 +4087,10 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -59);
                     emit_bytes(code, [49, 192, 80]);
+                } else if name == "std::time::format_utc" || name == "format_utc" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -71);
+                    push(code, 80);
                 } else if name == "input" || name == "std::io::input" {
                     if c == 1 {
                         push(code, 88);
@@ -4024,14 +4130,19 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     push(code, 88);
                     let type_stack = normalize_stack(get(reachable, str(pc)));
                     let kind = get(type_stack, len(type_stack) - 1);
-                    if is_list_type(kind) || kind == "bytes" { emit_bytes(code, [72, 139, 0]); }
+                    if kind == "any" { add_relocation(relocations, emit_branch(code, [232]), -75); }
+                    else if is_list_type(kind) || kind == "bytes" { emit_bytes(code, [72, 139, 0]); }
                     else if is_map_type(kind) { emit_bytes(code, [72, 139, 0, 72, 209, 232]); }
                     else { add_relocation(relocations, emit_branch(code, [232]), -6); }
                     push(code, 80);
                 } else if name == "str" || name == "std::core::to_str" {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
                     let kind = get(type_stack, len(type_stack) - 1);
-                    if kind != "str" {
+                    if kind == "any" {
+                        push(code, 88);
+                        add_relocation(relocations, emit_branch(code, [232]), -73);
+                        push(code, 80);
+                    } else if kind != "str" {
                         push(code, 88);
                         if kind == "int" { add_relocation(relocations, emit_branch(code, [232]), -4); }
                         else { add_relocation(relocations, emit_branch(code, [232]), -8); }
@@ -4110,11 +4221,35 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     emit_bytes(code, [76, 137, 233, 76, 137, 235, 72, 137, 200]); // rcx=r13; r13=rdx; rax=rcx
                     emit_bytes(code, [72, 129, 196, 0, 16, 0, 0]);        // add rsp, 4096
                     push(code, 80);
+                } else if name == "env_get" || name == "std::env::get" {
+                    push(code, 88);                                   // pop rax（name）
+                    add_relocation(relocations, emit_branch(code, [232]), -68);
+                    push(code, 80);                                   // push 结果
+                } else if name == "env_set" || name == "std::env::set" {
+                    let type_stack = normalize_stack(get(reachable, str(pc)));
+                    let value_kind = get(type_stack, len(type_stack) - 1);
+                    emit_bytes(code, [89, 88]);                       // pop rcx（value）；pop rax（name）
+                    if value_kind != "str" {
+                        push(code, 80);                               // 保存 name
+                        emit_bytes(code, [72, 137, 200]);             // mov rax, rcx（value）
+                        if value_kind == "int" { add_relocation(relocations, emit_branch(code, [232]), -4); }
+                        else { add_relocation(relocations, emit_branch(code, [232]), -8); }
+                        emit_bytes(code, [72, 137, 193]);             // mov rcx, rax
+                        push(code, 88);                               // 恢复 name -> rax
+                    }
+                    add_relocation(relocations, emit_branch(code, [232]), -69);
+                    emit_bytes(code, [49, 192, 80]);                  // push unit
+                } else if name == "env_all" || name == "std::env::all" {
+                    add_relocation(relocations, emit_branch(code, [232]), -70);
+                    push(code, 80);
                 } else {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
                     let kind = get(type_stack, len(type_stack) - 1);
                     push(code, 88);
-                    if kind == "bool" {
+                    if kind == "any" {
+                        add_relocation(relocations, emit_branch(code, [232]), -73);
+                        add_relocation(relocations, emit_branch(code, [232]), -3);
+                    } else if kind == "bool" {
                         add_relocation(relocations, emit_branch(code, [232]), -8);
                         add_relocation(relocations, emit_branch(code, [232]), -3);
                     } else if kind == "str" { add_relocation(relocations, emit_branch(code, [232]), -3); }
@@ -4122,7 +4257,18 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     emit_bytes(code, [49, 192, 80]);
                 }
             }
-            else if op == 28 { emit_bytes(code, [88, 201, 195]); } // pop rax，leave，ret
+            else if op == 28 {
+                let type_stack = normalize_stack(get(reachable, str(pc)));
+                let return_kind = get(type_stack, len(type_stack) - 1);
+                let sig_return = get(get(signatures, str(id)), "return");
+                emit_bytes(code, [88]);                                   // pop rax
+                if sig_return == "any" && return_kind != "any" {
+                    emit_bytes(code, [72, 199, 193]);                     // mov rcx, 标签
+                    write_integer(code, any_tag_for(return_kind), 4);
+                    add_relocation(relocations, emit_branch(code, [232]), -72);
+                }
+                emit_bytes(code, [201, 195]);                              // leave; ret
+            }
             else if op == 31 { emit_bytes(code, [106, 1]); }
             else if op == 32 || op == 33 { emit_bytes(code, [106, 0]); }
             else { panic("unemitted opcode"); }
@@ -4182,9 +4328,11 @@ fn initialize_heap(code: bytes, relocations: list, global_count: int) -> unit {
     add_relocation(relocations, emit_branch(code, [15, 131]), -2);
     emit_bytes(code, [73, 137, 197, 77, 141, 181, 0, 0, 0, 16]);
     emit_bytes(code, [73, 137, 199, 73, 129, 197]); // r15 保存全局槽起点
-    write_integer(code, (global_count + 1) * 8, 4);
+    write_integer(code, (global_count + 2) * 8, 4);
     emit_bytes(code, [77, 137, 167]); // mov [r15+disp32],r12
     write_integer(code, global_count * 8, 4);
+    emit_bytes(code, [49, 192, 73, 137, 135]); // 环境覆盖表槽清零
+    write_integer(code, (global_count + 1) * 8, 4);
 }
 
 fn emit_integer_to_string(code: bytes, relocations: list) -> unit {
@@ -4712,6 +4860,236 @@ fn emit_args(code: bytes, relocations: list, global_count: int) -> unit {
     emit_bytes(code, [76, 137, 224, 195]);
 }
 
+// env::get(name)：先查覆盖表，再扫描初始栈 envp；未找到返回空串。
+fn emit_env_get(code: bytes, relocations: list, global_count: int) -> unit {
+    emit_bytes(code, [73, 137, 193]);                                // mov r9, rax       name 对象
+    emit_bytes(code, [73, 139, 151]); write_integer(code, (global_count + 1) * 8, 4); // rdx = 覆盖表头
+    let override_loop = len(code);
+    emit_bytes(code, [72, 133, 210]);                                // test rdx, rdx
+    let envp_fallback = emit_branch(code, [15, 132]);                // jz envp
+    emit_bytes(code, [73, 137, 211]);                                // mov r11, rdx
+    emit_bytes(code, [73, 139, 67, 8]);                              // mov rax, [r11+8]
+    emit_bytes(code, [76, 137, 201]);                                // mov rcx, r9
+    add_relocation(relocations, emit_branch(code, [232]), -7);
+    emit_bytes(code, [133, 192]);                                    // test eax, eax
+    let override_found = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 139, 19]);                                 // mov rdx, [r11]
+    let override_next = emit_branch(code, [233]);
+    patch_branch(code, override_next, override_loop);
+    let override_hit = len(code);
+    patch_branch(code, override_found, override_hit);
+    emit_bytes(code, [73, 139, 67, 16]);                             // mov rax, [r11+16]
+    emit_bytes(code, [195]);
+    let envp_start = len(code);
+    patch_branch(code, envp_fallback, envp_start);
+    emit_bytes(code, [76, 137, 200]);                                // mov rax, r9
+    emit_bytes(code, [72, 139, 8]);                                  // mov rcx, [rax]      name_len
+    emit_bytes(code, [76, 141, 80, 8]);                              // lea r10, [rax+8]    name bytes
+    emit_bytes(code, [73, 139, 159]); write_integer(code, global_count * 8, 4); // mov rbx, [r15+off]
+    emit_bytes(code, [72, 139, 19]);                                 // mov rdx, [rbx]      argc
+    emit_bytes(code, [72, 141, 92, 211, 16]);                        // lea rbx, [rbx+rdx*8+16]  envp
+    let entry_loop = len(code);
+    emit_bytes(code, [72, 139, 51, 72, 133, 246]);                   // mov rsi,[rbx]; test rsi,rsi
+    let not_found_jump = emit_branch(code, [15, 132]);               // jz not_found
+    emit_bytes(code, [69, 49, 192]);                                 // xor r8d, r8d
+    let cmp_loop = len(code);
+    emit_bytes(code, [76, 57, 193]);                                 // cmp r8, rcx
+    let prefix_jump = emit_branch(code, [15, 132]);                  // je prefix_end
+    emit_bytes(code, [66, 138, 4, 6]);                               // mov al, [rsi+r8]
+    emit_bytes(code, [67, 138, 20, 2]);                              // mov dl, [r10+r8]
+    emit_bytes(code, [56, 208]);                                     // cmp al, dl
+    let mismatch_jump = emit_branch(code, [15, 133]);                // jne next_entry
+    emit_bytes(code, [73, 255, 192]);                                // inc r8
+    let back_cmp = emit_branch(code, [233]);
+    patch_branch(code, back_cmp, cmp_loop);
+    let next_entry = len(code);
+    patch_branch(code, mismatch_jump, next_entry);
+    emit_bytes(code, [72, 131, 195, 8]);                             // add rbx, 8
+    let back_entry = emit_branch(code, [233]);
+    patch_branch(code, back_entry, entry_loop);
+    let prefix_end = len(code);
+    patch_branch(code, prefix_jump, prefix_end);
+    emit_bytes(code, [138, 4, 14, 60, 61]);                          // mov al,[rsi+rcx]; cmp al,'='
+    let not_eq_jump = emit_branch(code, [15, 133]);                  // jne next_entry
+    patch_branch(code, not_eq_jump, next_entry);
+    emit_bytes(code, [72, 141, 116, 14, 1]);                         // lea rsi, [rsi+rcx+1]
+    emit_bytes(code, [49, 210]);                                     // xor edx, edx
+    let len_loop = len(code);
+    emit_bytes(code, [138, 4, 22, 132, 192]);                        // mov al,[rsi+rdx]; test al,al
+    let len_done = emit_branch(code, [15, 132]);                     // jz len_done
+    emit_bytes(code, [72, 255, 194]);                                // inc rdx
+    let len_back = emit_branch(code, [233]);
+    patch_branch(code, len_back, len_loop);
+    let after_len = len(code);
+    patch_branch(code, len_done, after_len);
+    emit_bytes(code, [72, 141, 74, 8]);                              // lea rcx, [rdx+8]
+    emit_bytes(code, [77, 141, 93, 0, 73, 1, 203]);                  // lea r11,[r13]; add r11,rcx
+    emit_bytes(code, [77, 57, 243]);                                 // cmp r11, r14
+    let oom = emit_branch(code, [15, 135]);                          // ja fail
+    add_relocation(relocations, oom, -2);
+    emit_bytes(code, [73, 137, 85, 0]);                              // mov [r13], rdx
+    emit_bytes(code, [49, 255]);                                     // xor edi, edi
+    let copy_loop = len(code);
+    emit_bytes(code, [72, 57, 215]);                                 // cmp rdi, rdx
+    let copy_done = emit_branch(code, [15, 131]);                    // jae copy_done
+    emit_bytes(code, [138, 4, 62]);                               // mov al, [rsi+rdi]
+    emit_bytes(code, [65, 136, 68, 61, 8]);                          // mov [r13+rdi+8], al
+    emit_bytes(code, [72, 255, 199]);                                // inc rdi
+    let copy_back = emit_branch(code, [233]);
+    patch_branch(code, copy_back, copy_loop);
+    let after_copy = len(code);
+    patch_branch(code, copy_done, after_copy);
+    emit_bytes(code, [76, 137, 232, 77, 137, 221, 195]);             // mov rax,r13; mov r13,r11; ret
+    let empty_entry = len(code);
+    patch_branch(code, not_found_jump, empty_entry);
+    emit_bytes(code, [73, 141, 77, 8]);                              // lea rcx, [r13+8]
+    emit_bytes(code, [76, 137, 232]);                                // mov rax, r13
+    emit_bytes(code, [76, 57, 241]);                                 // cmp rcx, r14
+    let oom2 = emit_branch(code, [15, 135]);
+    add_relocation(relocations, oom2, -2);
+    emit_bytes(code, [73, 199, 69, 0, 0, 0, 0, 0]);                  // mov qword [r13], 0
+    emit_bytes(code, [73, 137, 205]);                                // mov r13, rcx
+    emit_bytes(code, [195]);                                         // ret
+}
+
+// env::set(name, value)：覆盖已有变量，或在覆盖表头部新增记录。
+fn emit_env_set(code: bytes, relocations: list, global_count: int) -> unit {
+    emit_bytes(code, [73, 137, 194]);                                // mov r10, rax      name
+    emit_bytes(code, [73, 137, 203]);                                // mov r11, rcx      value
+    emit_bytes(code, [73, 139, 151]); write_integer(code, (global_count + 1) * 8, 4); // rdx = 表头
+    let scan = len(code);
+    emit_bytes(code, [72, 133, 210]);                                // test rdx, rdx
+    let create = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 137, 209]);                                // mov r9, rdx
+    emit_bytes(code, [72, 139, 66, 8]);                              // mov rax, [rdx+8]
+    emit_bytes(code, [76, 137, 209]);                                // mov rcx, r10
+    add_relocation(relocations, emit_branch(code, [232]), -7);
+    emit_bytes(code, [133, 192]);                                    // test eax, eax
+    let found = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 139, 17]);                                 // mov rdx, [r9]
+    let next = emit_branch(code, [233]);
+    patch_branch(code, next, scan);
+    let found_at = len(code);
+    patch_branch(code, found, found_at);
+    emit_bytes(code, [77, 137, 89, 16]);                             // mov [r9+16], r11
+    emit_bytes(code, [195]);
+    let create_at = len(code);
+    patch_branch(code, create, create_at);
+    emit_bytes(code, [76, 137, 234]);                                // mov rdx, r13
+    emit_bytes(code, [77, 141, 69, 24]);                             // lea r8, [r13+24]
+    emit_bytes(code, [77, 57, 240]);                                 // cmp r8, r14
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 139, 143]); write_integer(code, (global_count + 1) * 8, 4); // r9 = 旧表头
+    emit_bytes(code, [77, 137, 77, 0]);                              // [r13] = r9
+    emit_bytes(code, [77, 137, 85, 8]);                              // [r13+8] = r10
+    emit_bytes(code, [77, 137, 93, 16]);                             // [r13+16] = r11
+    emit_bytes(code, [77, 137, 175]); write_integer(code, (global_count + 1) * 8, 4); // 表头 = r13
+    emit_bytes(code, [77, 137, 197]);                                // mov r13, r8
+    emit_bytes(code, [195]);
+}
+
+// env::all()：从 envp 构造映射，再叠加覆盖表中的最新值。
+fn emit_env_all(code: bytes, relocations: list, global_count: int) -> unit {
+    emit_bytes(code, [49, 192]);                                     // xor eax, eax
+    add_relocation(relocations, emit_branch(code, [232]), -11);      // new_list(0)
+    push(code, 80);                                                  // 保存映射
+    emit_bytes(code, [73, 139, 159]); write_integer(code, global_count * 8, 4); // rbx = 初始栈
+    emit_bytes(code, [72, 139, 19]);                                 // rdx = argc
+    emit_bytes(code, [72, 141, 92, 211, 16]);                        // rbx = envp
+    push(code, 83);                                                  // 保存 envp 游标
+    let envp_loop = len(code);
+    emit_bytes(code, [72, 139, 28, 36, 72, 139, 51, 72, 133, 246]); // rbx=[rsp]; rsi=*rbx; test
+    let overrides = emit_branch(code, [15, 132]);
+    emit_bytes(code, [49, 201]);                                     // xor ecx, ecx
+    let scan = len(code);
+    emit_bytes(code, [138, 4, 14]);                                  // mov al, [rsi+rcx]
+    emit_bytes(code, [132, 192]);                                    // test al, al
+    let no_eq = emit_branch(code, [15, 132]);
+    emit_bytes(code, [60, 61]);                                      // cmp al, '='
+    let has_eq = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 255, 193]);                                // inc rcx
+    let scan_back = emit_branch(code, [233]);
+    patch_branch(code, scan_back, scan);
+    let has_eq_at = len(code);
+    patch_branch(code, has_eq, has_eq_at);
+    emit_bytes(code, [72, 141, 124, 14, 1]);                         // lea rdi, [rsi+rcx+1]
+    let value_scan = emit_branch(code, [233]);
+    let no_eq_at = len(code);
+    patch_branch(code, no_eq, no_eq_at);
+    emit_bytes(code, [72, 141, 60, 14]);                             // lea rdi, [rsi+rcx]
+    let value_scan_at = len(code);
+    patch_branch(code, value_scan, value_scan_at);
+    emit_bytes(code, [69, 49, 201]);                                 // xor r9d, r9d
+    let vlen = len(code);
+    emit_bytes(code, [66, 138, 4, 15]);                              // mov al, [rdi+r9]
+    emit_bytes(code, [132, 192]);                                    // test al, al
+    let vlen_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 255, 193]);                                // inc r9
+    let vlen_back = emit_branch(code, [233]);
+    patch_branch(code, vlen_back, vlen);
+    patch_branch(code, vlen_done, len(code));
+    emit_bytes(code, [72, 137, 250]);                                // mov rdx, rdi（保存 value 指针）
+    emit_bytes(code, [77, 137, 234]);                                // mov r10, r13
+    emit_bytes(code, [73, 1, 202]);                                  // add r10, rcx（key 长度）
+    emit_bytes(code, [73, 131, 194, 8]);                             // add r10, 8
+    emit_bytes(code, [77, 57, 242]);                                 // cmp r10, r14
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [73, 137, 77, 0]);                              // [r13] = key_len
+    emit_bytes(code, [49, 255]);                                     // xor edi, edi
+    let key_copy = len(code);
+    emit_bytes(code, [72, 57, 207]);                                 // cmp rdi, rcx
+    let key_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [138, 4, 62]);                                  // mov al, [rsi+rdi]
+    emit_bytes(code, [65, 136, 68, 61, 8]);                          // [r13+rdi+8] = al
+    emit_bytes(code, [72, 255, 199]);                                // inc rdi
+    let key_back = emit_branch(code, [233]);
+    patch_branch(code, key_back, key_copy);
+    patch_branch(code, key_done, len(code));
+    emit_bytes(code, [77, 137, 232]);                                // mov r8, r13
+    emit_bytes(code, [77, 137, 213]);                                // mov r13, r10
+    emit_bytes(code, [77, 137, 234]);                                // mov r10, r13
+    emit_bytes(code, [77, 1, 202]);                                  // add r10, r9
+    emit_bytes(code, [73, 131, 194, 8]);                             // add r10, 8
+    emit_bytes(code, [77, 57, 242]);                                 // cmp r10, r14
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 137, 77, 0]);                              // [r13] = value_len
+    emit_bytes(code, [72, 137, 214]);                                // mov rsi, rdx（value 字节源）
+    emit_bytes(code, [49, 201]);                                     // xor ecx, ecx
+    let value_copy = len(code);
+    emit_bytes(code, [76, 57, 201]);                                 // cmp rcx, r9
+    let value_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [138, 4, 14]);                                  // mov al, [rsi+rcx]
+    emit_bytes(code, [65, 136, 68, 13, 8]);                          // [r13+rcx+8] = al
+    emit_bytes(code, [72, 255, 193]);                                // inc rcx
+    let value_back = emit_branch(code, [233]);
+    patch_branch(code, value_back, value_copy);
+    patch_branch(code, value_done, len(code));
+    emit_bytes(code, [76, 137, 234]);                                // mov rdx, r13
+    emit_bytes(code, [77, 137, 213]);                                // mov r13, r10
+    emit_bytes(code, [72, 139, 68, 36, 8]);                          // mov rax, [rsp+8]（映射）
+    emit_bytes(code, [76, 137, 193]);                                // mov rcx, r8
+    add_relocation(relocations, emit_branch(code, [232]), -16);
+    emit_bytes(code, [72, 131, 4, 36, 8]);                           // add qword [rsp], 8（envp 前进）
+    let envp_back = emit_branch(code, [233]);
+    patch_branch(code, envp_back, envp_loop);
+    let override_at = len(code);
+    patch_branch(code, overrides, override_at);
+    emit_bytes(code, [91]);                                          // pop rbx（envp 游标）
+    emit_bytes(code, [73, 139, 159]); write_integer(code, (global_count + 1) * 8, 4);
+    let override_loop = len(code);
+    emit_bytes(code, [72, 133, 219]);                                // test rbx, rbx
+    let done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 139, 4, 36]);                              // mov rax, [rsp]（映射）
+    emit_bytes(code, [72, 139, 75, 8]);                              // mov rcx, [rbx+8]
+    emit_bytes(code, [72, 139, 83, 16]);                             // mov rdx, [rbx+16]
+    add_relocation(relocations, emit_branch(code, [232]), -16);
+    emit_bytes(code, [72, 139, 27]);                                 // mov rbx, [rbx]
+    let override_back = emit_branch(code, [233]);
+    patch_branch(code, override_back, override_loop);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [88, 195]);                                     // pop rax; ret
+}
+
 fn emit_file_operations(code: bytes, relocations: list) -> list {
     let entry = [];
     push(entry, len(code)); // 将字节列表复制到连续区域
@@ -5172,6 +5550,265 @@ fn emit_now_sec(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 139, 4, 36, 72, 131, 196, 16, 195]);
 }
 
+// 将栈槽中的两位数（0..99）格式化到输出缓冲区。
+fn emit_utc_two_digits(code: bytes, src_disp: int, dst_disp: int) -> unit {
+    emit_bytes(code, [72, 139, 68, 36, src_disp]);                   // mov rax, [rsp+src]
+    emit_bytes(code, [72, 199, 193, 10, 0, 0, 0]);                   // mov rcx, 10
+    emit_bytes(code, [49, 210, 72, 247, 241]);                       // xor edx,edx; div rcx
+    emit_bytes(code, [4, 48]);                                       // add al, '0'
+    emit_bytes(code, [136, 132, 36, dst_disp, 0, 0, 0]);             // mov [rsp+dst], al
+    emit_bytes(code, [128, 194, 48]);                                // add dl, '0'
+    emit_bytes(code, [136, 148, 36, dst_disp + 1, 0, 0, 0]);         // mov [rsp+dst+1], dl
+}
+
+// UTC 时间格式化，输出 YYYY-MM-DDTHH:MM:SSZ。
+fn emit_format_utc(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 129, 236, 192, 0, 0, 0]);                  // sub rsp, 192
+    emit_bytes(code, [72, 199, 193, 0, 92, 38, 5]);                  // mov rcx, 86400000
+    emit_bytes(code, [72, 153, 72, 247, 249]);                       // cqo; idiv rcx
+    emit_bytes(code, [72, 133, 210]);                                // test rdx,rdx
+    let rem_fixed = emit_branch(code, [15, 137]);                    // jns
+    emit_bytes(code, [72, 1, 202, 72, 255, 200]);                    // add rdx,rcx; dec rax
+    patch_branch(code, rem_fixed, len(code));
+    emit_bytes(code, [72, 137, 4, 36]);                              // [rsp] = days
+    emit_bytes(code, [72, 137, 84, 36, 8]);                          // [rsp+8] = sod
+    emit_bytes(code, [72, 139, 68, 36, 8]);                          // rax = sod
+    emit_bytes(code, [49, 210]);                                     // xor edx,edx
+    emit_bytes(code, [72, 199, 193, 128, 238, 54, 0]);               // rcx = 3600000
+    emit_bytes(code, [72, 247, 241, 72, 137, 68, 36, 16]);           // div; hour
+    emit_bytes(code, [72, 137, 208]);                                // rax = remainder
+    emit_bytes(code, [49, 210, 72, 199, 193, 96, 234, 0, 0]);        // xor; rcx=60000
+    emit_bytes(code, [72, 247, 241, 72, 137, 68, 36, 24]);           // div; minute
+    emit_bytes(code, [72, 137, 208]);                                // rax = remainder
+    emit_bytes(code, [49, 210, 72, 199, 193, 232, 3, 0, 0]);         // xor; rcx=1000
+    emit_bytes(code, [72, 247, 241, 72, 137, 68, 36, 32]);           // div; second
+
+    emit_bytes(code, [76, 139, 4, 36]);                              // r8 = days
+    emit_bytes(code, [73, 129, 192, 108, 250, 10, 0]);               // add r8, 719468
+    emit_bytes(code, [77, 133, 192]);                                // test r8,r8
+    let z_non_negative = emit_branch(code, [15, 137]);
+    emit_bytes(code, [73, 129, 232, 176, 58, 2, 0]);                 // sub r8, 146096
+    patch_branch(code, z_non_negative, len(code));
+    emit_bytes(code, [76, 137, 192]);                                // rax = z
+    emit_bytes(code, [72, 153]);                                     // cqo
+    emit_bytes(code, [72, 199, 193, 177, 58, 2, 0]);                 // rcx=146097
+    emit_bytes(code, [72, 247, 249]);                                // idiv rcx
+    emit_bytes(code, [72, 137, 68, 36, 48]);                         // era
+    emit_bytes(code, [72, 15, 175, 193]);                            // imul rax,rcx
+    emit_bytes(code, [77, 137, 193]);                                // r9 = z
+    emit_bytes(code, [73, 41, 193]);                                 // sub r9, rax
+    emit_bytes(code, [76, 137, 76, 36, 56]);                         // [rsp+56] = doe
+
+    emit_bytes(code, [76, 137, 200]);                                // rax = doe
+    emit_bytes(code, [49, 210, 72, 199, 193, 180, 5, 0, 0]);         // rcx=1460
+    emit_bytes(code, [72, 247, 241, 72, 137, 68, 36, 112]);          // [112] = doe/1460
+    emit_bytes(code, [76, 137, 200]);                                // rax = doe
+    emit_bytes(code, [49, 210, 72, 199, 193, 172, 142, 0, 0]);       // rcx=36524
+    emit_bytes(code, [72, 247, 241, 72, 1, 68, 36, 112]);            // [112] += doe/36524
+    emit_bytes(code, [76, 137, 200]);                                // rax = doe
+    emit_bytes(code, [49, 210, 72, 199, 193, 176, 58, 2, 0]);        // rcx=146096
+    emit_bytes(code, [72, 247, 241, 72, 41, 68, 36, 112]);           // [112] -= doe/146096
+    emit_bytes(code, [76, 137, 200]);                                // rax = doe
+    emit_bytes(code, [72, 43, 68, 36, 112]);                         // rax -= [112]
+    emit_bytes(code, [72, 199, 193, 109, 1, 0, 0]);                  // rcx=365
+    emit_bytes(code, [49, 210, 72, 247, 241]);                       // div rcx
+    emit_bytes(code, [72, 137, 68, 36, 64]);                         // [64] = yoe
+
+    emit_bytes(code, [72, 139, 68, 36, 48]);                         // rax = era
+    emit_bytes(code, [72, 199, 193, 144, 1, 0, 0]);                  // rcx=400
+    emit_bytes(code, [72, 15, 175, 193]);                            // imul rax,rcx
+    emit_bytes(code, [72, 3, 68, 36, 64]);                           // add rax,[64]
+    emit_bytes(code, [72, 137, 68, 36, 72]);                         // [72] = y
+
+    emit_bytes(code, [72, 139, 68, 36, 64]);                         // rax = yoe
+    emit_bytes(code, [72, 199, 193, 109, 1, 0, 0]);                  // rcx=365
+    emit_bytes(code, [72, 15, 175, 193, 72, 137, 68, 36, 112]);      // [112] = 365*yoe
+    emit_bytes(code, [72, 139, 68, 36, 64]);                         // yoe
+    emit_bytes(code, [49, 210, 72, 199, 193, 4, 0, 0, 0]);           // rcx=4
+    emit_bytes(code, [72, 247, 241, 72, 1, 68, 36, 112]);            // [112] += yoe/4
+    emit_bytes(code, [72, 139, 68, 36, 64]);                         // yoe
+    emit_bytes(code, [49, 210, 72, 199, 193, 100, 0, 0, 0]);         // rcx=100
+    emit_bytes(code, [72, 247, 241, 72, 41, 68, 36, 112]);           // [112] -= yoe/100
+    emit_bytes(code, [72, 139, 68, 36, 56]);                         // rax = doe
+    emit_bytes(code, [72, 43, 68, 36, 112]);                         // rax -= [112]
+    emit_bytes(code, [72, 137, 68, 36, 80]);                         // [80] = doy
+
+    emit_bytes(code, [72, 139, 68, 36, 80]);                         // doy
+    emit_bytes(code, [72, 199, 193, 5, 0, 0, 0]);                    // rcx=5
+    emit_bytes(code, [72, 15, 175, 193, 72, 131, 192, 2]);           // imul; add 2
+    emit_bytes(code, [72, 199, 193, 153, 0, 0, 0]);                  // rcx=153
+    emit_bytes(code, [49, 210, 72, 247, 241]);                       // div
+    emit_bytes(code, [72, 137, 68, 36, 88]);                         // [88] = mp
+
+    emit_bytes(code, [72, 139, 68, 36, 88]);                         // mp
+    emit_bytes(code, [72, 199, 193, 153, 0, 0, 0]);                  // rcx=153
+    emit_bytes(code, [72, 15, 175, 193, 72, 131, 192, 2]);           // imul; add 2
+    emit_bytes(code, [72, 199, 193, 5, 0, 0, 0]);                    // rcx=5
+    emit_bytes(code, [49, 210, 72, 247, 241]);                       // div
+    emit_bytes(code, [72, 139, 76, 36, 80]);                         // rcx = doy
+    emit_bytes(code, [72, 41, 193, 72, 255, 193]);                   // sub rcx,rax; inc rcx
+    emit_bytes(code, [72, 137, 76, 36, 96]);                         // [96] = d
+
+    emit_bytes(code, [72, 139, 68, 36, 88]);                         // mp
+    emit_bytes(code, [72, 131, 248, 10]);                            // cmp rax,10
+    let mp_small = emit_branch(code, [15, 140]);                     // jl
+    emit_bytes(code, [72, 131, 232, 9]);                             // sub rax,9
+    let m_ready = emit_branch(code, [233]);
+    patch_branch(code, mp_small, len(code));
+    emit_bytes(code, [72, 131, 192, 3]);                             // add rax,3
+    patch_branch(code, m_ready, len(code));
+    emit_bytes(code, [72, 137, 68, 36, 104]);                        // [104] = m
+    emit_bytes(code, [72, 131, 248, 2]);                             // cmp rax,2
+    let no_year_add = emit_branch(code, [15, 143]);                  // jg
+    emit_bytes(code, [72, 131, 68, 36, 72, 1]);                      // add qword [rsp+72],1
+    patch_branch(code, no_year_add, len(code));
+
+    emit_bytes(code, [72, 139, 68, 36, 72]);                         // year
+    emit_bytes(code, [72, 199, 193, 232, 3, 0, 0]);                  // rcx=1000
+    emit_bytes(code, [49, 210, 72, 247, 241]);                       // div
+    emit_bytes(code, [4, 48, 136, 132, 36, 128, 0, 0, 0]);           // digit 0
+    emit_bytes(code, [72, 137, 208]);                                // rax = rem
+    emit_bytes(code, [72, 199, 193, 100, 0, 0, 0]);                  // rcx=100
+    emit_bytes(code, [49, 210, 72, 247, 241]);                       // div
+    emit_bytes(code, [4, 48, 136, 132, 36, 129, 0, 0, 0]);           // digit 1
+    emit_bytes(code, [72, 137, 208]);                                // rax = rem
+    emit_bytes(code, [72, 199, 193, 10, 0, 0, 0]);                   // rcx=10
+    emit_bytes(code, [49, 210, 72, 247, 241]);                       // div
+    emit_bytes(code, [4, 48, 136, 132, 36, 130, 0, 0, 0]);           // digit 2
+    emit_bytes(code, [128, 194, 48, 136, 148, 36, 131, 0, 0, 0]);    // digit 3
+    emit_bytes(code, [198, 132, 36, 132, 0, 0, 0, 45]);              // '-'
+    emit_utc_two_digits(code, 104, 133);
+    emit_bytes(code, [198, 132, 36, 135, 0, 0, 0, 45]);              // '-'
+    emit_utc_two_digits(code, 96, 136);
+    emit_bytes(code, [198, 132, 36, 138, 0, 0, 0, 84]);              // 'T'
+    emit_utc_two_digits(code, 16, 139);
+    emit_bytes(code, [198, 132, 36, 141, 0, 0, 0, 58]);              // ':'
+    emit_utc_two_digits(code, 24, 142);
+    emit_bytes(code, [198, 132, 36, 144, 0, 0, 0, 58]);              // ':'
+    emit_utc_two_digits(code, 32, 145);
+    emit_bytes(code, [198, 132, 36, 147, 0, 0, 0, 90]);              // 'Z'
+
+    emit_bytes(code, [77, 141, 93, 28]);                             // lea r11,[r13+28]
+    emit_bytes(code, [77, 57, 243]);                                 // cmp r11,r14
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [77, 137, 234]);                                // mov r10,r13
+    emit_bytes(code, [73, 199, 66, 0, 20, 0, 0, 0]);                 // mov qword [r10],20
+    emit_bytes(code, [73, 141, 125, 8]);                             // lea rdi,[r13+8]
+    emit_bytes(code, [72, 141, 180, 36, 128, 0, 0, 0]);              // lea rsi,[rsp+128]
+    emit_bytes(code, [72, 199, 193, 20, 0, 0, 0]);                   // mov rcx,20
+    emit_bytes(code, [243, 164]);                                    // rep movsb
+    emit_bytes(code, [77, 137, 221]);                                // mov r13,r11
+    emit_bytes(code, [76, 137, 208]);                                // mov rax,r10
+    emit_bytes(code, [72, 129, 196, 192, 0, 0, 0]);                  // add rsp,192
+    emit_bytes(code, [195]);
+}
+
+// 为动态 any 类型生成字符串对象并作为返回值。
+fn emit_any_literal(code: bytes, relocations: list, text: str) -> unit {
+    let body = bytes_of(text);
+    let total = 8 + len(body);
+    emit_bytes(code, [77, 141, 93, total]);                          // lea r11,[r13+8+len]
+    emit_bytes(code, [77, 57, 243]);                                 // cmp r11,r14
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);   // ja fail
+    emit_bytes(code, [73, 199, 69, 0]);                              // mov qword [r13],len
+    write_integer(code, len(body), 4);
+    var i = 0;
+    while i < len(body) {
+        emit_bytes(code, [65, 198, 69, 8 + i, get(body, i)]);        // [r13+8+i]=byte
+        i = i + 1;
+    }
+    emit_bytes(code, [76, 137, 232, 77, 137, 221, 195]);             // mov rax,r13; mov r13,r11; ret
+}
+
+// 动态 any：标签 0=int，1=bool，2=str，3=bytes，4=list，5=map，6=unit。
+fn emit_any_box(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [77, 141, 93, 16]);                             // lea r11,[r13+16]
+    emit_bytes(code, [77, 57, 243]);                                 // cmp r11,r14
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [73, 137, 77, 0, 73, 137, 69, 8]);              // [r13]=tag; [r13+8]=payload
+    emit_bytes(code, [76, 137, 232, 77, 137, 221, 195]);             // mov rax,r13; mov r13,r11; ret
+}
+
+// dynamic any 转字符串。
+fn emit_any_to_str(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 139, 8, 72, 139, 80, 8]);                  // rcx=tag; rdx=payload
+    emit_bytes(code, [72, 131, 249, 0]);
+    let is_int = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 1]);
+    let is_bool = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 2]);
+    let is_str = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 3]);
+    let is_bytes = emit_branch(code, [15, 132]);
+    add_relocation(relocations, emit_branch(code, [233]), -2);
+
+    patch_branch(code, is_int, len(code));
+    emit_bytes(code, [72, 137, 208]);
+    add_relocation(relocations, emit_branch(code, [233]), -4);
+    patch_branch(code, is_bool, len(code));
+    emit_bytes(code, [72, 137, 208]);
+    add_relocation(relocations, emit_branch(code, [233]), -8);
+    patch_branch(code, is_str, len(code));
+    emit_bytes(code, [72, 137, 208, 195]);
+    patch_branch(code, is_bytes, len(code));
+    emit_bytes(code, [72, 137, 208]);
+    add_relocation(relocations, emit_branch(code, [233]), -26);
+}
+
+// dynamic any 的 type_of。
+fn emit_any_type_of(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 139, 8]);                                  // rcx = tag
+    emit_bytes(code, [72, 131, 249, 0]);
+    let is_int = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 1]);
+    let is_bool = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 2]);
+    let is_str = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 3]);
+    let is_bytes = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 4]);
+    let is_list = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 5]);
+    let is_map = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 6]);
+    let is_unit = emit_branch(code, [15, 132]);
+    add_relocation(relocations, emit_branch(code, [233]), -2);
+    patch_branch(code, is_int, len(code));
+    emit_any_literal(code, relocations, "int");
+    patch_branch(code, is_bool, len(code));
+    emit_any_literal(code, relocations, "bool");
+    patch_branch(code, is_str, len(code));
+    emit_any_literal(code, relocations, "str");
+    patch_branch(code, is_bytes, len(code));
+    emit_any_literal(code, relocations, "bytes");
+    patch_branch(code, is_list, len(code));
+    emit_any_literal(code, relocations, "list");
+    patch_branch(code, is_map, len(code));
+    emit_any_literal(code, relocations, "map");
+    patch_branch(code, is_unit, len(code));
+    emit_any_literal(code, relocations, "unit");
+}
+
+// dynamic any 的 len。
+fn emit_any_len(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 139, 8, 72, 139, 80, 8]);                  // rcx=tag; rdx=payload
+    emit_bytes(code, [72, 131, 249, 2]);
+    let is_str = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 3]);
+    let is_bytes = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 4]);
+    let is_list = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 5]);
+    let is_map = emit_branch(code, [15, 132]);
+    add_relocation(relocations, emit_branch(code, [233]), -2);
+    patch_branch(code, is_str, len(code));
+    patch_branch(code, is_bytes, len(code));
+    patch_branch(code, is_list, len(code));
+    emit_bytes(code, [72, 139, 2, 195]);                             // mov rax,[rdx]; ret
+    patch_branch(code, is_map, len(code));
+    emit_bytes(code, [72, 139, 2, 72, 209, 232, 195]);               // mov rax,[rdx]; shr rax,1; ret
+}
+
 // 使用 nanosleep 并在 EINTR 后续睡剩余时间。
 fn emit_sleep(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 133, 192]);
@@ -5606,6 +6243,22 @@ fn nx_compile_program(program: map) -> bytes {
     generate_base64_decode(code, relocations);
     let base64_value_entry = len(code);
     generate_base64_value(code, relocations);
+    let env_get_entry = len(code);
+    emit_env_get(code, relocations, len(global_slots));
+    let env_set_entry = len(code);
+    emit_env_set(code, relocations, len(global_slots));
+    let env_all_entry = len(code);
+    emit_env_all(code, relocations, len(global_slots));
+    let format_utc_entry = len(code);
+    emit_format_utc(code, relocations);
+    let any_box_entry = len(code);
+    emit_any_box(code, relocations);
+    let any_to_str_entry = len(code);
+    emit_any_to_str(code, relocations);
+    let any_type_of_entry = len(code);
+    emit_any_type_of(code, relocations);
+    let any_len_entry = len(code);
+    emit_any_len(code, relocations);
     let integer_parse = len(code);
     emit_integer_parse(code, relocations);
     let fail = len(code);
@@ -5657,6 +6310,14 @@ fn nx_compile_program(program: map) -> bytes {
         else if target == -65 { offset = base64_table_entry; }
         else if target == -66 { offset = base64_decode_entry; }
         else if target == -67 { offset = base64_value_entry; }
+        else if target == -68 { offset = env_get_entry; }
+        else if target == -69 { offset = env_set_entry; }
+        else if target == -70 { offset = env_all_entry; }
+        else if target == -71 { offset = format_utc_entry; }
+        else if target == -72 { offset = any_box_entry; }
+        else if target == -73 { offset = any_to_str_entry; }
+        else if target == -74 { offset = any_type_of_entry; }
+        else if target == -75 { offset = any_len_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
@@ -5896,6 +6557,7 @@ fn main() {
     }
     let bc = serialize_bytecode(st);
     let program = decode_program(bc);
+    set(program, "sema_funcs", get(st, "sema_funcs"));
     let image = nx_compile_program(program);
     let out_path: str = get(opts, "out_path");
     write_bytes(out_path, image);

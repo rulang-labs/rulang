@@ -105,7 +105,11 @@
   - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。
   - 已完成：`std::testing::seed` 后端 no-op 支持，重建原生种子。
   - 已完成：`std::env::cwd` 后端支持（getcwd syscall + 字符串构造），测试 `原生编译器支持env_cwd`；重建原生种子。
-  - 待做：动态 any、任务/通道、time::format_utc、env::get/set/all、诊断文本对齐。
+  - 已完成：`std::env::get` 后端支持（扫描初始栈 envp，未找到返回空串），测试 `原生编译器支持env_get`；重建原生种子。
+  - 已完成：`std::env::set` 与 `std::env::all` 后端支持（覆盖表叠加 envp、支持标量转字符串），测试 `原生编译器支持env_set_all`；重建原生种子。
+  - 已完成：`std::time::format_utc` 后端支持（civil_from_days 日期换算与 20 字节 UTC 字符串），测试 `原生编译器支持time_format_utc`；重建原生种子。
+  - 已完成：动态 `any` 支持（显式 `any` 形参装箱、调用边界转换、`type_of`/`str`/`len`/`print` 动态分发），测试 `原生编译器支持动态any`；重建原生种子。
+  - 待做：任务/通道、诊断文本对齐。
 - [ ] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
 - [ ] **P3-4 原生 Stage 1 自编译不动点**：逐字节一致，纳入 CI 与 `self-host`。
 - [ ] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
