@@ -75,6 +75,25 @@ jobs:
       - name: Native compiler self-hosting
         run: python3 bootstrap/native_x64/verify_seed.py
 
+  wasm-wasi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install wasmtime
+        shell: bash
+        run: |
+          curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-x86_64-linux.tar.xz -o /tmp/wasmtime.tar.xz
+          tar -xJf /tmp/wasmtime.tar.xz -C /tmp
+          sudo cp /tmp/wasmtime-v52.0.1-x86_64-linux/wasmtime /usr/local/bin/wasmtime
+          wasmtime --version
+
+      - name: Run WASM integration tests
+        run: cargo test --offline --test integration wasm
+
   embedded-qemu:
     runs-on: ubuntu-latest
     steps:

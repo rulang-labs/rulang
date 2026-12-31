@@ -124,7 +124,8 @@
   - 已完成 WASM-1：`src/wasm.rs` 最小 wasm 模块生成器（模块头、type/import/function/memory/export/code/data 段），`ruc build --native --target wasm32-wasi` 产出 `hello world` 模块（经 `wasi_snapshot_preview1.fd_write`）；`TargetInfo.pointer_bits: 32`；测试 `wasm最小模块可生成`。
   - 已完成 WASM-2：`src/wasm.rs` 直接字节码 wasm 后端，导入完整 WASI 基础接口（fd_write/proc_exit/args_get/args_sizes_get/environ_get/environ_sizes_get/clock_time_get/random_get），支持整数/布尔/字符串、函数调用、分支循环、字符串拼接、time/rand/print/exit/assert；测试 `wasm最小模块可生成`、`wasm后端编译基础程序`，存在 wasmtime 时自动执行比对。
   - 已完成 WASM-3 基础：容器（list/map 构造、索引、读写、len、push/pop）、JSON（parse/stringify 标量与嵌套容器）、hash（fnv1a）、encoding（hex/base64 encode/decode）、fs（file_exists/read_file/write_file 经 WASI path_open/fd_read/fd_write）；net/task 在 wasm32-wasi 明确拒绝；测试 `wasm容器JSON哈希编码`、`wasm文件系统基础`、`wasm拒绝网络与任务`。
-  - 待做 WASM-3 剩余：sha256、bytes/完整 str 与 math/fs 扩展；WASM-4 CI wasmtime。
+  - 已完成 WASM-4：`.github/workflows/ci.yml` 新增 `wasm-wasi` job，安装 wasmtime v52.0.1 并执行 `cargo test --offline --test integration wasm`，实际运行 wasmtime 校验输出。
+  - 待做 WASM-3 剩余：sha256、bytes/完整 str 与 math/fs 扩展。
 - [ ] **P4-3** 嵌入式 E1：定长数组静态内存布局（替换 bytes 的 arena 方案）+ 索引/写入/len/越界测试。
 - [ ] **P4-4** 嵌入式 E2：`#[interrupt]`、向量表、MMIO 样例与 QEMU 回归。
 - [ ] **P4-5** 嵌入式 E3：Cortex-M 与 RISC-V 后端；**E4**：BSP 源码层。

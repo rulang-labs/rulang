@@ -66,7 +66,7 @@
 | WASM-2 | `WasmAsm` 编码器骨架 + 最小 wasm 模块（类型/函数/代码/memory 段） | ✅ 最小模块（固定 hello world，`wasm32-wasi` 目标） |
 | WASM-2 | `src/wasm.rs` 直接字节码后端 + WASI imports（`fd_write`/`proc_exit`/`args_get`/`environ_get`/`clock_time_get`/`random_get` 等） | ✅ `examples/minimal.ru` 在 wasmtime 输出正确 |
 | WASM-3 | std 覆盖（str/bytes/math/json/hash/encoding/time/env/fs），矩阵标注 net/task | 🟡 容器/JSON/fnv1a/hex/fs 已通，base64/sha256/bytes 与完整 str/math 待补 |
-| WASM-4 | CI `wasm32-wasi` job（wasmtime 执行 + 输出比对） | CI 绿 |
+| WASM-4 | CI `wasm32-wasi` job（wasmtime 执行 + 输出比对） | ✅ `.github/workflows/ci.yml` 的 `wasm-wasi` job |
 
 ## 6. 现状结论
 
