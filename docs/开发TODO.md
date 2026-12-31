@@ -116,6 +116,8 @@
 
 - [ ] **P4-1** 其余五平台（windows/macos × x86-64/arm64、linux arm64）纯 rulang 后端 + 固定种子。
 - [ ] **P4-2** WASM：`wasm32-wasi` 目标，syscall 映射 WASI import，CI 用 wasmtime 执行。
+  - 已完成 WASM-1：`src/wasm.rs` 最小 wasm 模块生成器（模块头、type/import/function/memory/export/code/data 段），`ruc build --native --target wasm32-wasi` 产出 `hello world` 模块（经 `wasi_snapshot_preview1.fd_write`）；`TargetInfo.pointer_bits: 32`；测试 `wasm最小模块可生成`。
+  - 待做 WASM-2：WASI TargetAbi 接 `native_rt`；WASM-3 std 覆盖；WASM-4 CI wasmtime。
 - [ ] **P4-3** 嵌入式 E1：定长数组静态内存布局（替换 bytes 的 arena 方案）+ 索引/写入/len/越界测试。
 - [ ] **P4-4** 嵌入式 E2：`#[interrupt]`、向量表、MMIO 样例与 QEMU 回归。
 - [ ] **P4-5** 嵌入式 E3：Cortex-M 与 RISC-V 后端；**E4**：BSP 源码层。

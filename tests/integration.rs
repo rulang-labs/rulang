@@ -951,6 +951,22 @@ fn 原生编译器支持env_cwd() {
 }
 
 #[test]
+fn wasm最小模块可生成() {
+    let out_path = root().join(".ruc").join("test").join("hw.wasm");
+    let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi", "examples/hello.ru",
+        "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "wasm build failed: {}", err);
+    let bytes = fs::read(&out_path).unwrap();
+    assert_eq!(&bytes[..8], b"\0asm\x01\x00\x00\x00", "wasm magic/version mismatch");
+    assert!(bytes.windows(22).any(|w| w == b"wasi_snapshot_preview1"), "missing WASI import");
+    assert!(bytes.windows(8).any(|w| w == b"fd_write"), "missing fd_write import");
+    assert!(bytes.windows(7).any(|w| w == b"_start\0"), "missing _start export");
+    assert!(bytes.windows(12).any(|w| w == b"hello world\n"), "missing data segment");
+    let (ok, out, _) = run_cli(&["targets"]);
+    assert!(ok && out.contains("wasm32-wasi"), "ruc targets should list wasm32-wasi");
+}
+
+#[test]
 fn 目标平台矩阵() {
     let (ok, out, err) = run_cli(&["targets"]);
     assert!(ok, "ruc targets 失败：{}", err);

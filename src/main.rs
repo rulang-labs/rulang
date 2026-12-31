@@ -36,6 +36,7 @@ mod spec;
 mod stdlib;
 mod value;
 mod vm;
+mod wasm;
 
 use std::env;
 use std::fs;

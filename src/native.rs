@@ -3670,6 +3670,7 @@ pub enum Target {
     MacosX86_64,
     MacosAarch64,
     Aarch64None,
+    Wasm32Wasi,
 }
 
 impl Target {
@@ -3731,6 +3732,8 @@ pub struct TargetInfo {
     pub os: &'static str,
     /// 未指定 `-o` 时的默认扩展名
     pub ext: &'static str,
+    /// 指针宽度（位）。当前全部 64；wasm32 将来为 32。
+    pub pointer_bits: u32,
     /// 该目标上编译期拒绝的 `(std 模块, 原因)`
     pub rejected: &'static [(&'static str, &'static str)],
 }
@@ -3752,48 +3755,61 @@ const BARE_REJECTED: &[(&str, &str)] = &[
     ("std::time", "no clock"),
 ];
 
+/// wasm32-wasi：WASI 没有 socket 与线程；MMIO 不适用。
+const WASM_REJECTED: &[(&str, &str)] = &[
+    ("std::net", "WASI has no socket API"),
+    ("std::task", "no threads in wasm32-wasi"),
+    ("std::mmio", "MMIO is only available on bare-metal targets"),
+];
+
 pub const TARGETS: &[TargetInfo] = &[
     TargetInfo {
         target: Target::Windows, name: "windows-x86_64", short: "win-x64",
         aliases: &["windows", "win", "pe", "pe64"],
-        arch: "x86_64", format: "PE64", os: "windows", ext: "exe",
+        arch: "x86_64", format: "PE64", os: "windows", ext: "exe", pointer_bits: 64,
         rejected: DESKTOP_REJECTED,
     },
     TargetInfo {
         target: Target::Linux, name: "linux-x86_64", short: "linux-x64",
         aliases: &["linux", "elf", "elf64"],
-        arch: "x86_64", format: "ELF64", os: "linux", ext: "out",
+        arch: "x86_64", format: "ELF64", os: "linux", ext: "out", pointer_bits: 64,
         rejected: DESKTOP_REJECTED,
     },
     TargetInfo {
         target: Target::LinuxAarch64, name: "linux-aarch64", short: "linux-arm64",
         aliases: &["linux-arm64", "aarch64-linux", "arm64-linux"],
-        arch: "aarch64", format: "ELF64", os: "linux", ext: "out",
+        arch: "aarch64", format: "ELF64", os: "linux", ext: "out", pointer_bits: 64,
         rejected: DESKTOP_REJECTED,
     },
     TargetInfo {
         target: Target::WindowsAarch64, name: "windows-aarch64", short: "win-arm64",
         aliases: &["windows-arm64", "aarch64-windows", "arm64-windows"],
-        arch: "aarch64", format: "PE64", os: "windows", ext: "exe",
+        arch: "aarch64", format: "PE64", os: "windows", ext: "exe", pointer_bits: 64,
         rejected: DESKTOP_REJECTED,
     },
     TargetInfo {
         target: Target::MacosX86_64, name: "macos-x86_64", short: "mac-x64",
         aliases: &["macos-x64", "darwin-x86_64"],
-        arch: "x86_64", format: "Mach-O", os: "macos", ext: "out",
+        arch: "x86_64", format: "Mach-O", os: "macos", ext: "out", pointer_bits: 64,
         rejected: DESKTOP_REJECTED,
     },
     TargetInfo {
         target: Target::MacosAarch64, name: "macos-aarch64", short: "mac-arm64",
         aliases: &["macos-arm64", "darwin-aarch64", "darwin-arm64"],
-        arch: "aarch64", format: "Mach-O", os: "macos", ext: "out",
+        arch: "aarch64", format: "Mach-O", os: "macos", ext: "out", pointer_bits: 64,
         rejected: DESKTOP_REJECTED,
     },
     TargetInfo {
         target: Target::Aarch64None, name: "aarch64-unknown-none", short: "bare-arm64",
         aliases: &["aarch64-none", "arm64-none"],
-        arch: "aarch64", format: "ELF64", os: "none (bare metal)", ext: "elf",
+        arch: "aarch64", format: "ELF64", os: "none (bare metal)", ext: "elf", pointer_bits: 64,
         rejected: BARE_REJECTED,
+    },
+    TargetInfo {
+        target: Target::Wasm32Wasi, name: "wasm32-wasi", short: "wasm32",
+        aliases: &["wasm", "wasi", "wasm32"],
+        arch: "wasm32", format: "wasm", os: "wasi", ext: "wasm", pointer_bits: 32,
+        rejected: WASM_REJECTED,
     },
 ];
 
@@ -3949,6 +3965,8 @@ pub fn compile_target_with(bc: &Bytecode, target: Target, externs: &[ExternSig])
             compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi, crate::native_rt::MAX_STR, &ex_map),
         Target::Aarch64None =>
             compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi, crate::native_rt::MAX_STR_BARE, &ex_map),
+        // WASM-1：最小 wasm32-wasi 模块（固定 hello world；WASM-2 接运行时）
+        Target::Wasm32Wasi => Ok(crate::wasm::hello_world()),
     }
 }
 
@@ -4056,7 +4074,7 @@ mod target_table_tests {
     fn target_table_covers_every_target_once() {
         let expected = [
             Target::Windows, Target::Linux, Target::LinuxAarch64, Target::WindowsAarch64,
-            Target::MacosX86_64, Target::MacosAarch64, Target::Aarch64None,
+            Target::MacosX86_64, Target::MacosAarch64, Target::Aarch64None, Target::Wasm32Wasi,
         ];
         assert_eq!(TARGETS.len(), expected.len());
         for t in expected {
