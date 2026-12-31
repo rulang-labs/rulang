@@ -88,9 +88,9 @@
   - 已完成：Linux x86-64 extern 经 GOT 槽 + 动态链接（`src/elf64.rs`）；Windows PE 目标 `PeBuilder::add_extern_slot` 生成 IAT 槽并在 `build()` 追加 `msvcrt.dll` 导入描述符/hint-name/INT 表；Win64 extern 调用前预留 32B shadow space（`shadow_space`）。测试 `windows目标extern生成导入表`（解析 PE 导入目录校验 DLL 与符号）。
   - 限制：AArch64 与 macOS PE/Mach-O 的 extern 调用仍未支持（`PeBuilder` extern 仅 Windows x86-64 目标）。
 - [ ] **P2-4 链接**：Linux ELF 动态链接（先做 x86-64）、静态 `.a`；Windows PE 导入表；macOS dyld。
-  - 已完成：Linux ELF 动态链接（已有）；Windows PE 导入表（见 P2-3）；ELF 额外共享库 `--link <soname>`（追加 `DT_NEEDED`，可链接多库）；macOS Mach-O `LC_LOAD_DYLIB`（libSystem）+ `LC_DYLD_INFO_ONLY` bind opcodes（`MachOBuilder::add_extern_slot`）。
-  - 测试：`macos目标extern生成dyld_bind`（解析 load commands 校验 bind 流与 dylib）、`原生sqlite3链接验收`。
-  - 未做：静态 `.a` 归档解析（需 ar + 目标文件重定位合并）。
+  - 已完成：ELF 额外共享库 `--link <soname>`（追加 `DT_NEEDED`，可链接多库）；macOS Mach-O `LC_LOAD_DYLIB`（libSystem）+ `LC_DYLD_INFO_ONLY` bind opcodes（`MachOBuilder::add_extern_slot`）；`ar` 静态归档解析（`src/archive.rs`：`!<arch>` 头、长文件名表、ELF64 对象 `.symtab` 符号提取）与 `ruc ar <file.a> [--json]`。
+  - 测试：`macos目标extern生成dyld_bind`、`原生sqlite3链接验收`、`静态归档解析`（解析真实 `.a` 符号表）。
+  - 未做：静态 `.a` 的重定位合并（把目标文件的段与 `R_X86_64_*` 重定位并入可执行映像）。
 - [x] **P2-5 bindgen**：C 头文件 → rulang `extern` 源码（开发期工具，生成物纯 rulang）。
   - 已完成 `ruc bindgen <header.h> [-o out.ru]`：解析函数原型，支持 int/long/short/size_t→int、char*→str、void*→*unit、void→unit、bool→bool；跳过宏、typedef、结构体与内联函数。测试 `c头文件bindgen`。
 - [x] **P2-6 安全封装**：raw/safe 双层；C 内存 `owned`/`borrowed` 规则；`cstr` 转换。
@@ -122,12 +122,12 @@
   - 已完成：动态 `any` 支持（显式 `any` 形参装箱、调用边界转换、`type_of`/`str`/`len`/`print` 动态分发），测试 `原生编译器支持动态any`；重建原生种子。
   - 已完成：任务/通道基础支持（`spawn` 入队、`join`/`wait_all`/`recv` 协作式确定性执行，通道 FIFO），测试 `原生编译器支持任务与通道`；`examples/channels.ru`、`examples/concurrency.ru` 可原生构建运行；重建原生种子。
   - 待做：真 OS 线程调度、诊断文本对齐。
-- [ ] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
-  - 已完成：Stage 1 新增 `new`（生成 `ru.toml` + `main.ru`）、`bench`（统计目录 `.ru` 源文件）、`self-host`（编译自身源码，可 `-o` 指定输出）；`run`（编译后执行）、`run-bc`（内嵌 rulang 版 VM 解释字节码）、`test`（按 `#[test]` 运行测试函数）。已把 `bootstrap/vm/main.ru` 的 VM 函数嵌入 `bootstrap/stage1/main.ru`。
-  - 种子已重建（`bootstrap/seed_py/stage1.rubc` 287219 字节，SHA-256 `4cc35bc2…`），Python 种子不动点验证通过。测试 `Stage1新增new与bench命令`、`Stage1运行与测试命令`。
-  - 待做：`serve` / `remote`（需要常驻服务与监听 socket）。
+- [x] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
+  - 已完成：Stage 1 新增 `new`、`bench`、`self-host`；`run`（编译后执行）、`run-bc`（内嵌 rulang 版 VM）、`test`（`#[test]` 测试）；`serve`（`std::net::tcp_serve` 监听 127.0.0.1，`serve_handler` 处理 `PING` / `COMPILEHEX <path>`）、`remote`（`tcp_connect` + `COMPILEHEX`，十六进制解码写回 `.rubc`）。
+  - 完成：新增标准库内建 `std::net::tcp_serve(port, handler, max_requests)`（VM 内部起监听循环，每个请求用子 VM 调 handler）；Stage 0 `ruc serve` 增加文本协议 `COMPILEHEX`。
+  - 种子已重建（`bootstrap/seed_py/stage1.rubc` 292732 字节，SHA-256 `6864e363…`），Python 种子不动点验证通过。测试 `Stage1新增new与bench命令`、`Stage1运行与测试命令`、`Stage1远程编译与服务`。
 - [ ] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
-  - 已完成：仅用 Python 标准库（`python bootstrap/seed_py/verify.py`）完成字节码自举不动点验证（`stage1.rubc` SHA-256 `4cc35bc2f2e67aed48b5167807c7684ee4775538e7f008911e91dd89c9d75828`）；`python bootstrap/seed_py/runner.py` 可在无 Rust 环境编译并运行示例；原生种子链 `bootstrap/native_seed/linux-x86_64/ruc` 亦无需 cargo。
+  - 已完成：仅用 Python 标准库（`python bootstrap/seed_py/verify.py`）完成字节码自举不动点验证（`stage1.rubc` SHA-256 `6864e363421fb8e6cae66782e7a2590614c5de620ada46db9488861402e60efa`）；`python bootstrap/seed_py/runner.py` 可在无 Rust 环境编译并运行示例；原生种子链 `bootstrap/native_seed/linux-x86_64/ruc` 亦无需 cargo。
   - 说明：六平台原生种子发布仍属后续工作。
 - [x] **P3-4 原生 Stage 1 自编译不动点**：逐字节一致，纳入 CI 与 `self-host`。
   - 已完成：`ruc self-host --native` 在 linux-x86_64 上用固定原生种子生成 gen1、gen1 再生成 gen2，逐字节校验 `seed == gen1 == gen2`，并用 gen2 编译运行 `examples/minimal.ru`；新增测试 `原生自编译不动点`，CI 的 `cargo test --offline` 自动覆盖。

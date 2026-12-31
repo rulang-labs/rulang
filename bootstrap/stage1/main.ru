@@ -693,6 +693,7 @@ fn init_builtins() -> map {
         ["std::env::cwd", 0, 0], ["std::env::all", 0, 0],
         ["std::net::http_get", 1, 1], ["std::net::http_post", 2, 2],
         ["std::net::tcp_connect", 3, 3],
+        ["std::net::tcp_serve", 3, 3],
         ["std::task::spawn", 2, 2], ["std::task::join", 1, 1], ["std::task::wait_all", 0, 0],
         ["std::task::chan", 0, 0], ["std::task::send", 2, 2], ["std::task::recv", 1, 1],
         ["std::assert::eq", 2, 2], ["std::assert::that", 1, 1], ["std::assert::fail", 1, 1],
@@ -2310,6 +2311,103 @@ fn default_out_path(in_path: str) -> str {
 
 // ─────────────────────────── 程序入口 ───────────────────────────
 
+fn new_state(src: str, toks: list) -> map {
+    return {
+        "src": src,
+        "toks": toks,
+        "pos": 0,
+        "consts": [],
+        "const_bytes": bytes_of(""),
+        "funcs": [],
+        "code": bytes_of(""),
+        "slots": 0,
+        "scopes": [],
+        "globals": {},
+        "uses": {},
+        "loops": [],
+        "diags": [],
+        "sema_funcs": {},
+        "sema_globals": {},
+        "builtins": init_builtins(),
+        "tscopes": [],
+        "cur_ret": "",
+        "has_return": false
+    };
+}
+
+fn encode_bytecode(st: map) -> bytes {
+    let out = bytes_of("RUBC0001");
+    push_u32(out, len(get(st, "consts")));
+    append_bytes(out, get(st, "const_bytes"));
+    let funcs = get(st, "funcs");
+    push_u32(out, len(funcs));
+    var fi = 0;
+    var entry = find_entry(st);
+    while fi < len(funcs) {
+        let f = get(funcs, fi);
+        push_u32(out, get(f, "idx"));
+        push_u16(out, get(f, "params"));
+        push_u16(out, get(f, "locals"));
+        let code = get(f, "code");
+        push_u32(out, len(code) / 16);
+        append_bytes(out, code);
+        fi = fi + 1;
+    }
+    push_u32(out, entry);
+    // 副作用元数据：按函数顺序、函数内声明顺序写入 (func_idx, name_const_idx)
+    var neff = 0;
+    fi = 0;
+    while fi < len(funcs) {
+        neff = neff + len(get(get(funcs, fi), "effects"));
+        fi = fi + 1;
+    }
+    push_u32(out, neff);
+    fi = 0;
+    while fi < len(funcs) {
+        let effs = get(get(funcs, fi), "effects");
+        var ei = 0;
+        while ei < len(effs) {
+            push_u32(out, fi);
+            push_u32(out, find_const(st, get(effs, ei)));
+            ei = ei + 1;
+        }
+        fi = fi + 1;
+    }
+    return out;
+}
+
+fn hex_of_bytes(b: bytes) -> str {
+    let digits = "0123456789abcdef";
+    var out = "";
+    var i = 0;
+    while i < len(b) {
+        let v = std::bytes::get(b, i);
+        out = out + slice(digits, v / 16, v / 16 + 1) + slice(digits, v % 16, v % 16 + 1);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// 常驻服务的请求处理函数：PING / COMPILEHEX <path>
+fn serve_handler(req: str) -> str {
+    needs { std::io, std::fs }
+    if req == "PING" { return "OK PONG\n"; }
+    if starts_with(req, "COMPILEHEX ") {
+        let path = slice(req, 11, len(req));
+        let src = read_file(path);
+        let toks = tokenize(src);
+        let st = new_state(src, toks);
+        compile_program(st);
+        let ds = get(st, "diags");
+        if len(ds) > 0 {
+            return "ERR " + get(get(ds, 0), "msg") + "\n";
+        }
+        let out = encode_bytecode(st);
+        return "OK MISS " + str(len(out)) + " " + hex_of_bytes(out) + "\n";
+    }
+    return "ERR unknown command; supported: PING / COMPILEHEX <path>\n";
+}
+
 fn create_project(name: str) -> unit {
     needs { std::io, std::fs }
     if std::fs::exists(name) {
@@ -2352,6 +2450,49 @@ fn main() {
             exit(1);
         }
         run_bytecode_file(get(argv, 1), slice(argv, 2, len(argv)));
+        return;
+    }
+    if first == "serve" {
+        var port = 7878;
+        var pi = 1;
+        while pi < len(argv) {
+            if get(argv, pi) == "--port" {
+                pi = pi + 1;
+                port = int(get(argv, pi));
+            }
+            pi = pi + 1;
+        }
+        println("ruc serve started on 127.0.0.1:" + str(port));
+        std::net::tcp_serve(port, "serve_handler", 0);
+        return;
+    }
+    if first == "remote" {
+        if len(argv) < 2 {
+            println("error: usage: stage1 remote <file.ru> [--port 7878]");
+            exit(1);
+        }
+        let rpath = get(argv, 1);
+        var rport = 7878;
+        var ri = 2;
+        while ri < len(argv) {
+            if get(argv, ri) == "--port" {
+                ri = ri + 1;
+                rport = int(get(argv, ri));
+            }
+            ri = ri + 1;
+        }
+        let resp = std::net::tcp_connect("127.0.0.1", rport, "COMPILEHEX " + rpath + "\n");
+        if starts_with(resp, "OK ") {
+            let sp = split(trim(resp), " ");
+            let hexs = get(sp, 3);
+            let out_bytes = std::encoding::hex_decode(hexs);
+            let out_path = default_out_path(rpath);
+            write_bytes(out_path, out_bytes);
+            println("server returned " + rpath + " (" + str(len(out_bytes)) + " bytes, " + get(sp, 1) + ")");
+        } else {
+            println(trim(resp));
+            exit(1);
+        }
         return;
     }
     if first == "new" {
@@ -2459,27 +2600,7 @@ fn main() {
     }
     let src = read_file(in_path);
     let toks = tokenize(src);
-    let st = {
-        "src": src,
-        "toks": toks,
-        "pos": 0,
-        "consts": [],
-        "const_bytes": bytes_of(""),
-        "funcs": [],
-        "code": bytes_of(""),
-        "slots": 0,
-        "scopes": [],
-        "globals": {},
-        "uses": {},
-        "loops": [],
-        "diags": [],
-        "sema_funcs": {},
-        "sema_globals": {},
-        "builtins": init_builtins(),
-        "tscopes": [],
-        "cur_ret": "",
-        "has_return": false
-    };
+    let st = new_state(src, toks);
     compile_program(st);
     if mode == "ir" {
         if ir_symbols {
@@ -2499,43 +2620,7 @@ fn main() {
         return;
     }
 
-    let out = bytes_of("RUBC0001");
-    push_u32(out, len(get(st, "consts")));
-    append_bytes(out, get(st, "const_bytes"));
-    let funcs = get(st, "funcs");
-    push_u32(out, len(funcs));
-    var fi = 0;
-    var entry = find_entry(st);
-    while fi < len(funcs) {
-        let f = get(funcs, fi);
-        push_u32(out, get(f, "idx"));
-        push_u16(out, get(f, "params"));
-        push_u16(out, get(f, "locals"));
-        let code = get(f, "code");
-        push_u32(out, len(code) / 16);
-        append_bytes(out, code);
-        fi = fi + 1;
-    }
-    push_u32(out, entry);
-    // 副作用元数据：按函数顺序、函数内声明顺序写入 (func_idx, name_const_idx)
-    var neff = 0;
-    fi = 0;
-    while fi < len(funcs) {
-        neff = neff + len(get(get(funcs, fi), "effects"));
-        fi = fi + 1;
-    }
-    push_u32(out, neff);
-    fi = 0;
-    while fi < len(funcs) {
-        let effs = get(get(funcs, fi), "effects");
-        var ei = 0;
-        while ei < len(effs) {
-            push_u32(out, fi);
-            push_u32(out, find_const(st, get(effs, ei)));
-            ei = ei + 1;
-        }
-        fi = fi + 1;
-    }
+    let out = encode_bytecode(st);
     write_bytes(out_path, out);
     if run_after {
         run_bytecode_file(out_path, run_args);
@@ -2863,6 +2948,7 @@ fn call_builtin(original_name: str, args: list, program_args: list) -> any {
     if name == "std::net::http_get" && len(args) == 1 { return std::net::http_get(get(args, 0)); }
     if name == "std::net::http_post" && len(args) == 2 { return std::net::http_post(get(args, 0), get(args, 1)); }
     if name == "std::net::tcp_connect" && len(args) == 3 { return std::net::tcp_connect(get(args, 0), get(args, 1), get(args, 2)); }
+    if name == "std::net::tcp_serve" && len(args) == 3 { return std::net::tcp_serve(get(args, 0), get(args, 1), get(args, 2)); }
     if name == "std::assert::eq" && len(args) == 2 { return std::assert::eq(get(args, 0), get(args, 1)); }
     if name == "std::assert::that" && len(args) == 1 { return std::assert::that(get(args, 0)); }
     if name == "std::assert::fail" && len(args) == 1 { return std::assert::fail(get(args, 0)); }

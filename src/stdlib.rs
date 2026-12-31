@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::env as std_env;
 use std::fs as std_fs;
-use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -64,6 +64,7 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     // std::net
     ("std::net::http_get", 1, 1), ("std::net::http_post", 2, 2),
     ("std::net::tcp_connect", 3, 3),
+    ("std::net::tcp_serve", 3, 3),
     // std::task
     ("std::task::spawn", 2, 2), ("std::task::join", 1, 1), ("std::task::wait_all", 0, 0),
     ("std::task::chan", 0, 0), ("std::task::send", 2, 2), ("std::task::recv", 1, 1),
@@ -558,6 +559,34 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::net::http_post" => {
             let url = a[0].as_str()?;
             http_request("POST", &url, &a[1].to_display()).map(Value::str)
+        }
+        "std::net::tcp_serve" => {
+            // 最小常驻服务：监听 127.0.0.1:port，按行读请求、调用 handler(request: str) -> str 写回。
+            // max_requests = 0 表示一直服务；> 0 时处理满该数量后返回（便于测试）。
+            let port = a[0].as_int()? as u16;
+            let handler = a[1].as_str()?;
+            let max_requests = a[2].as_int()?;
+            let bc = vm.bc_snapshot.clone()
+                .ok_or("tcp_serve: task system has no bytecode snapshot")?;
+            let listener = TcpListener::bind(("127.0.0.1", port))
+                .map_err(|e| format!("cannot listen on 127.0.0.1:{}: {}", port, e))?;
+            let mut served = 0i64;
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+                let mut line = String::new();
+                reader.read_line(&mut line).map_err(|e| e.to_string())?;
+                let mut child = Vm::new(Vec::new());
+                child.echo_stdout = false;
+                child.bc_snapshot = Some(bc.clone());
+                let resp = child.call_function(&bc, &handler, vec![Value::str(line.trim_end().to_string())])?;
+                let mut stream = stream;
+                stream.write_all(resp.to_display().as_bytes()).map_err(|e| e.to_string())?;
+                served += 1;
+                if max_requests > 0 && served >= max_requests {
+                    break;
+                }
+            }
+            Ok(Value::Int(served))
         }
         "std::net::tcp_connect" => {
             let host = a[0].as_str()?;

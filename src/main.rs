@@ -12,6 +12,7 @@
 //!   ruc new <工程名>
 //!   ruc self-host
 
+mod archive;
 mod arm64;
 mod ast;
 mod bc;
@@ -71,6 +72,7 @@ fn usage() {
     println!("  ruc new <project-name>                                              create a project");
     println!("  ruc bindgen <header.h> [-o out.ru]                                   generate extern C bindings");
     println!("  ruc manifest [path] [--json] [--lock]                                parse ru.toml / generate ru.lock");
+    println!("  ruc ar <file.a> [--json]                                            inspect a static ar archive");
     println!("  ruc add <name> [--path d|--git u --rev r|--registry n] [dir]         add a dependency and relock");
     println!("  ruc remove <name> [dir]                                             remove a dependency and relock");
     println!("  ruc tree [dir] / ruc why <name> [dir]                               inspect the dependency graph");
@@ -109,6 +111,7 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<(), String> {
         "new" => cmd_new(args),
         "bindgen" => cmd_bindgen(args),
         "manifest" => cmd_manifest(args),
+        "ar" => cmd_ar(args),
         "add" => cmd_add(args),
         "remove" => cmd_remove(args),
         "tree" => cmd_tree(args),
@@ -680,6 +683,44 @@ fn project_dir(target: &str) -> PathBuf {
     } else {
         p.parent().unwrap_or_else(|| Path::new(".")).to_path_buf()
     }
+}
+
+fn cmd_ar(args: &[String]) -> Result<(), String> {
+    let json = args.iter().any(|a| a == "--json");
+    let file = args.iter().find(|a| !a.starts_with("--"))
+        .ok_or("usage: ruc ar <file.a> [--json]")?;
+    let bytes = fs::read(file).map_err(|e| format!("failed to read `{}`: {}", file, e))?;
+    let members = archive::archive_symbols(&bytes)?;
+    if json {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut items = Vec::new();
+        for (name, size, syms) in &members {
+            let mut sym_items = Vec::new();
+            for s in syms {
+                sym_items.push(format!(
+                    "{{\"name\":\"{}\",\"kind\":\"{}\",\"defined\":{}}}",
+                    esc(&s.name), s.kind, if s.defined { "true" } else { "false" }
+                ));
+            }
+            items.push(format!(
+                "{{\"member\":\"{}\",\"size\":{},\"symbols\":[{}]}}",
+                esc(name), size, sym_items.join(",")
+            ));
+        }
+        println!("{{\"archive\":\"{}\",\"members\":[{}]}}", esc(file), items.join(","));
+        return Ok(());
+    }
+    let mut defined = 0usize;
+    let mut undefined = 0usize;
+    for (name, size, syms) in &members {
+        println!("member {} ({} bytes, {} symbols)", name, size, syms.len());
+        for s in syms {
+            if s.defined { defined += 1; } else { undefined += 1; }
+            println!("  {} {} {}", if s.defined { "T" } else { "U" }, s.kind, s.name);
+        }
+    }
+    println!("symbols: {} defined / {} undefined", defined, undefined);
+    Ok(())
 }
 
 fn cmd_manifest(args: &[String]) -> Result<(), String> {

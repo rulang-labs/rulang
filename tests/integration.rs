@@ -3866,3 +3866,89 @@ fn main() {
     let has_dylib = bytes.windows(dylib.len()).any(|w| w == dylib);
     assert!(has_dylib, "LC_LOAD_DYLIB for libSystem missing");
 }
+
+#[test]
+fn 静态归档解析() {
+    let mut bytes = b"!<arch>\n".to_vec();
+    let data = b"hello";
+    bytes.extend_from_slice(
+        format!("{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", "member.o/", 0, 0, 0, 0, data.len()).as_bytes(),
+    );
+    bytes.extend_from_slice(data);
+    if data.len() % 2 == 1 {
+        bytes.push(b'\n');
+    }
+    let p = root().join(".ruc").join("test").join("mini.a");
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(&p, &bytes).unwrap();
+    let (ok, out, err) = run_cli(&["ar", p.to_str().unwrap(), "--json"]);
+    assert!(ok, "ruc ar failed: {}", err);
+    assert!(out.contains("member.o"), "{}", out);
+    assert!(out.contains("\"size\":5"), "{}", out);
+
+    // 系统里有真实 .a 时，解析其 ELF 符号表
+    let real = std::path::Path::new("/usr/lib/x86_64-linux-gnu/libbrotlienc.a");
+    if real.exists() {
+        let (ok, out, err) = run_cli(&["ar", real.to_str().unwrap()]);
+        assert!(ok, "{}", err);
+        assert!(out.contains("defined"), "{}", out);
+    }
+}
+
+fn wait_port_ready(port: u16) {
+    for _ in 0..50 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn Stage1远程编译与服务() {
+    let stage1 = root().join("bootstrap").join("seed_py").join("stage1.rubc");
+    let src = temp_file("stage1_remote.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    println(\"remote ok\");\n}\n");
+    let pid = std::process::id();
+    let port0 = 20000 + (pid % 10000) as u16;
+    let port1 = 30000 + (pid % 10000) as u16;
+
+    // Stage 0 常驻服务 + Stage 1 remote 客户端
+    let mut server = Command::new(bin())
+        .current_dir(root())
+        .args(["serve", "--port", &port0.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn ruc serve");
+    wait_port_ready(port0);
+    let (ok, out, err) = run_cli(&[
+        "run-bc", stage1.to_str().unwrap(), "--", "remote", src.to_str().unwrap(), "--port", &port0.to_string(),
+    ]);
+    assert!(ok, "stage1 remote failed: {}{}", out, err);
+    assert!(out.contains("server returned"), "{}", out);
+    let out_path = src.with_extension("rubc");
+    assert!(out_path.is_file(), "remote should write .rubc");
+    let (ok, _, err) = run_cli(&["run-bc", out_path.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let _ = server.kill();
+    let _ = server.wait();
+
+    // Stage 1 常驻服务（内嵌 rulang VM）+ Stage 1 remote 客户端
+    let mut server1 = Command::new(bin())
+        .current_dir(root())
+        .args(["run-bc", stage1.to_str().unwrap(), "--", "serve", "--port", &port1.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn stage1 serve");
+    wait_port_ready(port1);
+    let _ = fs::remove_file(&out_path);
+    let (ok, out, err) = run_cli(&[
+        "run-bc", stage1.to_str().unwrap(), "--", "remote", src.to_str().unwrap(), "--port", &port1.to_string(),
+    ]);
+    assert!(ok, "stage1 serve/remote failed: {}{}", out, err);
+    assert!(out.contains("server returned"), "{}", out);
+    assert!(out_path.is_file());
+    let _ = server1.kill();
+    let _ = server1.wait();
+}

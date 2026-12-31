@@ -264,6 +264,18 @@ impl Daemon {
                     Err(e) => { stream.write_all(format!("ERR {}\n", e.replace('\n', " | ")).as_bytes()).ok(); }
                 }
             }
+            "COMPILEHEX" => {
+                // 文本友好协议：返回十六进制字节码，供只能读字符串的客户端（Stage 1）使用。
+                let path = PathBuf::from(parts.get(1).copied().unwrap_or(""));
+                match self.load(&path).and_then(|src| self.compile(&src)) {
+                    Ok((bytes, hit)) => {
+                        let out = format!("OK {} {} {}\n",
+                            if hit { "HIT" } else { "MISS" }, bytes.len(), crate::ed25519::hex(&bytes));
+                        stream.write_all(out.as_bytes()).ok();
+                    }
+                    Err(e) => { stream.write_all(format!("ERR {}\n", e.replace('\n', " | ")).as_bytes()).ok(); }
+                }
+            }
             "QUIT" => { stream.write_all(b"OK BYE\n").ok(); }
             _ => { stream.write_all("ERR unknown command; supported: PING / STATS / COMPILE <path> / QUIT\n".as_bytes()).ok(); }
         }
