@@ -5,7 +5,7 @@ use crate::bc::{Bytecode, Const};
 use crate::lexer::Token;
 use crate::opcode::Instr;
 
-fn json_escape(s: &str) -> String {
+pub(crate) fn json_escape(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {

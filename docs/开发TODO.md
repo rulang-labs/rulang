@@ -67,7 +67,8 @@
   - 已完成：`循环体区域化与逃逸分析`（断言生成 REGION_ENTER/EXIT）。
   - 已完成：`std::testing::arena_used()` 内省（原生返回 arena 已用字节数，VM 返回 0）+ 测试 `循环内存有界测量`（区域化循环 delta=0，外层累积对照组 delta>0）。
   - 已完成：长跑 `ruc serve` 内存不增长——内存 VFS 改为带上限的 LRU（64 条目 / 4 MiB，按最久未使用淘汰），单测 `vfs_entries_are_bounded` / `vfs_bytes_are_bounded` / `vfs_reload_same_file_is_a_hit`。
-  - 待做：容器递归 drop、返回值不泄漏。
+  - 已完成：容器递归 drop——VM 单测 `drop_releases_nested_containers_recursively`（嵌套 list/map 丢弃外层后内层引用计数归零）。
+  - 已完成：返回值不泄漏——集成测试 `返回值不泄漏`（被调函数 80 字节临时串在返回后回收，arena 只留 4 字节结果）。
 - [ ] **P1-7 去掉占位实现**：删除只增不减 arena 语义（保留 mmap 区域），更新文档与测试。
 
 ---
@@ -104,6 +105,24 @@
 
 ---
 
+## K 系列：自研操作系统（详见 `docs/操作系统路线.md`）
+
+> 目标：用 rulang 自己写操作系统内核，不依赖 libc 与其他语言运行时。
+> 缺口表与里程碑细节见 `docs/操作系统路线.md`；K0 已完成（是 E0 的裸机 UART 示例）。
+
+- [ ] **K1 异常与驱动**：固定宽度整数、`unsafe`/裸指针、链接段布局（`.text/.rodata/.data/.bss`）、异常向量表 + `#[interrupt]` + 每核栈、UART 驱动封装、panic 处理器、qemu 裸机测试框架。
+  - 验收：QEMU 中断计数走 UART；panic 打印位置并停机。
+- [ ] **K2 内存管理**：物理帧分配器、页表 + MMU、内核堆分配器（bump → slab）、地址空间与 MMIO 映射。
+  - 验收：打开 MMU 后内核继续运行；页表映射测试在 QEMU 通过。
+- [ ] **K3 调度与并发**：定时器中断与时钟节拍、调度器（协作 → 抢占）、上下文切换、语言级原子操作（`fetch_add`、`compare_exchange`、fence）。
+  - 验收：两个内核任务交替运行，输出顺序确定。
+- [ ] **K4 内核对象与文件系统**：句柄表、内存文件系统 / initrd、启动流程、UEFI / 多启动 / 自带 bootloader 三选一。
+  - 验收：QEMU 启动后挂载 initrd 并运行第一个用户任务。
+- [ ] **K5 用户态与 syscall**：特权级切换（EL0/EL1）、用户地址空间、自研 syscall ABI、简单进程生命周期。
+  - 验收：用户态程序通过 syscall 打印并退出，非法访问触发异常。
+
+---
+
 ## P5 包管理与注册表
 
 - [ ] **P5-1** `ru.toml` / `ru.lock`：解析、锁定、依赖图。
@@ -125,7 +144,8 @@
 
 ## P7 AI 可学习性
 
-- [ ] **P7-1** `ruc spec --json`（语法/类型/内建签名/错误码，版本化）。
+- [x] **P7-1** `ruc spec --json`（语法/类型/内建签名/错误码，版本化）。
+  - 已完成：`src/spec.rs` + `ruc spec [--json]`，输出 edition、关键字、类型、能力、运算符、内建签名（229 条）、目标表与 `host_target`；集成测试 `语言规范可机读`。诊断错误码（error code）仍待 P7-2。
 - [ ] **P7-2** `ruc check --json` + 稳定错误码 + `help`/`fix` 字段 + `ruc explain`。
 - [ ] **P7-3** `ruc doc`（从 `///` 生成）。
 - [ ] **P7-4** 一页速查表、`SKILL.md`、agent 基准。

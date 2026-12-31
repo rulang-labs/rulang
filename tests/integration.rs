@@ -515,6 +515,22 @@ fn 原生AOT_Linux_AArch64与VM输出逐字节一致() {
 }
 
 #[test]
+fn 语言规范可机读() {
+    let (ok, out, err) = run_cli(&["spec", "--json"]);
+    assert!(ok, "ruc spec --json 失败：{}", err);
+    for key in ["\"language\": \"rulang\"", "\"edition\"", "\"keywords\"", "\"types\"",
+                "\"effects\"", "\"builtins\"", "\"targets\"", "\"host_target\""] {
+        assert!(out.contains(key), "spec 缺少字段 {}：{}", key, out);
+    }
+    assert!(out.contains("\"std::io::println\""), "spec 缺少内建签名：{}", out);
+    assert!(out.contains("linux-x86_64"), "spec 缺少目标信息：{}", out);
+
+    let (ok, text, err) = run_cli(&["spec"]);
+    assert!(ok, "{}", err);
+    assert!(text.contains("edition ru0.1"), "{}", text);
+}
+
+#[test]
 fn 目标平台矩阵() {
     let (ok, out, err) = run_cli(&["targets"]);
     assert!(ok, "ruc targets 失败：{}", err);
@@ -2577,6 +2593,36 @@ fn main() {
     assert!(out2.status.success());
     let delta2: i64 = String::from_utf8_lossy(&out2.stdout).trim().parse().unwrap_or(-1);
     assert!(delta2 > 0, "escaping loop should grow the arena, got {}", delta2);
+}
+
+#[test]
+fn 返回值不泄漏() {
+    use std::os::unix::fs::PermissionsExt;
+    // 被调函数在自身区域里分配 80 字节临时串，只返回 4 字节结果：
+    // 返回后 arena 只应留下结果本身，临时分配随返回值槽的 promote 一起回收。
+    let src = temp_file("native_return_no_leak.ru", r#"
+use std::io;
+use std::testing;
+fn big(i: int) -> str {
+    let tmp = "0123456789012345678901234567890123456789" + str(i) + "0123456789012345678901234567890123456789";
+    return "ok" + str(len(tmp));
+}
+fn main() {
+    needs { std::io, std::testing }
+    let before = testing::arena_used();
+    let s = big(7);
+    let after = testing::arena_used();
+    println(str(after - before) + " " + s);
+}
+"#);
+    let bin = root().join(".ruc").join("test").join("native_return_no_leak.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", bin.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(&bin).output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert_eq!(text, "4 ok81", "returned value must not leak the callee's temporary, got {}", text);
 }
 
 #[test]

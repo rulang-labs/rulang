@@ -15,7 +15,7 @@ pub struct Diag {
     pub message: String,
 }
 
-const KNOWN_TYPES: &[&str] = &[
+pub const KNOWN_TYPES: &[&str] = &[
     "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
     "bool", "str", "bytes", "list", "map", "unit", "any", "option", "result",
 ];
@@ -44,7 +44,7 @@ fn is_array_type(t: &str) -> bool {
 fn is_owned_type(t: &str) -> bool {
     matches!(t, "bytes" | "list" | "map") || is_array_type(t)
 }
-const KNOWN_EFFECTS: &[&str] = &[
+pub const KNOWN_EFFECTS: &[&str] = &[
     "std::io", "std::fs", "std::str", "std::bytes", "std::math", "std::rand",
     "std::testing", "std::hash", "std::encoding", "std::json", "std::time", "std::env",
     "std::net", "std::task", "std::assert", "std::mmio", "std::option", "std::result",

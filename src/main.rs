@@ -30,6 +30,7 @@ mod target;
 mod x64;
 mod parser;
 mod sema;
+mod spec;
 mod stdlib;
 mod value;
 mod vm;
@@ -51,6 +52,7 @@ fn usage() {
     println!("  ruc build --native [--target <platform>] <file.ru> [-o out]          build native executable");
     println!("      platforms: windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64 (default: host)");
     println!("  ruc targets                                                         list native targets and std module support");
+    println!("  ruc spec [--json]                                                   dump machine-readable language spec");
     println!("  ruc run-bc <file.rubc> [args...]                                    run bytecode");
     println!("  ruc check <file.ru>                                                 check source");
     println!("  ruc ir <file.ru> [--json] [--symbols]                               dump Token/AST/IR");
@@ -90,6 +92,7 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<(), String> {
         "new" => cmd_new(args),
         "self-host" => cmd_self_host(args),
         "targets" => cmd_targets(args),
+        "spec" => cmd_spec(args),
         "-h" | "--help" | "help" => { usage(); Ok(()) }
         _ => Err(format!("unknown subcommand `{}`; run `ruc --help` for usage", cmd)),
     }
@@ -417,6 +420,15 @@ fn cmd_targets(_args: &[String]) -> Result<(), String> {
     }
     println!();
     println!("build with: ruc build --native --target <target> <file.ru> [-o out]");
+    Ok(())
+}
+
+fn cmd_spec(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--json") {
+        print!("{}", spec::json());
+    } else {
+        print!("{}", spec::summary());
+    }
     Ok(())
 }
 

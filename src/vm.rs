@@ -629,4 +629,24 @@ mod p1_region_tests {
         let mut vm = Vm::new(vec![]);
         assert!(vm.run(&bc).is_ok());
     }
+
+    #[test]
+    fn drop_releases_nested_containers_recursively() {
+        // 嵌套容器的释放必须是递归的：丢掉外层 list 后，内层容器也随之释放。
+        let inner = Value::list(vec![Value::Int(1)]);
+        let inner_rc = match &inner { Value::List(l) => std::rc::Rc::clone(l), _ => unreachable!() };
+        let outer = Value::list(vec![inner]);
+        assert_eq!(std::rc::Rc::strong_count(&inner_rc), 2, "outer list should hold the inner container");
+        drop(outer);
+        assert_eq!(std::rc::Rc::strong_count(&inner_rc), 1, "dropping outer must release the inner container");
+
+        // 容器里套 map、map 里再套 list，同样递归释放。
+        let deep = Value::list(vec![Value::Int(2)]);
+        let deep_rc = match &deep { Value::List(l) => std::rc::Rc::clone(l), _ => unreachable!() };
+        let map = Value::map(vec![("k".to_string(), deep)]);
+        let outer2 = Value::list(vec![map]);
+        assert_eq!(std::rc::Rc::strong_count(&deep_rc), 2);
+        drop(outer2);
+        assert_eq!(std::rc::Rc::strong_count(&deep_rc), 1);
+    }
 }
