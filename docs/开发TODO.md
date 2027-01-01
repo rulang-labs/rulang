@@ -367,11 +367,11 @@
   - 已完成：`src/selfupdate.rs`：读 `releases/latest`（`tag_name` + `assets`），按 `OS/ARCH` 选 `ruc-<os>-<arch>.tar.gz|.zip`，下载归档与其 `.sha256`，校验通过后 `tar -xf` 解包并原子替换（先写 `<target>.new` 再 rename，Unix 置 0755）。`https://` 走系统 `curl`，`http://` 用内置最简 HTTP GET（便于离线镜像与测试）。
   - 选项：`--check` 只打印 `current`/`latest`；`--base <url>` 指向镜像（读 `<base>/latest.json`）；`--install-to <path>` 指定替换目标（默认当前可执行文件）。
   - 测试：单测 `asset_name_has_platform_shape`、`json_fields_are_parsed`、`sha256_file_parses`；集成测试 `自升级检查与校验失败不改二进制`（本地 mock 发布服务：`--check` 输出、正常下载替换为 `NEWBIN`、坏校验和报 `checksum mismatch` 且原二进制保持 `ORIGINAL`）。
-- [ ] **P9-7** 域名 `rulanglabs.com` 落地：
-  - 先做静态文档站（GitHub Pages 自定义域名）+ 下载页（指向 Release 产物）；
-  - 注册表入口规划为 `https://rulanglabs.com/registry/`（`ruc` 支路默认索引地址，可 `--registry` 覆盖）；
-  - 不做账号体系：发布走 GitHub OAuth 或离线签名，避免 crates.io 式账号单点。
-  - 验收：域名可访问文档站与下载页；`ruc fetch` 能读该注册表索引（有网络时）。
+- [x] **P9-7** 域名 `rulanglabs.com` 落地：
+  - 已完成：静态站点 `site/`（`index.html` 落地页：快速开始、下载、文档、注册表与签名说明；`CNAME` = `rulanglabs.com`），GitHub Pages 工作流 `.github/workflows/pages.yml`（push 到 main 且 `site/**` 变化时部署 `site/`）。
+  - 已完成：官方注册表入口 `manifest::DEFAULT_REGISTRY = "https://rulanglabs.com/registry"`（`~/.ruc/config.toml` 未配置 default 时回落到它，仍可用 `--registry` 覆盖）；注册表索引拉取支持 `https://`（经系统 `curl`），不再因无 TLS 直接拒绝。
+  - 测试：单测 `default_registry_is_rulanglabs`；集成测试 `域名站点与默认注册表`（CNAME、落地页链接、Pages 工作流）。
+  - 待用户侧：在 Cloudflare DNS 把 `rulanglabs.com` CNAME 指向 `rulang-labs.github.io`，并在 GitHub 仓库 Settings → Pages 选择 GitHub Actions；注册表内容（`index/*.idx` + `store/<sha256>/`）后续按需发布到该路径。
 
 ---
 

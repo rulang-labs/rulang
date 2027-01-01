@@ -5124,3 +5124,16 @@ fn 自升级检查与校验失败不改二进制() {
     assert!(err.contains("checksum mismatch"), "expected checksum mismatch, got: {}", err);
     assert_eq!(fs::read(&target2).unwrap(), b"ORIGINAL");
 }
+
+#[test]
+fn 域名站点与默认注册表() {
+    let cname = fs::read_to_string(root().join("site").join("CNAME")).unwrap();
+    assert_eq!(cname.trim(), "rulanglabs.com");
+    let index = fs::read_to_string(root().join("site").join("index.html")).unwrap();
+    assert!(index.contains("rulanglabs.com"), "site should mention the domain");
+    assert!(index.contains("github.com/rulang-labs/rulang/releases"), "site should link releases");
+    assert!(index.contains("/registry/"), "site should document the registry endpoint");
+    let pages = fs::read_to_string(root().join(".github").join("workflows").join("pages.yml")).unwrap();
+    assert!(pages.contains("actions/deploy-pages"), "{}", pages);
+    assert!(pages.contains("path: site"), "{}", pages);
+}

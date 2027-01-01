@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rulang —— 为 AI 时代从零设计的系统级编程语言</title>
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", sans-serif; max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; line-height: 1.65; color: #1f2328; }
+    h1 { font-size: 2.2rem; margin-bottom: 0.2em; }
+    .sub { color: #57606a; margin-top: 0; }
+    code, pre { background: #f6f8fa; border-radius: 6px; }
+    code { padding: 0.15em 0.35em; }
+    pre { padding: 12px 14px; overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #d0d7de; padding: 6px 10px; text-align: left; }
+    a { color: #0969da; }
+    footer { margin-top: 48px; color: #57606a; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <h1>rulang</h1>
+  <p class="sub">为 AI 时代从零设计的系统级编程语言：语法正交、无宏、无隐式行为、默认安全，逐步自编译并面向自研操作系统。</p>
+
+  <h2>快速开始</h2>
+  <p>安装编译器（GitHub Release）：</p>
+  <pre><code># Linux x86-64
+curl -fsSL https://github.com/rulang-labs/rulang/releases/latest/download/ruc-linux-x86_64.tar.gz | tar xz
+./ruc-linux-x86_64 --version</code></pre>
+  <pre><code>// hello.ru
+use std::io;
+
+fn main() {
+    needs { std::io }
+    println("Hello, rulang!");
+}</code></pre>
+  <pre><code>ruc run hello.ru        # VM 运行
+ruc build --native hello.ru -o hello   # 原生 AOT 编译</code></pre>
+
+  <h2>下载</h2>
+  <ul>
+    <li><a href="https://github.com/rulang-labs/rulang/releases/latest">最新 Release（Linux / macOS / Windows）</a></li>
+    <li><a href="https://github.com/rulang-labs/rulang">源码仓库（GitHub）</a> · <a href="https://gitee.com/rulang-labs/rulang">镜像仓库（Gitee）</a></li>
+  </ul>
+  <p>自升级：<code>ruc self-update --check</code> / <code>ruc self-update</code>（校验 SHA-256 后原子替换）。</p>
+
+  <h2>文档</h2>
+  <ul>
+    <li><a href="https://github.com/rulang-labs/rulang/blob/main/README.md">README</a></li>
+    <li><a href="https://github.com/rulang-labs/rulang/blob/main/docs/cheatsheet.md">语法速查表</a></li>
+    <li><a href="https://github.com/rulang-labs/rulang/blob/main/docs/设计目标.md">设计目标</a></li>
+    <li><a href="https://github.com/rulang-labs/rulang/blob/main/docs/开发TODO.md">开发进度</a></li>
+    <li><a href="https://github.com/rulang-labs/rulang/blob/main/docs/库分发与二进制包设计.md">闭源库分发（.rui 契约 + 签名）</a></li>
+  </ul>
+
+  <h2>包与注册表</h2>
+  <p>注册表入口：<code>https://rulanglabs.com/registry/</code>（<code>ruc</code> 未配置时默认使用；也支持 <code>--registry</code> 指向自建注册表或 git / path 依赖）。</p>
+  <pre><code>[registries]
+default = { url = "https://rulanglabs.com/registry" }</code></pre>
+  <p>包发布采用离线 ed25519 签名（<code>ruc keygen</code> / <code>ruc sign</code> / <code>ruc verify</code>），不设账号体系。</p>
+
+  <footer>
+    rulang — <a href="https://github.com/rulang-labs/rulang">github.com/rulang-labs/rulang</a> · MIT License
+  </footer>
+</body>
+</html>

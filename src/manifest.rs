@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 
 use crate::ed25519;
 
+/// 官方注册表入口（P9-7）：`~/.ruc/config.toml` 未配置 default 时使用。
+pub const DEFAULT_REGISTRY: &str = "https://rulanglabs.com/registry";
+
 #[derive(Clone, Debug)]
 pub enum DepSource {
     Registry { version: String, registry: Option<String> },
@@ -20,8 +23,7 @@ pub enum DepSource {
 
 #[derive(Clone, Debug, Default)]
 pub struct Manifest {
-    pub name: String,
-    pub version: String,
+    pub name: String,    pub version: String,
     pub edition: String,
     pub entry: String,
     /// 闭源库的接口契约文件名（如 `foo.rui`）；有该字段时依赖按二进制包处理（P6-5）。
@@ -260,7 +262,8 @@ pub fn registry_location(cfg: &Config, name: Option<&str>) -> Result<String, Str
             return Ok(url.clone());
         }
         if name.is_none() {
-            return Err("no default registry configured; set [registries] default in ~/.ruc/config.toml".to_string());
+            // 未配置默认注册表时回落到官方入口（P9-7）。
+            return Ok(DEFAULT_REGISTRY.to_string());
         }
         if key.starts_with("http://") || key.starts_with("https://") || key.contains('/') || key.contains('\\') {
             return Ok(key);
@@ -392,10 +395,21 @@ pub fn read_index(registry: &Path, name: &str) -> Result<Vec<IndexEntry>, String
 }
 
 /// 最简 HTTP/1.0 GET（只支持 `http://`，无 TLS）。
+/// `https://` 走系统 `curl`（P9-7：官方注册表入口是 https）。
 pub fn http_get_text(url: &str) -> Result<String, String> {
     use std::io::{Read, Write};
+    if url.starts_with("https://") {
+        let out = std::process::Command::new("curl")
+            .args(["-fsSL", url])
+            .output()
+            .map_err(|e| format!("https request needs `curl`: {}", e))?;
+        if !out.status.success() {
+            return Err(format!("https request failed for `{}`: {}", url, String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+    }
     let rest = url.strip_prefix("http://")
-        .ok_or_else(|| format!("only http:// registry URLs are supported (no TLS): {}", url))?;
+        .ok_or_else(|| format!("unsupported URL (expected http:// or https://): {}", url))?;
     let (host_port, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -487,12 +501,10 @@ fn add_registry_package(
         return Err("dependency graph too deep".to_string());
     }
     let loc = registry_location(cfg, registry)?;
-    let (entries, label, dir_opt) = if loc.starts_with("http://") {
+    let (entries, label, dir_opt) = if loc.starts_with("http://") || loc.starts_with("https://") {
         let url = format!("{}/index/{}.idx", loc.trim_end_matches('/'), name);
         let text = http_get_text(&url)?;
         (parse_index_text(&text, &url)?, url, None)
-    } else if loc.starts_with("https://") {
-        return Err(format!("registry `{}` uses https which is not supported (no TLS)", loc));
     } else {
         let dir = PathBuf::from(&loc);
         let entries = read_index(&dir, name)?;
@@ -807,6 +819,13 @@ pub fn verify_and_cache(registry: &Path, entry: &IndexEntry) -> Result<PathBuf, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_registry_is_rulanglabs() {
+        let cfg = Config::default();
+        assert_eq!(registry_location(&cfg, None).unwrap(), DEFAULT_REGISTRY);
+        assert!(DEFAULT_REGISTRY.ends_with("/registry"));
+    }
 
     #[test]
     fn parse_manifest_and_sources() {
