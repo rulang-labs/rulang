@@ -3,6 +3,41 @@
 rulang 是一门面向 AI 时代、从零设计的系统级编程语言：语法正交、无宏、无隐式行为、默认内存安全，
 带显式副作用声明（`needs { … }`），并拥有**纯 rulang 编写的自编译编译器**。
 
+## 安装
+
+### 下载预编译二进制
+
+从 [Releases](https://github.com/rulang-labs/rulang/releases) 下载对应平台的压缩包，解压后把 `ruc` 放进 PATH：
+
+```bash
+# Linux x86-64
+curl -LO https://github.com/rulang-labs/rulang/releases/latest/download/ruc-linux-x86_64.tar.gz
+tar -xzf ruc-linux-x86_64.tar.gz
+sudo mv ruc-linux-x86_64 /usr/local/bin/ruc
+ruc --version
+```
+
+Windows 下载 `ruc-windows-x86_64.zip`，macOS（Apple Silicon）下载 `ruc-macos-aarch64.tar.gz`。
+
+### 从源码构建
+
+需要 Rust 工具链（只用于构建 Stage 0 引导编译器）：
+
+```bash
+git clone https://github.com/rulang-labs/rulang.git
+cd rulang
+cargo build --release --offline
+./target/release/ruc --version
+```
+
+## 编译器是用什么写的
+
+- **Stage 0（引导编译器）**：`src/`，用 **Rust** 实现，零外部依赖，负责编译 Stage 1。
+- **Stage 1**：`bootstrap/stage1/main.ru`，用 **rulang 自己**写的编译器，由 Stage 0 编译成字节码。
+- **纯 rulang 原生编译器**：`bootstrap/native_compiler/main.ru`（含 AArch64 后端），固定种子在
+  `bootstrap/native_seed/linux-x86_64/ruc`，可以不依赖 Rust 重建自身。
+- `ruc self-host` 验证 Stage 1 编译自身的三代字节码逐字节一致；`ruc self-host --native` 验证原生种子自举不动点。
+
 ## 快速开始
 
 ```bash
