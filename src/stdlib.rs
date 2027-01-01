@@ -22,6 +22,7 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::io::print", 1, 1), ("std::io::println", 0, usize::MAX),
     ("std::io::eprint", 1, 1), ("std::io::eprintln", 0, usize::MAX),
     ("std::io::input", 0, 1), ("std::io::args", 0, 0), ("std::io::exit", 0, 1),
+    ("std::io::read_line", 0, 0),
     // std::fs
     ("std::fs::read_file", 1, 1), ("std::fs::write_file", 2, 2),
     ("std::fs::read_bytes", 1, 1),
@@ -29,8 +30,14 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::fs::append_file", 2, 2), ("std::fs::exists", 1, 1),
     ("std::fs::list_dir", 1, 1), ("std::fs::mkdir", 1, 1), ("std::fs::remove", 1, 1),
     ("std::fs::rename", 2, 2), ("std::fs::copy", 2, 2), ("std::fs::metadata", 1, 1),
+    ("std::fs::open", 2, 2), ("std::fs::read_line", 1, 1), ("std::fs::read_all", 1, 1),
+    ("std::fs::write", 2, 2), ("std::fs::close", 1, 1),
     // 字符串格式化
     ("std::core::format", 1, usize::MAX),
+    // 容器常用方法
+    ("std::core::index_of", 2, 2), ("std::core::insert", 3, 3), ("std::core::remove_at", 2, 2),
+    ("std::core::sum", 1, 1), ("std::core::list_min", 1, 1), ("std::core::list_max", 1, 1),
+    ("std::core::values", 1, 1), ("std::core::items", 1, 1), ("std::core::merge", 2, 2),
     // std::str
     ("std::str::len", 1, 1), ("std::str::split", 2, 2), ("std::str::join", 2, 2),
     ("std::str::trim", 1, 1), ("std::str::contains", 2, 2), ("std::str::find", 2, 2),
@@ -71,6 +78,9 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     // std::time
     ("std::time::now_ms", 0, 0), ("std::time::now_sec", 0, 0),
     ("std::time::sleep_ms", 1, 1), ("std::time::format_utc", 1, 1),
+    ("std::time::parse_utc", 1, 1),
+    // std::process
+    ("std::process::run", 2, 2),
     // std::env
     ("std::env::get", 1, 1), ("std::env::set", 2, 2),
     ("std::env::cwd", 0, 0), ("std::env::all", 0, 0),
@@ -123,7 +133,14 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
 const ALIASES: &[(&str, &str)] = &[
     ("print", "std::io::print"), ("println", "std::io::println"),
     ("eprint", "std::io::eprint"), ("eprintln", "std::io::eprintln"),
+    ("read_line", "std::io::read_line"),
     ("format", "std::core::format"),
+    ("index_of", "std::core::index_of"), ("insert", "std::core::insert"),
+    ("remove_at", "std::core::remove_at"), ("sum", "std::core::sum"),
+    ("list_min", "std::core::list_min"), ("list_max", "std::core::list_max"),
+    ("values", "std::core::values"), ("items", "std::core::items"),
+    ("merge", "std::core::merge"),
+    ("parse_utc", "std::time::parse_utc"),
     ("input", "std::io::input"), ("args", "std::io::args"), ("exit", "std::io::exit"),
     ("read_file", "std::fs::read_file"), ("write_file", "std::fs::write_file"),
     ("write_bytes", "std::fs::write_bytes"),
@@ -308,6 +325,13 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let code = if a.is_empty() { 0 } else { a[0].as_int()? as i32 };
             std::process::exit(code);
         }
+        "std::io::read_line" => {
+            io::stdout().flush().ok();
+            let mut s = String::new();
+            let n = io::stdin().read_line(&mut s).map_err(|e| format!("failed to read stdin: {}", e))?;
+            if n == 0 { return Ok(Value::str(String::new())); }
+            Ok(Value::str(s.trim_end_matches(['\r', '\n']).to_string()))
+        }
 
         // ── std::fs ──
         "std::fs::read_bytes" => {
@@ -385,6 +409,68 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 ("modified".to_string(), Value::Int(mtime_ms)),
             ]))
         }
+        "std::fs::open" => {
+            let p = a[0].as_str()?;
+            let mode = a[1].as_str()?;
+            let mut opts = std_fs::OpenOptions::new();
+            match mode.as_str() {
+                "r" => { opts.read(true); }
+                "w" => { opts.write(true).create(true).truncate(true); }
+                "a" => { opts.append(true).create(true); }
+                "rw" => { opts.read(true).write(true).create(true); }
+                other => return Err(format!("fs::open: unsupported mode `{}` (use r/w/a/rw)", other)),
+            }
+            let f = opts.open(&p).map_err(|e| format!("failed to open `{}`: {}", p, e))?;
+            let id = next_file_handle();
+            file_handles().lock().map_err(|_| "file handle table poisoned".to_string())?.insert(id, f);
+            Ok(Value::Int(id))
+        }
+        "std::fs::read_line" => {
+            let id = a[0].as_int()?;
+            let mut table = file_handles().lock().map_err(|_| "file handle table poisoned".to_string())?;
+            let f = table.get_mut(&id).ok_or_else(|| format!("invalid file handle {}", id))?;
+            Ok(Value::str(read_line_from_file(f)))
+        }
+        "std::fs::read_all" => {
+            let id = a[0].as_int()?;
+            let mut table = file_handles().lock().map_err(|_| "file handle table poisoned".to_string())?;
+            let f = table.get_mut(&id).ok_or_else(|| format!("invalid file handle {}", id))?;
+            let mut buf = Vec::new();
+            f.read_to_end(&mut buf).map_err(|e| format!("failed to read handle {}: {}", id, e))?;
+            Ok(Value::bytes(buf))
+        }
+        "std::fs::write" => {
+            let id = a[0].as_int()?;
+            let mut table = file_handles().lock().map_err(|_| "file handle table poisoned".to_string())?;
+            let f = table.get_mut(&id).ok_or_else(|| format!("invalid file handle {}", id))?;
+            let data: Vec<u8> = match &a[1] {
+                Value::Bytes(b) => crate::arena::with_bytes(*b, |v| v.clone()),
+                other => other.to_display().into_bytes(),
+            };
+            f.write_all(&data).map_err(|e| format!("failed to write handle {}: {}", id, e))?;
+            Ok(Value::Int(data.len() as i64))
+        }
+        "std::fs::close" => {
+            let id = a[0].as_int()?;
+            let mut table = file_handles().lock().map_err(|_| "file handle table poisoned".to_string())?;
+            table.remove(&id).ok_or_else(|| format!("invalid file handle {}", id))?;
+            Ok(Value::Unit)
+        }
+        "std::process::run" => {
+            let prog = a[0].as_str()?;
+            let args: Vec<String> = match &a[1] {
+                Value::List(l) => crate::arena::with_list(*l, |v| v.iter().map(|x| x.to_display()).collect()),
+                other => return Err(format!("process::run expects a list of arguments, got `{}`", other.type_name())),
+            };
+            let out = std::process::Command::new(&prog).args(&args).output()
+                .map_err(|e| format!("failed to run `{}`: {}", prog, e))?;
+            Ok(Value::map(vec![
+                ("code".to_string(), Value::Int(out.status.code().unwrap_or(-1) as i64)),
+                ("stdout".to_string(), Value::str(String::from_utf8_lossy(&out.stdout).to_string())),
+                ("stderr".to_string(), Value::str(String::from_utf8_lossy(&out.stderr).to_string())),
+            ]))
+        }
+        "std::time::parse_utc" => Ok(Value::Int(parse_utc(&a[0].as_str()?)?)),
         "std::fs::remove" => {
             let p = a[0].as_str()?;
             if Path::new(&p).is_dir() {
@@ -981,6 +1067,105 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             Value::List(l) => Ok(crate::arena::with_list_mut(*l, |v| v.pop().unwrap_or(Value::Unit))),
             other => Err(format!("pop does not support `{}`", other.type_name())),
         },
+        "std::core::index_of" => match &a[0] {
+            Value::List(l) => Ok(crate::arena::with_list(*l, |v| {
+                let pos = v.iter().position(|x| x.value_eq(&a[1])).map(|i| i as i64).unwrap_or(-1);
+                Value::Int(pos)
+            })),
+            other => Err(format!("index_of expects list, got `{}`", other.type_name())),
+        },
+        "std::core::insert" => match &a[0] {
+            Value::List(l) => {
+                let idx = a[1].as_int()?;
+                let len = crate::arena::with_list_mut(*l, |v| {
+                    let i = if idx < 0 { 0 } else { (idx as usize).min(v.len()) };
+                    v.insert(i, a[2].clone());
+                    v.len()
+                });
+                Ok(Value::Int(len as i64))
+            }
+            other => Err(format!("insert expects list, got `{}`", other.type_name())),
+        },
+        "std::core::remove_at" => match &a[0] {
+            Value::List(l) => {
+                let idx = a[1].as_int()?;
+                crate::arena::with_list_mut(*l, |v| {
+                    if idx < 0 || idx as usize >= v.len() {
+                        return Err(format!("remove_at index {} out of bounds (length {})", idx, v.len()));
+                    }
+                    Ok(v.remove(idx as usize))
+                })
+            }
+            other => Err(format!("remove_at expects list, got `{}`", other.type_name())),
+        },
+        "std::core::sum" => match &a[0] {
+            Value::List(l) => {
+                let mut total: i64 = 0;
+                crate::arena::with_list(*l, |v| {
+                    for x in v {
+                        if let Value::Int(n) = x { total = total.wrapping_add(*n); }
+                    }
+                    total
+                });
+                Ok(Value::Int(total))
+            }
+            other => Err(format!("sum expects list of ints, got `{}`", other.type_name())),
+        },
+        "std::core::list_min" | "std::core::list_max" => match &a[0] {
+            Value::List(l) => {
+                let want_max = name == "std::core::list_max";
+                crate::arena::with_list(*l, |v| {
+                    if v.is_empty() { return Err(format!("{} on empty list", name)); }
+                    let all_int = v.iter().all(|x| matches!(x, Value::Int(_)));
+                    if all_int {
+                        let mut best = match &v[0] { Value::Int(n) => *n, _ => 0 };
+                        for x in v {
+                            if let Value::Int(n) = x {
+                                if (want_max && *n > best) || (!want_max && *n < best) { best = *n; }
+                            }
+                        }
+                        Ok(Value::Int(best))
+                    } else {
+                        let mut best = match &v[0] { Value::Str(s) => s.clone(), _ => return Err(format!("{} expects all ints or all strings", name)) };
+                        for x in v {
+                            match x {
+                                Value::Str(s) => {
+                                    if (want_max && s > &best) || (!want_max && s < &best) { best = s.clone(); }
+                                }
+                                _ => return Err(format!("{} expects all ints or all strings", name)),
+                            }
+                        }
+                        Ok(Value::str(best))
+                    }
+                })
+            }
+            other => Err(format!("{} expects list, got `{}`", name, other.type_name())),
+        },
+        "std::core::values" => match &a[0] {
+            Value::Map(m) => Ok(Value::list(crate::arena::with_map(*m, |v| v.values().cloned().collect()))),
+            other => Err(format!("values expects map, got `{}`", other.type_name())),
+        },
+        "std::core::items" => match &a[0] {
+            Value::Map(m) => {
+                let pairs: Vec<(String, Value)> = crate::arena::with_map(*m, |v| {
+                    v.iter().map(|(k, val)| (k.clone(), val.clone())).collect()
+                });
+                let mut out = Vec::with_capacity(pairs.len());
+                for (k, val) in pairs {
+                    out.push(Value::list(vec![Value::str(k), val]));
+                }
+                Ok(Value::list(out))
+            }
+            other => Err(format!("items expects map, got `{}`", other.type_name())),
+        },
+        "std::core::merge" => match (&a[0], &a[1]) {
+            (Value::Map(x), Value::Map(y)) => {
+                let mut out = crate::arena::with_map(*x, |v| v.clone());
+                crate::arena::with_map(*y, |v| { for (k, val) in v { out.insert(k.clone(), val.clone()); } });
+                Ok(Value::map(out.into_iter().collect()))
+            }
+            _ => Err("merge expects two maps".to_string()),
+        },
         "std::core::get" => index_get(&a[0], &a[1]),
         "std::core::set" => { index_set(&a[0], &a[1], &a[2])?; Ok(Value::Unit) }
         "std::core::slice" => call_builtin(vm, "std::str::slice", a),
@@ -1066,8 +1251,61 @@ fn now_ms() -> u128 {
 }
 
 /// 把 Unix 毫秒时间戳格式化为 UTC 时间字符串（无外部 chrono 依赖）。
-fn format_utc(ms: i64) -> String {
-    let days = ms.div_euclid(86_400_000);
+// ── 文件句柄表（fs::open 返回整数句柄） ──
+fn file_handles() -> &'static std::sync::Mutex<HashMap<i64, std_fs::File>> {
+    static T: OnceLock<std::sync::Mutex<HashMap<i64, std_fs::File>>> = OnceLock::new();
+    T.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn next_file_handle() -> i64 {
+    static N: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+    N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+}
+
+fn read_line_from_file(f: &mut std_fs::File) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut b = [0u8; 1];
+    loop {
+        match f.read(&mut b) {
+            Ok(0) => break,
+            Ok(_) => {
+                if b[0] == b'\n' { break; }
+                buf.push(b[0]);
+            }
+            Err(_) => break,
+        }
+    }
+    if buf.last() == Some(&b'\r') { buf.pop(); }
+    String::from_utf8_lossy(&buf).to_string()
+}
+
+/// 解析 `YYYY-MM-DDTHH:MM:SSZ`（也接受空格分隔与省略 Z）为 UTC 毫秒时间戳。
+fn parse_utc(s: &str) -> Result<i64, String> {
+    let t = s.trim().trim_end_matches('Z');
+    let t = t.replace('T', " ");
+    let parts: Vec<&str> = t.split_whitespace().collect();
+    if parts.len() != 2 { return Err(format!("time::parse_utc: expected `YYYY-MM-DDTHH:MM:SSZ`, got `{}`", s)); }
+    let d: Vec<i64> = parts[0].split('-').map(|x| x.parse::<i64>().unwrap_or(i64::MIN)).collect();
+    let tm: Vec<i64> = parts[1].split(':').map(|x| x.parse::<i64>().unwrap_or(i64::MIN)).collect();
+    if d.len() != 3 || tm.len() != 3 || d.iter().chain(tm.iter()).any(|v| *v == i64::MIN) {
+        return Err(format!("time::parse_utc: malformed timestamp `{}`", s));
+    }
+    let (y, m, day) = (d[0], d[1], d[2]);
+    let (hh, mm, ss) = (tm[0], tm[1], tm[2]);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&day) || !(0..24).contains(&hh) || !(0..60).contains(&mm) || !(0..60).contains(&ss) {
+        return Err(format!("time::parse_utc: out-of-range field in `{}`", s));
+    }
+    let yy = if m <= 2 { y - 1 } else { y };
+    let era = if yy >= 0 { yy } else { yy - 399 } / 400;
+    let yoe = yy - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Ok(days * 86_400_000 + hh * 3_600_000 + mm * 60_000 + ss * 1_000)
+}
+
+fn format_utc(ms: i64) -> String {    let days = ms.div_euclid(86_400_000);
     let sod = ms.rem_euclid(86_400_000);
     let hour = sod / 3_600_000;
     let minute = (sod % 3_600_000) / 60_000;

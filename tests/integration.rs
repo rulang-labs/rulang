@@ -5592,3 +5592,79 @@ fn main() {
         assert!(text.contains(want), "expected `{}` in output:\n{}", want, text);
     }
 }
+
+#[test]
+fn read_line与文件句柄与process与容器方法和time解析() {
+    let dir = root().join(".ruc").join("test").join("stdlib_batch3");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("h.txt");
+    let src = temp_file("stdlib_batch3.ru", &format!(r#"
+use std::io;
+use std::fs;
+use std::process;
+use std::time;
+
+fn main() {{
+    needs {{ std::io, std::fs, std::process, std::time }}
+    let xs = [3, 1, 2];
+    println(str(index_of(xs, 2)) + " " + str(index_of(xs, 9)));
+    insert(xs, 1, 9);
+    println(str(xs));
+    println(str(remove_at(xs, 1)) + " " + str(xs));
+    println(str(sum([1, 2, 3])) + " " + str(list_min([4, 2, 9])) + " " + str(list_max([4, 2, 9])));
+    let m = {{"a": 1, "b": 2}};
+    println(str(values(m)) + " " + str(items(m)));
+    println(str(merge({{"a": 1}}, {{"a": 5, "b": 2}})));
+    let r = process::run("echo", ["hi", "there"]);
+    println(str(r["code"]) + " " + r["stdout"]);
+    println(str(parse_utc("1970-01-01T00:00:00Z")) + " " + str(parse_utc("2024-01-01T00:00:00Z")));
+    println(time::format_utc(parse_utc("2024-01-01T00:00:00Z")));
+    let h = fs::open("{}", "w");
+    fs::write(h, "line1\nline2\n");
+    fs::close(h);
+    let r = fs::open("{}", "r");
+    println(fs::read_line(r) + "|" + fs::read_line(r) + "|" + fs::read_line(r) + "|");
+    fs::close(r);
+    let r2 = fs::open("{}", "r");
+    let all = fs::read_all(r2);
+    println(str(len(all)));
+    fs::close(r2);
+}}
+"#, path.display(), path.display(), path.display()));
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "batch3 run failed: {}{}", out, err);
+    for want in [
+        "2 -1", "[3, 9, 1, 2]", "9 [3, 1, 2]", "6 2 9",
+        "[1, 2] [[a, 1], [b, 2]]", "{a: 5, b: 2}", "0 hi there",
+        "0 1704067200000", "2024-01-01T00:00:00Z", "line1|line2||", "12",
+    ] {
+        assert!(out.contains(want), "expected `{}` in:\n{}", want, out);
+    }
+
+    // std::io::read_line 从 stdin 逐行读取
+    let stdin_src = temp_file("read_line_stdin.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    let a = read_line();
+    let b = read_line();
+    println("[" + a + "][" + b + "]");
+}
+"#);
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let mut child = Command::new(bin())
+        .current_dir(root())
+        .args(["run", stdin_src.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"hello\nworld\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "read_line run failed: {}", text);
+    assert!(text.contains("[hello][world]"), "{}", text);
+}

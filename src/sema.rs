@@ -51,7 +51,7 @@ pub const KNOWN_EFFECTS: &[&str] = &[
     "std::io", "std::fs", "std::str", "std::bytes", "std::math", "std::rand",
     "std::testing", "std::hash", "std::encoding", "std::json", "std::time", "std::env",
     "std::net", "std::task", "std::assert", "std::mmio", "std::option", "std::result",
-    "std::atomic", "std::path",
+    "std::atomic", "std::path", "std::process",
 ];
 
 /// 外部接口函数（来自 `.rui` 契约，P6-5）。`name` 形如 `foo::add`。
@@ -728,10 +728,15 @@ fn infer_type(
                     | "std::path::join" | "std::path::basename" | "std::path::dirname"
                     | "std::path::extension" | "std::path::normalize" => Some("str".to_string()),
                     "std::core::sort" | "std::core::reverse" | "std::str::lines"
-                    | "std::str::split_whitespace" => Some("list".to_string()),
-                    "std::str::count" | "std::fs::copy" => Some("int".to_string()),
-                    "std::fs::metadata" => Some("map".to_string()),
+                    | "std::str::split_whitespace" | "std::core::values" | "std::core::items"
+                    => Some("list".to_string()),
+                    "std::str::count" | "std::fs::copy" | "std::core::index_of"
+                    | "std::core::insert" | "std::fs::write" => Some("int".to_string()),
+                    "std::fs::metadata" | "std::process::run" | "std::core::merge" => Some("map".to_string()),
                     "std::path::is_absolute" => Some("bool".to_string()),
+                    "std::io::read_line" | "std::fs::read_line" => Some("str".to_string()),
+                    "std::fs::read_all" => Some("bytes".to_string()),
+                    "std::fs::open" | "std::time::parse_utc" | "std::core::sum" => Some("int".to_string()),
                     "std::core::to_int" | "std::str::len" | "std::str::find" | "std::str::ord"
                     | "std::time::now_ms" | "std::time::now_sec" | "std::math::sqrt"
                     | "std::testing::arena_used"
