@@ -4940,3 +4940,108 @@ fn 闭源库签名与离线验签() {
     let (ok, _, err) = run_cli(&["check", main_ru.to_str().unwrap()]);
     assert!(!ok && err.contains("signature check failed"), "expected signature failure, got: {}", err);
 }
+
+/// P6-9 端到端验收：接口生成 → 闭源库打包（无源码）→ 签名 → 消费方验签、编译、运行、沙箱。
+#[test]
+fn 闭源库端到端验收() {
+    let base = root().join(".ruc").join("test").join("closed_e2e");
+    let _ = fs::remove_dir_all(&base);
+    let src_dir = base.join("src");
+    let pkg = base.join("pkg");
+    let app = base.join("app");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::create_dir_all(&pkg).unwrap();
+    fs::create_dir_all(&app).unwrap();
+
+    // 1) 库源码只存在于打包目录之外
+    let lib_ru = src_dir.join("mathlib.ru");
+    fs::write(&lib_ru, r#"
+use std::fs;
+
+/// Adds two numbers.
+#[export]
+fn add(a: int, b: int) -> int { return a + b; }
+
+#[export]
+fn factorial(n: int) -> int {
+    if n <= 1 { return 1; }
+    return n * factorial(n - 1);
+}
+
+#[export]
+fn file_exists(path: str) -> bool {
+    needs { std::fs }
+    return fs::exists(path);
+}
+"#).unwrap();
+
+    // 2) 打包：只有 .rui 契约 + .rubc 实现 + ru.toml，没有 .ru 源码
+    let rui = pkg.join("mathlib.rui");
+    let rubc = pkg.join("mathlib.rubc");
+    let (ok, _, err) = run_cli(&["build", "--interface", lib_ru.to_str().unwrap(), "-o", rui.to_str().unwrap()]);
+    assert!(ok, "interface build failed: {}", err);
+    let (ok, _, err) = run_cli(&["build", lib_ru.to_str().unwrap(), "-o", rubc.to_str().unwrap()]);
+    assert!(ok, "bytecode build failed: {}", err);
+    let rui_text = fs::read_to_string(&rui).unwrap();
+    assert!(rui_text.contains("fn add(a: int, b: int) -> int"), "{}", rui_text);
+    assert!(rui_text.contains("fn file_exists(path: str) -> bool needs { std::fs }"), "{}", rui_text);
+
+    // 3) 签名：契约 + 产物由同一 ed25519 签名绑定
+    let key = base.join("k.key");
+    let (ok, out, err) = run_cli(&["keygen", "--email", "e2e@example.com", "-o", key.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let pubkey = out.lines().find_map(|l| l.strip_prefix("public_key ")).unwrap_or("").to_string();
+    assert_eq!(pubkey.len(), 64, "{}", out);
+    let sig = pkg.join("mathlib.sig");
+    let (ok, _, err) = run_cli(&["sign", rui.to_str().unwrap(), rubc.to_str().unwrap(),
+        "--key", key.to_str().unwrap(), "-o", sig.to_str().unwrap()]);
+    assert!(ok, "sign failed: {}", err);
+    let (ok, vout, err) = run_cli(&["verify", rui.to_str().unwrap(), rubc.to_str().unwrap(),
+        "--sig", sig.to_str().unwrap()]);
+    assert!(ok, "verify failed: {}{}", vout, err);
+
+    fs::write(pkg.join("ru.toml"), format!(
+        "[package]\nname = \"mathlib\"\nversion = \"0.1.0\"\nentry = \"mathlib.rubc\"\ninterface = \"mathlib.rui\"\nsignature = \"mathlib.sig\"\npubkey = \"{}\"\n",
+        pubkey)).unwrap();
+    assert!(
+        fs::read_dir(&pkg).unwrap().all(|e| e.unwrap().path().extension().map(|x| x != "ru").unwrap_or(true)),
+        "package dir must not contain .ru sources"
+    );
+
+    // 4) 消费方工程：只依赖闭源包
+    fs::write(app.join("ru.toml"), "[package]\nname = \"closed_app\"\nversion = \"0.1.0\"\nentry = \"main.ru\"\n\n[dependencies]\nmathlib = { path = \"../pkg\" }\n").unwrap();
+    fs::write(app.join("main.ru"), r#"
+use mathlib;
+use std::io;
+
+fn main() {
+    needs { std::io, std::fs }
+    println(str(mathlib::add(20, 22)));
+    println(str(mathlib::factorial(6)));
+    println(str(mathlib::file_exists("examples/hello.ru")));
+}
+"#).unwrap();
+    let main_ru = app.join("main.ru");
+
+    let (ok, _, err) = run_cli(&["check", main_ru.to_str().unwrap()]);
+    assert!(ok, "check failed: {}", err);
+
+    let (ok, out, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
+    assert!(ok, "run failed: {}{}", out, err);
+    assert!(out.starts_with("42\n720\ntrue\n"), "unexpected output: {}", out);
+
+    let app_rubc = app.join("main.rubc");
+    let (ok, _, err) = run_cli(&["build", main_ru.to_str().unwrap(), "-o", app_rubc.to_str().unwrap()]);
+    assert!(ok, "build failed: {}", err);
+    let (ok, out2, err) = run_cli(&["run-bc", app_rubc.to_str().unwrap()]);
+    assert!(ok, "run-bc failed: {}{}", out2, err);
+    assert!(out2.starts_with("42\n720\ntrue\n"), "unexpected run-bc output: {}", out2);
+
+    // 5) 沙箱仍生效：未授予 std::fs 时拒绝，授权后恢复
+    let (ok, _, err) = run_cli(&["run", "--sandbox", main_ru.to_str().unwrap()]);
+    assert!(!ok, "sandbox should deny undeclared capability");
+    assert!(err.contains("capability denied"), "expected capability diagnostic, got: {}", err);
+    let (ok, out3, err) = run_cli(&["run", "--sandbox", "--allow", "std::fs", main_ru.to_str().unwrap()]);
+    assert!(ok, "sandbox run with --allow std::fs failed: {}{}", out3, err);
+    assert!(out3.starts_with("42\n720\ntrue\n"), "{}", out3);
+}

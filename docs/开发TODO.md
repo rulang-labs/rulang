@@ -326,7 +326,9 @@
   - 已完成：`src/signature.rs` —— 包摘要 = 按文件名排序后对每个文件 `sha256  名字\n` 拼接再 SHA-256，ed25519 签名绑定「`.rui` 契约 + 实现产物」；签名文本 `rusig1` 头 + `pubkey` / `digest` / `files` / `sig` 五行。
   - 已完成：`ruc sign <file>... --key <keyfile> [-o out.sig]`（默认 `<首个文件>.sig`）与 `ruc verify <file>... --sig <sigfile> [--pub <hex>]`；`ru.toml` 新增 `signature`/`pubkey` 字段，消费方加载闭源库时自动验签，公钥不匹配报 `does not match expected`。
   - 测试：单测 `sign_and_verify_roundtrip`、`tampered_artifact_is_rejected`、`wrong_key_is_rejected`、`order_of_files_does_not_matter`；集成测试 `闭源库签名与离线验签`（CLI 往返、`--pub` 不匹配、篡改产物 digest mismatch、带签名依赖可运行、篡改 `.rui` 后 `ruc check` 报 signature check failed）。
-- [ ] **P6-9** 验收：发布一个闭源库 + 示例工程，验证「无源码也能编译、运行、`--sandbox` 仍生效」。
+- [x] **P6-9** 验收：发布一个闭源库 + 示例工程，验证「无源码也能编译、运行、`--sandbox` 仍生效」。
+  - 已完成：集成测试 `闭源库端到端验收` 覆盖完整链路——`ruc build --interface` 生成 `.rui`（含 `needs { std::fs }`）→ `ruc build` 生成 `.rubc` → `ruc keygen`/`ruc sign` 签名 → `ruc verify` 通过 → 打包目录只留 `.rui`/`.rubc`/`.sig`/`ru.toml`（断言无 `.ru`）→ 消费方工程 `ruc check`/`ruc run`/`ruc build`/`ruc run-bc` 输出 `42`/`720`/`true` → `--sandbox` 未授权时 `capability denied`、`--allow std::fs` 后恢复。
+  - 说明：至此 P6 闭源库链路（P6-4 ~ P6-9）完成：契约、二进制依赖、ABI 哈希、C ABI 静态库、签名验签、端到端验收。
 
 ---
 
