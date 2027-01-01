@@ -6070,7 +6070,7 @@ fn mod高级特性pub_use单符号_内联块与super_self() {
     let dir = root().join(".ruc").join("test").join("mod_adv");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("math.ru"), r#"
+    fs::write(dir.join("m_math.ru"), r#"
 pub fn add(a: int, b: int) -> int { return a + b; }
 
 fn helper(x: int) -> int { return x * 10; }
@@ -6082,8 +6082,8 @@ pub fn from_root(x: int) -> int { return super::root_fn(x); }
     let main_ru = dir.join("main.ru");
     fs::write(&main_ru, r#"
 use std::io;
-mod math;
-use math::add;
+mod m_math;
+use m_math::add;
 
 mod inline1 {
     pub fn twice(x: int) -> int { return x * 2; }
@@ -6094,9 +6094,9 @@ fn root_fn(x: int) -> int { return x + 100; }
 fn main() {
     needs { std::io }
     println(str(add(1, 2)));
-    println(str(math::add(3, 4)));
-    println(str(math::with_helper(5)));
-    println(str(math::from_root(1)));
+    println(str(m_math::add(3, 4)));
+    println(str(m_math::with_helper(5)));
+    println(str(m_math::from_root(1)));
     println(str(inline1::twice(21)));
 }
 "#).unwrap();
@@ -6110,10 +6110,31 @@ fn main() {
 
     // 私有函数不可跨模块调用
     let priv_ru = dir.join("priv.ru");
-    fs::write(&priv_ru, "use math;\nfn main() { let x = math::helper(1); }\n").unwrap();
+    fs::write(&priv_ru, "use m_math;\nfn main() { let x = m_math::helper(1); }\n").unwrap();
     let (ok, _, err) = run_cli(&["check", priv_ru.to_str().unwrap()]);
     assert!(!ok, "private module fn must not be callable outside");
     assert!(err.contains("helper"), "{}", err);
+}
+
+#[test]
+fn use单符号as别名() {
+    let dir = root().join(".ruc").join("test").join("mod_alias");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("m.ru"), "pub fn add(a: int, b: int) -> int { return a + b; }\npub fn sub(a: int, b: int) -> int { return a - b; }\n").unwrap();
+    let main_ru = dir.join("main.ru");
+    // use foo::bar as baz 写在 mod 之前（pending 路径）与之后都要生效
+    fs::write(&main_ru, "use std::io;\nuse m::add as plus;\nmod m;\nuse m::sub as minus;\nfn main() { needs { std::io } println(str(plus(1, 2))); println(str(minus(5, 1))); }\n").unwrap();
+    let (ok, out, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
+    assert!(ok, "use as alias run failed: {}{}", out, err);
+    assert_eq!(out.lines().filter(|l| l.trim() == "3" || l.trim() == "4").count(), 2, "{}", out);
+
+    // 与本地函数同名时给出明确诊断
+    let conflict = dir.join("conflict.ru");
+    fs::write(&conflict, "mod m;\nuse m::add;\nfn add(a: int, b: int) -> int { return a * b; }\nfn main() { println(str(add(2, 3))); }\n").unwrap();
+    let (ok, _, err) = run_cli(&["check", conflict.to_str().unwrap()]);
+    assert!(!ok, "conflicting import must fail");
+    assert!(err.contains("conflicts with the local function"), "{}", err);
 }
 
 #[test]

@@ -536,7 +536,7 @@ fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<Strin
             if !declared.contains(&n) { declared.push(n); }
         }
     }
-    let mut pending_uses: Vec<(String, String)> = Vec::new();
+    let mut pending_uses: Vec<(String, String, String)> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let line = &lines[i];
@@ -574,14 +574,20 @@ fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<Strin
         // use foo::bar;（只导入单个符号）→ 记录别名，之后把 bar( 改写成 foo::bar(
         if let Some(rest) = trimmed.strip_prefix("use ") {
             if let Some(path) = rest.strip_suffix(';') {
-                let segs: Vec<&str> = path.trim().split("::").collect();
+                let path = path.trim();
+                let (path, alias) = match path.find(" as ") {
+                    Some(idx) => (path[..idx].trim(), Some(path[idx + 4..].trim().to_string())),
+                    None => (path, None),
+                };
+                let segs: Vec<&str> = path.split("::").collect();
                 if segs.len() == 2 && declared.iter().any(|m| m == segs[0]) {
                     let module = segs[0];
                     let sym = segs[1];
+                    let alias_name = alias.clone().unwrap_or_else(|| sym.to_string());
                     if seen.iter().any(|m| m == module) {
                         let known = exports.iter().any(|(m, pubs)| m == module && pubs.iter().any(|p| p == sym));
                         if known {
-                            aliases.push((sym.to_string(), format!("{}::{}", module, sym)));
+                            aliases.push((alias_name, format!("{}::{}", module, sym)));
                             i += 1;
                             continue;
                         }
@@ -591,7 +597,7 @@ fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<Strin
                         ));
                     }
                     // 模块还没展开到（use 写在 mod 之前）：先记下来，最后统一校验
-                    pending_uses.push((module.to_string(), sym.to_string()));
+                    pending_uses.push((module.to_string(), sym.to_string(), alias_name));
                     i += 1;
                     continue;
                 }
@@ -600,10 +606,10 @@ fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<Strin
         body.push(line.clone());
         i += 1;
     }
-    for (module, sym) in &pending_uses {
+    for (module, sym, alias_name) in &pending_uses {
         let known = exports.iter().any(|(m, pubs)| m == module && pubs.iter().any(|p| p == sym));
         if known {
-            aliases.push((sym.clone(), format!("{}::{}", module, sym)));
+            aliases.push((alias_name.clone(), format!("{}::{}", module, sym)));
         } else {
             return Err(format!(
                 "`use {}::{}` refers to a missing or private symbol (only `pub fn` are exported)",
@@ -618,6 +624,24 @@ fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<Strin
                 prefix_text.push_str(&mangled);
                 prefix_text.push('\n');
             }
+        }
+    }
+    // 单符号 import 与本地同名函数冲突时给出明确诊断（否则改名后会报「重复定义」）
+    let mut local_fns: Vec<String> = Vec::new();
+    for line in &body {
+        let t = line.trim();
+        let t = t.strip_prefix("pub ").unwrap_or(t).trim();
+        if let Some(rest) = t.strip_prefix("fn ") {
+            let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            if !name.is_empty() { local_fns.push(name); }
+        }
+    }
+    for (sym, target) in &aliases {
+        if local_fns.iter().any(|f| f == sym) {
+            return Err(format!(
+                "`use {}` imports `{}`, which conflicts with the local function `{}`; rename one of them or use `use {} as <alias>;`",
+                target, sym, sym, target
+            ));
         }
     }
     // 应用单符号 import 别名与嵌套模块引用前缀（`bar::b` → `foo::bar::b`）
