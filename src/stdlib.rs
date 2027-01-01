@@ -20,6 +20,7 @@ use crate::vm::{index_get, index_set, Vm};
 const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     // std::io
     ("std::io::print", 1, 1), ("std::io::println", 0, usize::MAX),
+    ("std::io::eprint", 1, 1), ("std::io::eprintln", 0, usize::MAX),
     ("std::io::input", 0, 1), ("std::io::args", 0, 0), ("std::io::exit", 0, 1),
     // std::fs
     ("std::fs::read_file", 1, 1), ("std::fs::write_file", 2, 2),
@@ -27,6 +28,9 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::fs::write_bytes", 2, 2),
     ("std::fs::append_file", 2, 2), ("std::fs::exists", 1, 1),
     ("std::fs::list_dir", 1, 1), ("std::fs::mkdir", 1, 1), ("std::fs::remove", 1, 1),
+    ("std::fs::rename", 2, 2), ("std::fs::copy", 2, 2), ("std::fs::metadata", 1, 1),
+    // 字符串格式化
+    ("std::core::format", 1, usize::MAX),
     // std::str
     ("std::str::len", 1, 1), ("std::str::split", 2, 2), ("std::str::join", 2, 2),
     ("std::str::trim", 1, 1), ("std::str::contains", 2, 2), ("std::str::find", 2, 2),
@@ -109,6 +113,8 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
 /// 短别名 → 规范名
 const ALIASES: &[(&str, &str)] = &[
     ("print", "std::io::print"), ("println", "std::io::println"),
+    ("eprint", "std::io::eprint"), ("eprintln", "std::io::eprintln"),
+    ("format", "std::core::format"),
     ("input", "std::io::input"), ("args", "std::io::args"), ("exit", "std::io::exit"),
     ("read_file", "std::fs::read_file"), ("write_file", "std::fs::write_file"),
     ("write_bytes", "std::fs::write_bytes"),
@@ -241,6 +247,36 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
     match name {
         // ── std::io ──
         "std::io::print" => { vm.emit(&a[0].to_display()); Ok(Value::Unit) }
+        "std::io::eprint" => { eprint!("{}", a[0].to_display()); Ok(Value::Unit) }
+        "std::io::eprintln" => {
+            let line: Vec<String> = a.iter().map(|v| v.to_display()).collect();
+            eprintln!("{}", line.join(" "));
+            Ok(Value::Unit)
+        }
+        "std::core::format" => {
+            let tmpl = a[0].to_display();
+            let mut out = String::new();
+            let chars: Vec<char> = tmpl.chars().collect();
+            let mut argi = 1usize;
+            let mut i = 0usize;
+            while i < chars.len() {
+                let c = chars[i];
+                if c == '{' && i + 1 < chars.len() && chars[i + 1] == '{' { out.push('{'); i += 2; continue; }
+                if c == '}' && i + 1 < chars.len() && chars[i + 1] == '}' { out.push('}'); i += 2; continue; }
+                if c == '{' && i + 1 < chars.len() && chars[i + 1] == '}' {
+                    if argi >= a.len() {
+                        return Err(format!("format: not enough arguments for `{{}}` (template `{}`)", tmpl));
+                    }
+                    out.push_str(&a[argi].to_display());
+                    argi += 1;
+                    i += 2;
+                    continue;
+                }
+                out.push(c);
+                i += 1;
+            }
+            Ok(Value::str(out))
+        }
         "std::io::println" => {
             let line: Vec<String> = a.iter().map(|v| v.to_display()).collect();
             vm.emit_line(&line.join(" "));
@@ -307,6 +343,33 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let p = a[0].as_str()?;
             std_fs::create_dir_all(&p).map_err(|e| format!("failed to create directory `{}`: {}", p, e))?;
             Ok(Value::Unit)
+        }
+        "std::fs::rename" => {
+            let from = a[0].as_str()?;
+            let to = a[1].as_str()?;
+            std_fs::rename(&from, &to)
+                .map_err(|e| format!("failed to rename `{}` -> `{}`: {}", from, to, e))?;
+            Ok(Value::Unit)
+        }
+        "std::fs::copy" => {
+            let from = a[0].as_str()?;
+            let to = a[1].as_str()?;
+            let n = std_fs::copy(&from, &to)
+                .map_err(|e| format!("failed to copy `{}` -> `{}`: {}", from, to, e))?;
+            Ok(Value::Int(n as i64))
+        }
+        "std::fs::metadata" => {
+            let p = a[0].as_str()?;
+            let md = std_fs::metadata(&p).map_err(|e| format!("failed to stat `{}`: {}", p, e))?;
+            let mtime_ms = md.modified().ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            Ok(Value::map(vec![
+                ("size".to_string(), Value::Int(md.len() as i64)),
+                ("is_dir".to_string(), Value::Bool(md.is_dir())),
+                ("modified".to_string(), Value::Int(mtime_ms)),
+            ]))
         }
         "std::fs::remove" => {
             let p = a[0].as_str()?;

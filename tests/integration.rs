@@ -5525,3 +5525,35 @@ fn main() { println(str(math::clamp(5, 10, 0))); }
     assert!(!ok, "clamp with min > max must return an error");
     assert!(format!("{}{}", out, err).contains("min <= max"), "{}{}", out, err);
 }
+
+#[test]
+fn format与eprint与fs扩展() {
+    let dir = root().join(".ruc").join("test").join("format_fs");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.txt");
+    let b = dir.join("b.txt");
+    let c = dir.join("c.txt");
+    let src = temp_file("format_fs.ru", &format!(r#"
+use std::io;
+use std::fs;
+
+fn main() {{
+    needs {{ std::io, std::fs }}
+    println(format("x={{}} y={{}} {{{{literal}}}}", 1, "two"));
+    eprintln("to stderr");
+    write_file("{}", "hello");
+    fs::copy("{}", "{}");
+    let md = fs::metadata("{}");
+    println(str(md["size"]) + " " + str(md["is_dir"]));
+    fs::rename("{}", "{}");
+}}
+"#, a.display(), a.display(), b.display(), a.display(), b.display(), c.display()));
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "run failed: {}{}", out, err);
+    assert!(out.contains("x=1 y=two {literal}"), "{}", out);
+    assert!(out.contains("5 false"), "{}", out);
+    assert!(err.contains("to stderr"), "{}", err);
+    assert!(c.is_file(), "rename target should exist");
+    assert!(!b.exists(), "rename source should be gone");
+}

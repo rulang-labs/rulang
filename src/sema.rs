@@ -721,7 +721,10 @@ fn infer_type(
                     "std::str::split" | "std::str::chars" | "std::core::keys" => Some("list".to_string()),
                     "std::str::join" | "std::encoding::hex_encode" | "std::core::to_str"
                     | "std::encoding::base64_encode" | "std::hash::sha256" | "std::hash::fnv1a"
-                    | "std::json::stringify" | "std::time::format_utc" => Some("str".to_string()),
+                    | "std::json::stringify" | "std::time::format_utc"
+                    | "std::core::format" => Some("str".to_string()),
+                    "std::fs::metadata" => Some("map".to_string()),
+                    "std::fs::copy" => Some("int".to_string()),
                     "std::core::to_int" | "std::str::len" | "std::str::find" | "std::str::ord"
                     | "std::time::now_ms" | "std::time::now_sec" | "std::math::sqrt"
                     | "std::testing::arena_used"
