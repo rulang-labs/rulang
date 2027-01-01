@@ -937,3 +937,61 @@ fn main() {
     assert!(seed_bc.status.success(), "{}", String::from_utf8_lossy(&seed_bc.stderr));
     assert_eq!(seed_bc.stdout, vm_bc.stdout);
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器内嵌解释器容器与option支持() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_interp");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    fs::write(&src, r#"use std::io;
+fn main() {
+    needs { std::io }
+    let m = {"a": 1, "b": 2};
+    println(str(m["a"]));
+    println(str(len(m)));
+    println(str(has(m, "a")));
+    println(str(keys(m)));
+    m["c"] = 3;
+    println(str(len(m)));
+    del(m, "c");
+    println(str(len(m)));
+    let xs = [];
+    push(xs, 3);
+    push(xs, 4);
+    xs[0] = 9;
+    println(str(xs[0]));
+    println(str(pop(xs)));
+    println(str(len(xs)));
+    println(str(get(m, "b")));
+    set(m, "d", 7);
+    println(str(len(m)));
+}
+"#).unwrap();
+    let vm = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(vm.status.success());
+    let interp = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "bootstrap/native_compiler/main.ru", "--", "run", src.to_str().unwrap()]).output().unwrap();
+    assert!(interp.status.success(), "{}", String::from_utf8_lossy(&interp.stderr));
+    assert_eq!(interp.stdout, vm.stdout);
+    assert_eq!(String::from_utf8_lossy(&interp.stdout).trim(), "1\n2\ntrue\n[a, b]\n3\n2\n9\n4\n1\n2\n3");
+    let opt = dir.join("opt.ru");
+    fs::write(&opt, r#"use std::io;
+use std::option;
+fn pick(xs: list) -> option {
+    var o = option::none();
+    if len(xs) > 0 { o = option::some(xs[0]); }
+    let v = o?;
+    return option::some(v);
+}
+fn main() {
+    needs { std::io }
+    println(str(option::unwrap(pick([7]))));
+}
+"#).unwrap();
+    let interp_opt = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "bootstrap/native_compiler/main.ru", "--", "run", opt.to_str().unwrap()]).output().unwrap();
+    assert!(interp_opt.status.success(), "{}", String::from_utf8_lossy(&interp_opt.stderr));
+    assert_eq!(String::from_utf8_lossy(&interp_opt.stdout).trim(), "7");
+}

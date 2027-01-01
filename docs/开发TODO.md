@@ -153,6 +153,8 @@
   - 已完成：`native_compiler` 同步 `bench <directory>`（同样的字节码基准），原生种子支持 `bench`。
   - 已完成：Stage 1 与 `native_compiler` 实现 `run <file.ru>` 与 `run-bc <file.rubc>`：内嵌字节码解释器（栈/槽/帧/全局、PUSH/LOAD/STORE/算术/比较/索引/跳转/调用/返回/容器字面量/区间等指令，print/println/str/len/type_of/assert/math 等内建）；Stage 1 另含 RUBC0001 解码器；`native_x64` 与 `native_compiler` 支持 any 键动态下标（按标签拆箱）。测试 `原生种子支持run与run_bc`（与 VM 输出差分）；`原生Stage1字节码与Stage0一致` 改为用原生种子构建 Stage 1（Rust 原生后端不支持异构列表）；原生种子更新至 `c30dea84…`，Stage 1 字节码种子更新至 `658b0c3a…`。
   - 待做：`test`/`serve`/`remote` 子命令与更大范围的内建覆盖。
+  - 已完成：解释器补齐 map 字面量（op 30）、`?`/option/result（op 35 + option/result 内建）、index_set（op 22）、push/pop/get/set/keys/has/del 容器内建；`native_x64`/`native_compiler` 新增 any 下标写入助手 `any_set`（-100/-95）与 any 容器内建分派（按标签拆箱/分派）；测试 `原生编译器内嵌解释器容器与option支持`（与 `ruc run` 输出差分；option/`?` 因为 Stage 0 VM 未实现对应内建，用固定期望校验）。
+  - 已知限制：map 字面量/容器内建在**原生种子**编译出的解释器中仍有 key 装箱不一致问题（VM 内运行的解释器正常），留待下一轮修复。
   - 种子：`bootstrap/seed_py/stage1.rubc` 258666 字节，SHA-256 `658b0c3a…`。
 - [x] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
   - 已完成：仅用 Python 标准库（`python bootstrap/seed_py/verify.py`）完成字节码自举不动点验证（`stage1.rubc` SHA-256 `c0e79f23b7f5fc5707cf0212eca22691814dc61ed346b09dbe5df1ed1ecd21ab`）；`python bootstrap/seed_py/runner.py` 可在无 Rust 环境编译并运行示例；原生种子链 `bootstrap/native_seed/linux-x86_64/ruc` 亦无需 cargo。

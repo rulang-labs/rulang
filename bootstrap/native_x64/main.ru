@@ -721,6 +721,10 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 merge_context = "normal";
             } else if container == "bytes" {
                 merge_types(key_kind, "int"); merge_types(value_kind, "int");
+            } else if container == "any" {
+                if key_kind != "int" && key_kind != "str" && key_kind != "any" {
+                    panic("dynamic index-set key must be int or str, got " + key_kind + ", at " + merge_context);
+                }
             } else {
                 merge_types(key_kind, "int");
                 write_list_type(container_raw, key_original, value_kind, consts);
@@ -812,6 +816,9 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 } else if container == "bytes" {
                     merge_types(key_kind, "int");
                     push(stack, "int");
+                } else if container == "any" {
+                    if key_kind != "int" && key_kind != "str" && key_kind != "any" { panic("dynamic get key must be int or str, got " + key_kind + ", at " + merge_context); }
+                    push(stack, "any");
                 } else {
                     merge_types(key_kind, "int");
                     push(stack, read_list_type(container, key_original, consts));
@@ -830,6 +837,8 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                     merge_context = "normal";
                 } else if container == "bytes" {
                     merge_types(key_kind, "int"); merge_types(value_kind, "int");
+                } else if container == "any" {
+                    if key_kind != "int" && key_kind != "str" && key_kind != "any" { panic("dynamic set key must be int or str, got " + key_kind + ", at " + merge_context); }
                 } else {
                     merge_types(key_kind, "int");
                     write_list_type(container_raw, key_original, value_kind, consts);
@@ -840,19 +849,19 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 take_type(stack, "str");
                 let container = take_type(stack, "any");
                 if starts_with(container, "@") { merge_types(container, new_empty_map_type()); }
-                else if !is_map_type(container) { panic("has expects map, got " + container + ", at " + merge_context); }
+                else if !is_map_type(container) && container != "any" { panic("has expects map, got " + container + ", at " + merge_context); }
                 push(stack, "bool");
             } else if name == "del" || name == "std::core::del" {
                 if c != 2 { panic("del expects two arguments"); }
                 take_type(stack, "str");
                 let container = take_type(stack, "any");
-                if !is_map_type(container) { panic("del expects map, got " + container + ", at " + merge_context); }
+                if !is_map_type(container) && container != "any" { panic("del expects map, got " + container + ", at " + merge_context); }
                 push(stack, "unit");
             } else if name == "keys" || name == "std::core::keys" {
                 if c != 1 { panic("keys expects one argument"); }
                 let container = take_type(stack, "any");
                 if starts_with(container, "@") { merge_types(container, new_empty_map_type()); }
-                else if !is_map_type(container) { panic("keys expects map, got " + container); }
+                else if !is_map_type(container) && container != "any" { panic("keys expects map, got " + container); }
                 push(stack, "list:str");
             } else if name == "push" || name == "std::core::push" || name == "std::bytes::push" {
                 if c != 2 { panic("push expects two arguments"); }
@@ -861,7 +870,8 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 let container = base_type(container_raw);
                 if container == "bytes" {
                     if value_kind != "int" { panic("bytes append requires an integer"); }
-                } else { bind_list_element_type(container_raw, value_kind); }
+                } else if container == "any" { }
+                else { bind_list_element_type(container_raw, value_kind); }
                 push(stack, "unit");
             } else if name == "bytes_of" || name == "std::bytes::from_str" {
                 if c != 1 { panic("bytes_of expects one argument"); }
@@ -958,7 +968,9 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 push(stack, kind);
             } else if name == "pop" || name == "std::core::pop" {
                 if c != 1 { panic("pop expects one argument"); }
-                push(stack, list_element_type(take_type(stack, "any")));
+                let pop_kind = take_type(stack, "any");
+                if pop_kind == "any" { push(stack, "any"); }
+                else { push(stack, list_element_type(pop_kind)); }
             } else if name == "clone" || name == "std::core::clone" {
                 if c != 1 { panic("clone expects one argument"); }
                 let clone_kind = take_type(stack, "any");
@@ -1427,6 +1439,11 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     add_relocation(relocations, emit_branch(code, [232]), -16);
                     push(code, 88);
                 } else if container == "bytes" { add_relocation(relocations, emit_branch(code, [232]), -21); }
+                else if container == "any" {
+                    let set_key_kind = get(type_stack, len(type_stack) - 2);
+                    if set_key_kind == "any" { emit_any_key_unbox(code, relocations); }
+                    add_relocation(relocations, emit_branch(code, [232]), -95);
+                }
                 else { add_relocation(relocations, emit_branch(code, [232]), -10); }
                 push(code, 80);
             }
@@ -1651,8 +1668,12 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 } else if name == "get" || name == "std::core::get" || name == "std::bytes::get" {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
                     emit_bytes(code, [89, 88]);
-                    if is_map_type(get(type_stack, len(type_stack) - 2)) {
+                    let get_container = get(type_stack, len(type_stack) - 2);
+                    if is_map_type(get_container) {
                         add_relocation(relocations, emit_branch(code, [232]), -15);
+                    } else if get_container == "any" {
+                        if get(type_stack, len(type_stack) - 1) == "any" { emit_any_key_unbox(code, relocations); }
+                        add_relocation(relocations, emit_branch(code, [232]), -94);
                     } else { add_relocation(relocations, emit_branch(code, [232]), -9); }
                     push(code, 80);
                 } else if name == "set" || name == "std::core::set" || name == "std::bytes::set" {
@@ -1672,18 +1693,44 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                         add_relocation(relocations, emit_branch(code, [232]), -16);
                     } else if container_kind == "bytes" {
                         add_relocation(relocations, emit_branch(code, [232]), -21);
+                    } else if container_kind == "any" {
+                        if get(type_stack, len(type_stack) - 2) == "any" { emit_any_key_unbox(code, relocations); }
+                        add_relocation(relocations, emit_branch(code, [232]), -95);
                     } else { add_relocation(relocations, emit_branch(code, [232]), -10); }
                     emit_bytes(code, [49, 192, 80]);
                 } else if name == "has" || name == "std::core::has" {
+                    let has_stack = normalize_stack(get(reachable, str(pc)));
                     emit_bytes(code, [89, 88]);
+                    if get(has_stack, len(has_stack) - 2) == "any" {
+                        if get(has_stack, len(has_stack) - 1) == "any" { emit_any_key_unbox(code, relocations); }
+                        emit_bytes(code, [72, 139, 16]);
+                        emit_bytes(code, [72, 131, 250, 5]);
+                        add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+                        emit_bytes(code, [72, 139, 64, 8]);
+                    }
                     add_relocation(relocations, emit_branch(code, [232]), -17);
                     push(code, 80);
                 } else if name == "del" || name == "std::core::del" {
+                    let del_stack = normalize_stack(get(reachable, str(pc)));
                     emit_bytes(code, [89, 88]);
+                    if get(del_stack, len(del_stack) - 2) == "any" {
+                        if get(del_stack, len(del_stack) - 1) == "any" { emit_any_key_unbox(code, relocations); }
+                        emit_bytes(code, [72, 139, 16]);
+                        emit_bytes(code, [72, 131, 250, 5]);
+                        add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+                        emit_bytes(code, [72, 139, 64, 8]);
+                    }
                     add_relocation(relocations, emit_branch(code, [232]), -53);
                     emit_bytes(code, [49, 192, 80]);
                 } else if name == "keys" || name == "std::core::keys" {
+                    let keys_stack = normalize_stack(get(reachable, str(pc)));
                     push(code, 88);
+                    if get(keys_stack, len(keys_stack) - 1) == "any" {
+                        emit_bytes(code, [72, 139, 16]);
+                        emit_bytes(code, [72, 131, 250, 5]);
+                        add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+                        emit_bytes(code, [72, 139, 64, 8]);
+                    }
                     add_relocation(relocations, emit_branch(code, [232]), -18);
                     push(code, 80);
                 } else if name == "push" || name == "std::core::push" || name == "std::bytes::push" {
@@ -1694,6 +1741,12 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     if container_kind == "bytes" {
                         add_relocation(relocations, emit_branch(code, [232]), -22);
                         emit_bytes(code, [49, 192]);
+                    } else if container_kind == "any" {
+                        emit_bytes(code, [72, 139, 16]);
+                        emit_bytes(code, [72, 131, 250, 4]);
+                        add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+                        emit_bytes(code, [72, 139, 64, 8]);
+                        add_relocation(relocations, emit_branch(code, [232]), -12);
                     } else {
                         if container_elem_is_any(container_kind) && value_kind != "any" {
                             emit_bytes(code, [80]);              // push rax（列表）
@@ -1844,7 +1897,14 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     add_relocation(relocations, emit_branch(code, [232]), -24);
                     push(code, 80);
                 } else if name == "pop" || name == "std::core::pop" {
+                    let pop_stack = normalize_stack(get(reachable, str(pc)));
                     push(code, 88);
+                    if get(pop_stack, len(pop_stack) - 1) == "any" {
+                        emit_bytes(code, [72, 139, 16]);
+                        emit_bytes(code, [72, 131, 250, 4]);
+                        add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+                        emit_bytes(code, [72, 139, 64, 8]);
+                    }
                     add_relocation(relocations, emit_branch(code, [232]), -13);
                     push(code, 80);
                 } else if name == "clone" || name == "std::core::clone" {
@@ -4803,12 +4863,35 @@ fn emit_any_len(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 139, 2, 72, 209, 232, 195]);
 }
 
+// 动态 any 下标写入：入参 rax=容器盒，rcx=键（int 或 str），rdx=值（盒）。
+fn emit_any_set(code: bytes, relocations: list) -> unit {
+    push(code, 82);
+    emit_bytes(code, [76, 139, 0]);
+    emit_bytes(code, [72, 139, 64, 8]);
+    emit_bytes(code, [73, 131, 248, 5]);
+    let is_map = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 131, 248, 4]);
+    let is_list = emit_branch(code, [15, 132]);
+    emit_bytes(code, [73, 131, 248, 3]);
+    let is_bytes = emit_branch(code, [15, 132]);
+    add_relocation(relocations, emit_branch(code, [233]), -2);
+    patch_branch(code, is_list, len(code));
+    patch_branch(code, is_bytes, len(code));
+    emit_bytes(code, [72, 131, 196, 8]);
+    add_relocation(relocations, emit_branch(code, [232]), -10);
+    emit_bytes(code, [195]);
+    patch_branch(code, is_map, len(code));
+    add_relocation(relocations, emit_branch(code, [232]), -16);
+    emit_bytes(code, [88]);
+    emit_bytes(code, [195]);
+}
+
 // 动态下标键为 any 盒时先按标签拆箱（int/str 负载），入参 rcx=键盒，结果仍在 rcx。
 fn emit_any_key_unbox(code: bytes, relocations: list) -> unit {
-    emit_bytes(code, [72, 139, 17]);                                  // mov rdx, [rcx]（键标签）
-    emit_bytes(code, [72, 131, 250, 0]);                             // cmp rdx, 0（int）
+    emit_bytes(code, [76, 139, 1]);                                  // mov r8, [rcx]（键标签）
+    emit_bytes(code, [73, 131, 248, 0]);                             // cmp r8, 0（int）
     let ok_int = emit_branch(code, [15, 132]);                       // je ok
-    emit_bytes(code, [72, 131, 250, 2]);                             // cmp rdx, 2（str）
+    emit_bytes(code, [73, 131, 248, 2]);                             // cmp r8, 2（str）
     let ok_str = emit_branch(code, [15, 132]);                       // je ok
     add_relocation(relocations, emit_branch(code, [233]), -2);       // jmp fail
     patch_branch(code, ok_int, len(code));
@@ -6445,6 +6528,8 @@ fn compile_program(program: map) -> bytes {
     emit_any_len(code, relocations);
     let any_index_entry = len(code);
     emit_any_index(code, relocations);
+    let any_set_entry = len(code);
+    emit_any_set(code, relocations);
     let any_add_entry = len(code);
     emit_any_arith(code, relocations, 8);
     let any_sub_entry = len(code);
@@ -6565,6 +6650,7 @@ fn compile_program(program: map) -> bytes {
         else if target == -92 { offset = http_post_entry; }
         else if target == -93 { offset = tcp_serve_entry; }
         else if target == -94 { offset = any_index_entry; }
+        else if target == -95 { offset = any_set_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;

@@ -2500,6 +2500,11 @@ fn vm_any(v: any) -> any {
     return v;
 }
 
+fn vm_new_map() -> any {
+    let m = {};
+    return m;
+}
+
 fn vm_truthy(v: any) -> bool {
     let t = type_of(v);
     if t == "bool" { return v == true; }
@@ -2562,6 +2567,46 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
         exit(1);
     } else if name == "args" || name == "std::io::args" {
         push(stack, script_args);
+    } else if name == "push" || name == "std::core::push" {
+        let v = pop(stack);
+        let c = pop(stack);
+        push(c, v);
+        push(stack, 0);
+    } else if name == "pop" || name == "std::core::pop" {
+        let c = pop(stack);
+        push(stack, pop(c));
+    } else if name == "get" || name == "std::core::get" {
+        let k = pop(stack);
+        let c = pop(stack);
+        push(stack, get(c, k));
+    } else if name == "set" || name == "std::core::set" {
+        let v = pop(stack);
+        let k = pop(stack);
+        let c = pop(stack);
+        c[k] = v;
+        push(stack, 0);
+    } else if name == "has" || name == "std::core::has" {
+        let k = pop(stack);
+        let c = pop(stack);
+        push(stack, has(c, k));
+    } else if name == "del" || name == "std::core::del" {
+        let k = pop(stack);
+        let c = pop(stack);
+        del(c, k);
+        push(stack, 0);
+    } else if name == "keys" || name == "std::core::keys" {
+        let c = pop(stack);
+        push(stack, keys(c));
+    } else if name == "some" || name == "option::some" || name == "std::option::some" || name == "ok" || name == "result::ok" || name == "std::result::ok" {
+        let v = pop(stack);
+        push(stack, [1, v]);
+    } else if name == "none" || name == "option::none" || name == "std::option::none" || name == "err" || name == "result::err" || name == "std::result::err" {
+        if argc > 0 { pop(stack); }
+        push(stack, [0, 0]);
+    } else if name == "unwrap" || name == "option::unwrap" || name == "std::option::unwrap" || name == "result::unwrap" || name == "std::result::unwrap" {
+        let pair = pop(stack);
+        if pair[0] == 1 { push(stack, pair[1]); }
+        else { println("unwrap failed"); exit(1); }
     } else {
         println("run: unsupported builtin `" + name + "`");
         exit(1);
@@ -2701,6 +2746,14 @@ fn vm_run(program: map, script_args: list) -> any {
             push(stack, container[key]);
             pc = pc + 1;
         }
+        else if op == 22 {
+            let val = pop(stack);
+            let key = pop(stack);
+            let container = pop(stack);
+            container[key] = val;
+            push(stack, val);
+            pc = pc + 1;
+        }
         else if op == 23 {
             let value = pop(stack);
             push(stack, len(value));
@@ -2759,8 +2812,16 @@ fn vm_run(program: map, script_args: list) -> any {
             pc = pc + 1;
         }
         else if op == 30 {
-            println("run: map literals are not supported by the interpreter yet");
-            exit(1);
+            let m = vm_new_map();
+            var j = op_c;
+            while j > 0 {
+                j = j - 1;
+                let val = pop(stack);
+                let key = pop(stack);
+                m[key] = val;
+            }
+            push(stack, m);
+            pc = pc + 1;
         }
         else if op == 31 { push(stack, true); pc = pc + 1; }
         else if op == 32 { push(stack, false); pc = pc + 1; }
@@ -2773,6 +2834,21 @@ fn vm_run(program: map, script_args: list) -> any {
             while x < end { push(range, x); x = x + 1; }
             push(stack, range);
             pc = pc + 1;
+        }
+        else if op == 35 {
+            let pair = pop(stack);
+            if pair[0] == 1 {
+                push(stack, pair[1]);
+                pc = pc + 1;
+            } else {
+                while len(slots) > base { pop(slots); }
+                if len(frames) == 0 { return pair; }
+                let frame = pop(frames);
+                fid = frame[0];
+                pc = frame[1];
+                base = frame[2];
+                push(stack, pair);
+            }
         }
         else if op == 36 { pop(stack); pc = pc + 1; }
         else if op == 37 || op == 38 || op == 39 { pc = pc + 1; }
