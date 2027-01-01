@@ -2515,6 +2515,42 @@ fn vm_truthy(v: any) -> bool {
     return false;
 }
 
+// 把解释器操作数栈上的 any 盒值转成整数（供内建参数使用）。
+fn vm_as_int(v: any) -> int {
+    let kind = type_of(v);
+    if kind == "int" || kind == "str" { return int(str(v)); }
+    if kind == "bool" {
+        if vm_truthy(v) { return 1; }
+        return 0;
+    }
+    return 0;
+}
+
+// 按容器类型分派 slice（str / bytes / list），不依赖类型窄化。
+fn vm_slice(container: any, lo: int, hi: int) -> any {
+    let kind = type_of(container);
+    if kind == "str" { return slice(str(container), lo, hi); }
+    if kind == "bytes" {
+        let out = bytes_of("");
+        var bi = lo;
+        while bi < hi {
+            push(out, vm_as_int(get(container, bi)));
+            bi = bi + 1;
+        }
+        return out;
+    }
+    if kind == "list" {
+        let out = [];
+        var li = lo;
+        while li < hi {
+            push(out, get(container, li));
+            li = li + 1;
+        }
+        return out;
+    }
+    return container;
+}
+
 fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     if name == "print" || name == "std::io::print" || name == "println" || name == "std::io::println" {
         var i = 0;
@@ -2633,6 +2669,94 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     } else if name == "sha256" || name == "std::hash::sha256" {
         let v = str(pop(stack));
         push(stack, sha256(v));
+    } else if name == "trim" || name == "std::str::trim" {
+        push(stack, trim(str(pop(stack))));
+    } else if name == "upper" || name == "std::str::upper" {
+        push(stack, upper(str(pop(stack))));
+    } else if name == "lower" || name == "std::str::lower" {
+        push(stack, lower(str(pop(stack))));
+    } else if name == "find" || name == "std::str::find" {
+        let needle = str(pop(stack));
+        let text = str(pop(stack));
+        push(stack, find(text, needle));
+    } else if name == "replace" || name == "std::str::replace" {
+        let replacement = str(pop(stack));
+        let old_text = str(pop(stack));
+        let text = str(pop(stack));
+        push(stack, replace(text, old_text, replacement));
+    } else if name == "starts_with" || name == "std::str::starts_with" {
+        let prefix = str(pop(stack));
+        let text = str(pop(stack));
+        push(stack, starts_with(text, prefix));
+    } else if name == "ends_with" || name == "std::str::ends_with" {
+        let suffix = str(pop(stack));
+        let text = str(pop(stack));
+        push(stack, ends_with(text, suffix));
+    } else if name == "slice" || name == "std::core::slice" || name == "std::str::slice" || name == "std::bytes::slice" {
+        let hi = vm_as_int(pop(stack));
+        let lo = vm_as_int(pop(stack));
+        push(stack, vm_slice(pop(stack), lo, hi));
+    } else if name == "chars" || name == "std::str::chars" {
+        push(stack, chars(str(pop(stack))));
+    } else if name == "ord" || name == "std::str::ord" {
+        push(stack, ord(str(pop(stack))));
+    } else if name == "chr" || name == "std::str::chr" {
+        push(stack, chr(vm_as_int(pop(stack))));
+    } else if name == "pow" || name == "std::math::pow" {
+        let exponent = vm_as_int(pop(stack));
+        let base = vm_as_int(pop(stack));
+        push(stack, pow(base, exponent));
+    } else if name == "sqrt" || name == "std::math::sqrt" {
+        push(stack, sqrt(vm_as_int(pop(stack))));
+    } else if name == "gcd" || name == "std::math::gcd" {
+        let right = vm_as_int(pop(stack));
+        let left = vm_as_int(pop(stack));
+        push(stack, gcd(left, right));
+    } else if name == "clamp" || name == "std::math::clamp" {
+        let upper_bound = vm_as_int(pop(stack));
+        let lower_bound = vm_as_int(pop(stack));
+        push(stack, clamp(vm_as_int(pop(stack)), lower_bound, upper_bound));
+    } else if name == "int" || name == "std::core::to_int" {
+        push(stack, vm_as_int(pop(stack)));
+    } else if name == "bool" || name == "std::core::to_bool" {
+        push(stack, vm_truthy(pop(stack)));
+    } else if name == "bytes_of" || name == "std::bytes::from_str" {
+        push(stack, bytes_of(str(pop(stack))));
+    } else if name == "text_of" || name == "std::bytes::to_str" {
+        push(stack, str(pop(stack)));
+    } else if name == "assert::fail" || name == "std::assert::fail" {
+        println(str(pop(stack)));
+        exit(1);
+    } else if name == "is_some" || name == "std::option::is_some" || name == "is_ok" || name == "std::result::is_ok" {
+        let pair = pop(stack);
+        push(stack, pair[0] == 1);
+    } else if name == "is_none" || name == "std::option::is_none" || name == "is_err" || name == "std::result::is_err" {
+        let pair = pop(stack);
+        push(stack, pair[0] == 0);
+    } else if name == "unwrap_or" || name == "std::option::unwrap_or" || name == "std::result::unwrap_or" {
+        let fallback = pop(stack);
+        let pair = pop(stack);
+        if pair[0] == 1 { push(stack, pair[1]); } else { push(stack, fallback); }
+    } else if name == "unwrap_err" || name == "std::result::unwrap_err" {
+        let pair = pop(stack);
+        if pair[0] == 0 { push(stack, pair[1]); } else { println("unwrap_err failed"); exit(1); }
+    } else if name == "json_parse" || name == "std::json::parse" {
+        push(stack, std::json::parse(str(pop(stack))));
+    } else if name == "json_stringify" || name == "std::json::stringify" {
+        push(stack, std::json::stringify(pop(stack)));
+    } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
+        push(stack, hex_encode(str(pop(stack))));
+    } else if name == "now_ms" || name == "std::time::now_ms" {
+        push(stack, std::time::now_ms());
+    } else if name == "now_sec" || name == "std::time::now_sec" {
+        push(stack, std::time::now_sec());
+    } else if name == "sleep_ms" || name == "std::time::sleep_ms" {
+        std::time::sleep_ms(vm_as_int(pop(stack)));
+        push(stack, 0);
+    } else if name == "env_get" || name == "std::env::get" {
+        push(stack, std::env::get(str(pop(stack))));
+    } else if name == "cwd" || name == "std::env::cwd" {
+        push(stack, std::env::cwd());
     } else if name == "some" || name == "option::some" || name == "std::option::some" || name == "ok" || name == "result::ok" || name == "std::result::ok" {
         let v = pop(stack);
         push(stack, [1, v]);

@@ -1162,3 +1162,54 @@ fn 原生种子支持remote子命令() {
     let _ = server2.kill();
     let _ = server2.wait();
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子解释器内建覆盖与VM一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.exists() { return; }
+    let _ = fs::set_permissions(&seed, fs::Permissions::from_mode(0o755));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_builtins");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    fs::write(&src, r#"use std::io;
+use std::json;
+use std::env;
+
+fn main() {
+    needs { std::io }
+    println(trim("  hi  "));
+    println(upper("abc"));
+    println(lower("ABC"));
+    println(str(find("hello world", "world")));
+    println(replace("a-b-c", "-", ":"));
+    println(str(starts_with("hello", "he")));
+    println(str(ends_with("hello", "lo")));
+    println(slice("abcdef", 1, 4));
+    println(str(chars("abc")));
+    println(str(ord("A")));
+    println(chr(65));
+    println(str(pow(2, 10)));
+    println(str(sqrt(16)));
+    println(str(gcd(12, 18)));
+    println(str(clamp(15, 0, 10)));
+    println(str(int("42")));
+    println(str(bool(1)));
+    println(text_of(bytes_of("hi")));
+    println(json::stringify(json::parse("[1, 2]")));
+    println(hex_encode("hi"));
+    println(str(now_ms() > 0));
+    println(str(len(env::cwd()) > 0));
+}
+"#).unwrap();
+    let vm = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(vm.status.success(), "{}", String::from_utf8_lossy(&vm.stderr));
+    let native = Command::new(&seed).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, vm.stdout);
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(),
+        "hi\nABC\nabc\n6\na:b:c\ntrue\ntrue\nbcd\n[a, b, c]\n65\nA\n1024\n4\n6\n10\n42\ntrue\nhi\n[1,2]\n6869\ntrue\ntrue");
+}

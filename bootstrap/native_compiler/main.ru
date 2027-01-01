@@ -3282,6 +3282,12 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if name == "trim" || name == "std::str::trim" {
                 if c != 1 { panic("trim expects one argument"); }
                 take_type(stack, "str"); push(stack, "str");
+            } else if name == "upper" || name == "std::str::upper" {
+                if c != 1 { panic("upper expects one argument"); }
+                take_type(stack, "str"); push(stack, "str");
+            } else if name == "lower" || name == "std::str::lower" {
+                if c != 1 { panic("lower expects one argument"); }
+                take_type(stack, "str"); push(stack, "str");
             } else if name == "split" || name == "std::str::split" {
                 if c != 2 { panic("split expects two arguments"); }
                 take_type(stack, "str"); take_type(stack, "str"); push(stack, "list:str");
@@ -3407,7 +3413,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 take_type(stack, right);
                 if right != "int" && right != "bool" && right != "str" { panic("native assert::eq supports only int, bool, and str"); }
                 push(stack, "unit");
-            } else if name == "std::assert::fail" {
+            } else if name == "std::assert::fail" || name == "assert::fail" {
                 if c != 1 { panic("assert::fail expects one argument"); }
                 take_type(stack, "str");
                 push(stack, "unit");
@@ -4338,6 +4344,14 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -43);
                     push(code, 80);
+                } else if name == "upper" || name == "std::str::upper" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -103);
+                    push(code, 80);
+                } else if name == "lower" || name == "std::str::lower" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -104);
+                    push(code, 80);
                 } else if name == "split" || name == "std::str::split" || name == "join" || name == "std::str::join" {
                     emit_bytes(code, [89, 88]);
                     if name == "split" || name == "std::str::split" { add_relocation(relocations, emit_branch(code, [232]), -46); }
@@ -4489,7 +4503,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                         add_relocation(relocations, emit_branch(code, [15, 133]), -2);
                     }
                     emit_bytes(code, [49, 192, 80]);
-                } else if name == "std::assert::fail" {
+                } else if name == "std::assert::fail" || name == "assert::fail" {
                     emit_bytes(code, [88]);
                     add_relocation(relocations, emit_branch(code, [233]), -2);
                     emit_bytes(code, [49, 192, 80]);
@@ -5857,6 +5871,49 @@ fn emit_codepoint_conversion(code: bytes, relocations: list) -> list {
     patch_branch(code, first_byte, len(code));
     emit_bytes(code, [76, 137, 192, 76, 9, 208, 65, 136, 67, 8, 76, 137, 216, 195]);
     return entry;
+}
+
+// ASCII 大小写转换：入参 rax=字符串指针，返回新字符串指针（复制后逐字节转换）。
+fn emit_ascii_case(code: bytes, relocations: list, make_upper: bool) -> unit {
+    emit_bytes(code, [83, 72, 137, 195, 72, 139, 8]);
+    // 检查堆空间：rax = r13 + len + 8 <= r14
+    emit_bytes(code, [73, 141, 69, 8, 72, 1, 200, 76, 57, 240]);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    emit_bytes(code, [73, 137, 77, 0, 73, 141, 125, 8, 72, 141, 115, 8, 72, 137, 202]);
+    let copy = len(code);
+    emit_bytes(code, [72, 133, 210]);
+    let copy_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [138, 6, 136, 7, 72, 255, 198, 72, 255, 199, 72, 255, 202]);
+    let copy_back = emit_branch(code, [233]);
+    patch_branch(code, copy_back, copy);
+    patch_branch(code, copy_done, len(code));
+    emit_bytes(code, [73, 141, 125, 8, 72, 137, 202]);
+    let conv = len(code);
+    emit_bytes(code, [72, 133, 210]);
+    let conv_done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [138, 7]);
+    if make_upper {
+        emit_bytes(code, [60, 97]);
+        let below = emit_branch(code, [15, 130]);
+        emit_bytes(code, [60, 122]);
+        let above = emit_branch(code, [15, 135]);
+        emit_bytes(code, [4, 224, 136, 7]);
+        patch_branch(code, below, len(code));
+        patch_branch(code, above, len(code));
+    } else {
+        emit_bytes(code, [60, 65]);
+        let below = emit_branch(code, [15, 130]);
+        emit_bytes(code, [60, 90]);
+        let above = emit_branch(code, [15, 135]);
+        emit_bytes(code, [4, 32, 136, 7]);
+        patch_branch(code, below, len(code));
+        patch_branch(code, above, len(code));
+    }
+    emit_bytes(code, [72, 255, 199, 72, 255, 202]);
+    let conv_back = emit_branch(code, [233]);
+    patch_branch(code, conv_back, conv);
+    patch_branch(code, conv_done, len(code));
+    emit_bytes(code, [76, 137, 232, 73, 1, 205, 73, 131, 197, 8, 91, 195]);
 }
 
 // 返回当前位置空白码点的 UTF-8 字节数，非空白返回零。
@@ -9214,6 +9271,10 @@ fn nx_compile_program(program: map) -> bytes {
     let codepoint_entry = emit_codepoint_conversion(code, relocations);
     let strip_whitespace = len(code);
     emit_trim(code, relocations);
+    let upper_entry = len(code);
+    emit_ascii_case(code, relocations, true);
+    let lower_entry = len(code);
+    emit_ascii_case(code, relocations, false);
     let whitespace_check = len(code);
     emit_is_whitespace(code);
     let bytes_slice_str = len(code);
@@ -9409,6 +9470,8 @@ fn nx_compile_program(program: map) -> bytes {
         else if target == -100 { offset = any_set_entry; }
         else if target == -101 { offset = any_list_str_entry; }
         else if target == -102 { offset = any_map_str_entry; }
+        else if target == -103 { offset = upper_entry; }
+        else if target == -104 { offset = lower_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
@@ -9837,6 +9900,42 @@ fn vm_truthy(v: any) -> bool {
     return false;
 }
 
+// 把解释器操作数栈上的 any 盒值转成整数（供内建参数使用）。
+fn vm_as_int(v: any) -> int {
+    let kind = type_of(v);
+    if kind == "int" || kind == "str" { return int(str(v)); }
+    if kind == "bool" {
+        if vm_truthy(v) { return 1; }
+        return 0;
+    }
+    return 0;
+}
+
+// 按容器类型分派 slice（str / bytes / list），不依赖类型窄化。
+fn vm_slice(container: any, lo: int, hi: int) -> any {
+    let kind = type_of(container);
+    if kind == "str" { return slice(str(container), lo, hi); }
+    if kind == "bytes" {
+        let out = bytes_of("");
+        var bi = lo;
+        while bi < hi {
+            push(out, vm_as_int(get(container, bi)));
+            bi = bi + 1;
+        }
+        return out;
+    }
+    if kind == "list" {
+        let out = [];
+        var li = lo;
+        while li < hi {
+            push(out, get(container, li));
+            li = li + 1;
+        }
+        return out;
+    }
+    return container;
+}
+
 fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     if name == "print" || name == "std::io::print" || name == "println" || name == "std::io::println" {
         var i = 0;
@@ -9955,6 +10054,94 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     } else if name == "sha256" || name == "std::hash::sha256" {
         let v = str(pop(stack));
         push(stack, sha256(v));
+    } else if name == "trim" || name == "std::str::trim" {
+        push(stack, trim(str(pop(stack))));
+    } else if name == "upper" || name == "std::str::upper" {
+        push(stack, upper(str(pop(stack))));
+    } else if name == "lower" || name == "std::str::lower" {
+        push(stack, lower(str(pop(stack))));
+    } else if name == "find" || name == "std::str::find" {
+        let needle = str(pop(stack));
+        let text = str(pop(stack));
+        push(stack, find(text, needle));
+    } else if name == "replace" || name == "std::str::replace" {
+        let replacement = str(pop(stack));
+        let old_text = str(pop(stack));
+        let text = str(pop(stack));
+        push(stack, replace(text, old_text, replacement));
+    } else if name == "starts_with" || name == "std::str::starts_with" {
+        let prefix = str(pop(stack));
+        let text = str(pop(stack));
+        push(stack, starts_with(text, prefix));
+    } else if name == "ends_with" || name == "std::str::ends_with" {
+        let suffix = str(pop(stack));
+        let text = str(pop(stack));
+        push(stack, ends_with(text, suffix));
+    } else if name == "slice" || name == "std::core::slice" || name == "std::str::slice" || name == "std::bytes::slice" {
+        let hi = vm_as_int(pop(stack));
+        let lo = vm_as_int(pop(stack));
+        push(stack, vm_slice(pop(stack), lo, hi));
+    } else if name == "chars" || name == "std::str::chars" {
+        push(stack, chars(str(pop(stack))));
+    } else if name == "ord" || name == "std::str::ord" {
+        push(stack, ord(str(pop(stack))));
+    } else if name == "chr" || name == "std::str::chr" {
+        push(stack, chr(vm_as_int(pop(stack))));
+    } else if name == "pow" || name == "std::math::pow" {
+        let exponent = vm_as_int(pop(stack));
+        let base = vm_as_int(pop(stack));
+        push(stack, pow(base, exponent));
+    } else if name == "sqrt" || name == "std::math::sqrt" {
+        push(stack, sqrt(vm_as_int(pop(stack))));
+    } else if name == "gcd" || name == "std::math::gcd" {
+        let right = vm_as_int(pop(stack));
+        let left = vm_as_int(pop(stack));
+        push(stack, gcd(left, right));
+    } else if name == "clamp" || name == "std::math::clamp" {
+        let upper_bound = vm_as_int(pop(stack));
+        let lower_bound = vm_as_int(pop(stack));
+        push(stack, clamp(vm_as_int(pop(stack)), lower_bound, upper_bound));
+    } else if name == "int" || name == "std::core::to_int" {
+        push(stack, vm_as_int(pop(stack)));
+    } else if name == "bool" || name == "std::core::to_bool" {
+        push(stack, vm_truthy(pop(stack)));
+    } else if name == "bytes_of" || name == "std::bytes::from_str" {
+        push(stack, bytes_of(str(pop(stack))));
+    } else if name == "text_of" || name == "std::bytes::to_str" {
+        push(stack, str(pop(stack)));
+    } else if name == "assert::fail" || name == "std::assert::fail" {
+        println(str(pop(stack)));
+        exit(1);
+    } else if name == "is_some" || name == "std::option::is_some" || name == "is_ok" || name == "std::result::is_ok" {
+        let pair = pop(stack);
+        push(stack, pair[0] == 1);
+    } else if name == "is_none" || name == "std::option::is_none" || name == "is_err" || name == "std::result::is_err" {
+        let pair = pop(stack);
+        push(stack, pair[0] == 0);
+    } else if name == "unwrap_or" || name == "std::option::unwrap_or" || name == "std::result::unwrap_or" {
+        let fallback = pop(stack);
+        let pair = pop(stack);
+        if pair[0] == 1 { push(stack, pair[1]); } else { push(stack, fallback); }
+    } else if name == "unwrap_err" || name == "std::result::unwrap_err" {
+        let pair = pop(stack);
+        if pair[0] == 0 { push(stack, pair[1]); } else { println("unwrap_err failed"); exit(1); }
+    } else if name == "json_parse" || name == "std::json::parse" {
+        push(stack, std::json::parse(str(pop(stack))));
+    } else if name == "json_stringify" || name == "std::json::stringify" {
+        push(stack, std::json::stringify(pop(stack)));
+    } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
+        push(stack, hex_encode(str(pop(stack))));
+    } else if name == "now_ms" || name == "std::time::now_ms" {
+        push(stack, std::time::now_ms());
+    } else if name == "now_sec" || name == "std::time::now_sec" {
+        push(stack, std::time::now_sec());
+    } else if name == "sleep_ms" || name == "std::time::sleep_ms" {
+        std::time::sleep_ms(vm_as_int(pop(stack)));
+        push(stack, 0);
+    } else if name == "env_get" || name == "std::env::get" {
+        push(stack, std::env::get(str(pop(stack))));
+    } else if name == "cwd" || name == "std::env::cwd" {
+        push(stack, std::env::cwd());
     } else if name == "some" || name == "option::some" || name == "std::option::some" || name == "ok" || name == "result::ok" || name == "std::result::ok" {
         let v = pop(stack);
         push(stack, [1, v]);

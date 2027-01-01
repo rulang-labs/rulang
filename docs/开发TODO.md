@@ -155,11 +155,12 @@
   - 已完成：`test <file.ru | directory>` 子命令——内嵌解释器新增 `vm_run_from` 按函数入口运行，逐个执行 `#[test]` 函数，输出与 Stage 0 `ruc test` 逐字节一致；解释器补 `split`/`join`/`contains`/`fnv1a`/`sha256` 内建（实参先转 `str`），并修复 `any` 字符串 `len` 返回字节数而非码点数；Stage 1 `vm_builtin` 同步；测试 `原生种子支持test子命令`；原生种子更新至 `efef77aa…`，Stage 1 字节码种子更新至 `a736e009…`。
   - 已完成：`serve [--port N]` 子命令——原生种子实现常驻编译服务（PING / STATS / COMPILEHEX / QUIT，文本协议与 Stage 0 `ruc serve` 对齐，含内存内容寻址缓存与命中计数）；顺带修复 `tcp_serve` 读取循环把 recv 字节数误用 `r8`（残留 4）导致超过 4 字节的请求阻塞的问题（`native_compiler`/`native_x64`）；Stage 1 内建表补 `std::net::tcp_serve`；测试 `原生种子支持serve子命令`；原生种子更新至 `a0fe217b…`，Stage 1 字节码种子更新至 `af839edc…`。
   - 已完成：`remote <file.ru> [--port N]` 子命令——用 `std::net::tcp_connect` 发送 `COMPILEHEX <path>` 文本请求，解析 `OK HIT|MISS <len> <hex>` 并打印与 Stage 0 `ruc remote` 相同的摘要行；与 Stage 0 `ruc serve` 及原生 `serve` 互通；测试 `原生种子支持remote子命令`；原生种子更新至 `ae583db5…`（Stage 1 种子 `af839edc…`，未变化）。
-  - 待做：更大范围的内建覆盖。
+  - 已完成：解释器内建覆盖扩充（`vm_builtin`）：字符串 `trim`/`upper`/`lower`/`find`/`replace`/`starts_with`/`ends_with`/`slice`/`chars`/`ord`/`chr`，数学 `pow`/`sqrt`/`gcd`/`clamp`，转换 `int`/`bool`，字节 `bytes_of`/`text_of`，`assert::fail`，option/result 的 `is_some`/`is_none`/`is_ok`/`is_err`/`unwrap_or`/`unwrap_err`，`json::parse`/`stringify`，`hex_encode`，`time::now_ms`/`now_sec`/`sleep_ms`，`env::get`/`cwd`；为此给 `native_compiler` 补上 `upper`/`lower` 的语义分析与 `emit_ascii_case` 运行时（-103/-104），并新增 `vm_as_int`/`vm_slice` 动态转换助手（避免依赖该后端有缺陷的类型窄化路径）；`stage1` 同步；测试 `原生种子解释器内建覆盖与VM一致`；原生种子更新至 `e55a26a0…`，Stage 1 字节码种子更新至 `8e98d2f8…`。
+  - 待做：bytes 盒化布局（`hex_decode` 返回 bytes 后经 any 路径长度错误）、fs/net/task 等内建覆盖。
   - 已完成：解释器补齐 map 字面量（op 30）、`?`/option/result（op 35 + option/result 内建）、index_set（op 22）、push/pop/get/set/keys/has/del 容器内建；`native_x64`/`native_compiler` 新增 any 下标写入助手 `any_set`（-100/-95）与 any 容器内建分派（按标签拆箱/分派）；测试 `原生编译器内嵌解释器容器与option支持`（与 `ruc run` 输出差分；option/`?` 因为 Stage 0 VM 未实现对应内建，用固定期望校验）。
   - 已完成：`any_to_str`（-73/-81）补齐 tag 4/5（list/map）分派，新增 `any_list_str(-101/-96)` 与 `any_map_str(-102/-97)` 通用盒值转字符串助手，原生种子解释器的 `str([1,2])`/`str([true,false])` 与 `ruc run` 输出一致；测试 `原生种子解释器容器显示与VM一致`。
   - 已完成：解释器 `keys()` 结果显式按 any 装箱（先压入一个 any 值绑定元素类型再填充），并在 `native_compiler`/`native_x64` 的下标读/写路径统一拆箱 any 键（映射字面量 op 30 的键不再把盒指针当字符串存）；多键 `str(keys(m))`、`str(m)` 在原生种子 `run` 与 `ruc run` 逐字节一致；测试 `原生种子解释器容器显示与VM一致` 扩展为多键用例；原生种子重建（SHA-256 `e9a60108…`），Stage 1 字节码种子重建（`2a207642…`）。
-  - 种子：`bootstrap/seed_py/stage1.rubc` 272944 字节，SHA-256 `af839edc…`；原生种子 SHA-256 `ae583db5…`。
+  - 种子：`bootstrap/seed_py/stage1.rubc` 286260 字节，SHA-256 `8e98d2f8…`；原生种子 SHA-256 `e55a26a0…`。
 - [x] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
   - 已完成：仅用 Python 标准库（`python bootstrap/seed_py/verify.py`）完成字节码自举不动点验证（`stage1.rubc` SHA-256 `c0e79f23b7f5fc5707cf0212eca22691814dc61ed346b09dbe5df1ed1ecd21ab`）；`python bootstrap/seed_py/runner.py` 可在无 Rust 环境编译并运行示例；原生种子链 `bootstrap/native_seed/linux-x86_64/ruc` 亦无需 cargo。
   - 说明：六平台原生种子发布仍属后续工作（P4-1）。
