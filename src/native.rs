@@ -4028,6 +4028,11 @@ fn bare_arm64_irq_stub(handler: usize, stub_off: usize) -> Vec<u32> {
     w.push(0xD280_0C8C);                       // movz x12, #100
     w.push(0x9ACC_096B);                       // udiv x11, x11, x12（freq/100 ≈ 10ms）
     w.push(0xD51B_E20B);                       // msr cntp_tval_el0, x11
+    w.push(0xD29E_000D);                       // movz x13, #0xf000
+    w.push(0xF2A8_7E0D);                       // movk x13, #0x43f0, lsl #16（节拍计数地址）
+    w.push(0xB940_01AE);                       // ldr w14, [x13]
+    w.push(0x1100_05CE);                       // add w14, w14, #1
+    w.push(0xB900_01AE);                       // str w14, [x13]
     let bl_at = w.len();
     w.push(0x9400_0000);                       // bl handler
     let done = w.len();

@@ -1392,6 +1392,8 @@ pub const BARE_ARM64_VBAR: u64 = 0x4007_F000;
 /// 裸机页表固定放在 RAM 靠上位置（QEMU virt 256M RAM = 0x40000000..0x50000000）。
 /// L1 表占 4 KiB，紧接着是 L2、L3 表。
 pub const BARE_ARM64_PT_L1: u64 = 0x43F0_0000;
+/// 定时器节拍计数（32 位）：IRQ 存根每次中断递增，rulang 侧可用 `mmio::read32` 读取。
+pub const BARE_ARM64_TICKS: u64 = 0x43F0_F000;
 
 pub struct BareMetalAarch64Abi {
     /// 程序带 `#[interrupt]` 函数时，启动序言负责打开 GICv2 与 EL1 物理定时器并解除 IRQ 屏蔽。
@@ -1470,6 +1472,10 @@ impl TargetAbi for BareMetalAarch64Abi {
             a.write_cntp_tval(T2);
             a.mov_imm32(T1, 1);
             a.write_cntp_ctl(T1);            // ENABLE=1, IMASK=0
+            // 时钟节拍计数器清零（IRQ 存根本次中断递增）
+            a.mov_imm64(T0, BARE_ARM64_TICKS);
+            a.mov_imm32(T1, 0);
+            a.store_u32(T0, 0, T1);
             a.irq_unmask();
         }
         emit_relocate_static_strings(a, base, img, rt);

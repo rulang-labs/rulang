@@ -4428,8 +4428,8 @@ fn 裸机定时器中断存根与向量表() {
         assert_ne!(word, 0x1400_0000, "vector entry {} must branch to the IRQ stub", i);
     }
     // 存根（0x7f800 起）以 eret 收尾，并包含 `bl handler`。
-    let stub = &bytes[0x7f800..0x7f800 + 0x84];
-    let eret = u32::from_le_bytes(stub[0x80..0x84].try_into().unwrap());
+    let stub = &bytes[0x7f800..0x7f800 + 0x98];
+    let eret = u32::from_le_bytes(stub[0x94..0x98].try_into().unwrap());
     assert_eq!(eret, 0xD69F_03E0, "IRQ stub must end with eret");
     let bl_handler = stub.chunks(4).any(|c| u32::from_le_bytes(c.try_into().unwrap()) >> 26 == 0x25);
     assert!(bl_handler, "IRQ stub must call the #[interrupt] handler");
