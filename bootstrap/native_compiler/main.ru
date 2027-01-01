@@ -13494,6 +13494,135 @@ fn cmd_remove(argv: list) -> unit {
     write_file(dir + "/ru.lock", mf_lock_text(dir, root));
 }
 
+// ── `ruc fetch` / `update` / `vendor` ──
+
+fn mf_home_dir() -> str {
+    let home: str = std::env::get("RUC_HOME");
+    if home != "" { return home; }
+    let h: str = std::env::get("HOME");
+    if h != "" { return h + "/.ruc"; }
+    let up: str = std::env::get("USERPROFILE");
+    if up != "" { return up + "/.ruc"; }
+    return "./.ruc";
+}
+
+fn mf_dir_size(dir: str) -> int {
+    var total = 0;
+    let entries = std::fs::list_dir(dir);
+    var i = 0;
+    while i < len(entries) {
+        let name = str(get(entries, i));
+        i = i + 1;
+        let full = dir + "/" + name;
+        if std::fs::is_dir(full) {
+            total = total + mf_dir_size(full);
+        } else {
+            total = total + len(std::fs::read_bytes(full));
+        }
+    }
+    return total;
+}
+
+fn mf_copy_dir(src: str, dst: str) -> unit {
+    if !std::fs::exists(dst) { std::fs::mkdir(dst); }
+    let entries = std::fs::list_dir(src);
+    var i = 0;
+    while i < len(entries) {
+        let name = str(get(entries, i));
+        i = i + 1;
+        let from = src + "/" + name;
+        let to = dst + "/" + name;
+        if std::fs::is_dir(from) {
+            mf_copy_dir(from, to);
+        } else {
+            std::fs::write_bytes(to, std::fs::read_bytes(from));
+        }
+    }
+}
+
+fn cmd_fetch(argv: list) -> unit {
+    needs { std::io, std::fs, std::env }
+    var want_json = false;
+    var dir = ".";
+    var i = 1;
+    while i < len(argv) {
+        let a = str(get(argv, i));
+        if a == "--json" { want_json = true; }
+        else { dir = a; }
+        i = i + 1;
+    }
+    let root = mf_load(dir + "/ru.toml");
+    let pkgs = mf_resolve(dir, root);
+    var cs = 0;
+    let cache_dir = mf_home_dir() + "/cache";
+    if std::fs::exists(cache_dir) { cs = mf_dir_size(cache_dir); }
+    if want_json {
+        println("{\"fetched\":" + str(len(pkgs)) + ",\"cache_bytes\":" + str(cs) + "}");
+    } else {
+        println("fetched " + str(len(pkgs)) + " packages (cache " + str(cs) + " bytes)");
+    }
+}
+
+fn cmd_update(argv: list) -> unit {
+    needs { std::io, std::fs }
+    var want_json = false;
+    var dir = ".";
+    var i = 1;
+    while i < len(argv) {
+        let a = str(get(argv, i));
+        if a == "--json" { want_json = true; }
+        else { dir = a; }
+        i = i + 1;
+    }
+    let root = mf_load(dir + "/ru.toml");
+    let lock = mf_lock_text(dir, root);
+    let lpath = dir + "/ru.lock";
+    write_file(lpath, lock);
+    if want_json {
+        println("{\"updated\":" + json_escape(lpath) + "}");
+    } else {
+        println("updated " + lpath);
+    }
+}
+
+fn cmd_vendor(argv: list) -> unit {
+    needs { std::io, std::fs }
+    var want_json = false;
+    var dir = ".";
+    var i = 1;
+    while i < len(argv) {
+        let a = str(get(argv, i));
+        if a == "--json" { want_json = true; }
+        else { dir = a; }
+        i = i + 1;
+    }
+    let root = mf_load(dir + "/ru.toml");
+    let pkgs = mf_resolve(dir, root);
+    let vdir = dir + "/vendor";
+    if !std::fs::exists(vdir) { std::fs::mkdir(vdir); }
+    var count = 0;
+    var pi = 0;
+    while pi < len(pkgs) {
+        let p = get(pkgs, pi);
+        pi = pi + 1;
+        let source = str(get(p, "source"));
+        if source == "path:." { continue; }
+        if starts_with(source, "path:") {
+            let rel = slice(source, 5, len(source));
+            let src = dir + "/" + rel;
+            if std::fs::is_dir(src) {
+                mf_copy_dir(src, vdir + "/" + str(get(p, "name")));
+                count = count + 1;
+            }
+        }
+    }
+    if want_json {
+        println("{\"vendored\":" + str(count) + ",\"dir\":" + json_escape(vdir) + "}");
+    } else {
+        println("vendored " + str(count) + " packages into " + vdir);
+    }
+}
+
 fn default_native_out_path(in_path: str) -> str {
     var i = len(in_path);
     while i > 0 {
@@ -13603,6 +13732,9 @@ fn usage() -> unit {
     println("       ruc why <package> [dir]");
     println("       ruc add <name> [--path P | --git U [--rev R] | --version V] [--json] [dir]");
     println("       ruc remove <name> [--json] [dir]");
+    println("       ruc fetch [--json] [dir]");
+    println("       ruc update [--json] [dir]");
+    println("       ruc vendor [--json] [dir]");
 }
 
 fn create_project(name: str) -> unit {
@@ -14710,6 +14842,9 @@ fn main() {
         if cmd0 == "why" { cmd_why(argv); return; }
         if cmd0 == "add" { cmd_add(argv); return; }
         if cmd0 == "remove" { cmd_remove(argv); return; }
+        if cmd0 == "fetch" { cmd_fetch(argv); return; }
+        if cmd0 == "update" { cmd_update(argv); return; }
+        if cmd0 == "vendor" { cmd_vendor(argv); return; }
     }
     let opts = parse_native_args(argv);
     let mode: str = get(opts, "mode");

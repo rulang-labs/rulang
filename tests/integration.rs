@@ -5578,6 +5578,44 @@ fn main() {
 }
 
 #[test]
+fn 原生种子支持fetch_update_vendor() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let base = root().join(".ruc").join("test").join("fv_test");
+    let side_a = base.join("a");
+    let side_b = base.join("b");
+    for side in [&side_a, &side_b] {
+        let _ = fs::remove_dir_all(side);
+        fs::create_dir_all(side.join("proj").join("foo")).unwrap();
+        fs::write(side.join("proj").join("ru.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[dependencies]\nfoo = { path = \"foo\" }\n").unwrap();
+        fs::write(side.join("proj").join("foo").join("ru.toml"), "[package]\nname = \"foo\"\nversion = \"0.2.0\"\n").unwrap();
+    }
+
+    let steps: Vec<Vec<&str>> = vec![
+        vec!["fetch", "proj"],
+        vec!["fetch", "--json", "proj"],
+        vec!["update", "proj"],
+        vec!["update", "--json", "proj"],
+        vec!["vendor", "proj"],
+        vec!["vendor", "--json", "proj"],
+    ];
+    for step in steps {
+        let out_a = Command::new(bin()).current_dir(&side_a).args(&step).output().unwrap();
+        let out_b = Command::new(&seed).current_dir(&side_b).args(&step).output().unwrap();
+        assert!(out_a.status.success() && out_b.status.success(), "{:?} failed: {} / {}",
+            step, String::from_utf8_lossy(&out_a.stderr), String::from_utf8_lossy(&out_b.stderr));
+        assert_eq!(String::from_utf8_lossy(&out_a.stdout), String::from_utf8_lossy(&out_b.stdout),
+            "stdout mismatch for {:?}", step);
+        let lock_a = fs::read_to_string(side_a.join("proj").join("ru.lock")).ok();
+        let lock_b = fs::read_to_string(side_b.join("proj").join("ru.lock")).ok();
+        assert_eq!(lock_a, lock_b, "ru.lock mismatch for {:?}", step);
+        let vend_a = fs::read_to_string(side_a.join("proj").join("vendor").join("foo").join("ru.toml")).ok();
+        let vend_b = fs::read_to_string(side_b.join("proj").join("vendor").join("foo").join("ru.toml")).ok();
+        assert_eq!(vend_a, vend_b, "vendor file mismatch for {:?}", step);
+    }
+}
+
+#[test]
 fn 原生种子支持add_remove() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);

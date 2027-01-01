@@ -1561,7 +1561,9 @@ fn random_seed() -> Result<[u8; 32], String> {
 }
 
 fn cmd_update(args: &[String]) -> Result<(), String> {
-    let dir = args.first().cloned().unwrap_or_else(|| ".".to_string());
+    let json = args.iter().any(|a| a == "--json");
+    let rest: Vec<String> = args.iter().filter(|a| *a != "--json").cloned().collect();
+    let dir = rest.first().cloned().unwrap_or_else(|| ".".to_string());
     let dir_path = Path::new(&dir);
     let manifest_path = dir_path.join("ru.toml");
     let root = manifest::load(&manifest_path)?;
@@ -1569,7 +1571,11 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
     let lock = manifest::lock_text(&cfg, &root, dir_path)?;
     let lock_path = dir_path.join("ru.lock");
     fs::write(&lock_path, &lock).map_err(|e| format!("failed to write `{}`: {}", lock_path.display(), e))?;
-    println!("updated {}", lock_path.display());
+    if json {
+        println!("{{\"updated\":{}}}", crate::ir_dump::json_escape(&lock_path.display().to_string()));
+    } else {
+        println!("updated {}", lock_path.display());
+    }
     Ok(())
 }
 
@@ -1857,17 +1863,25 @@ fn cmd_why(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_fetch(args: &[String]) -> Result<(), String> {
-    let dir = args.first().cloned().unwrap_or_else(|| ".".to_string());
+    let json = args.iter().any(|a| a == "--json");
+    let rest: Vec<String> = args.iter().filter(|a| *a != "--json").cloned().collect();
+    let dir = rest.first().cloned().unwrap_or_else(|| ".".to_string());
     let manifest_path = Path::new(&dir).join("ru.toml");
     let root = manifest::load(&manifest_path)?;
     let cfg = manifest::load_config();
     let packages = manifest::resolve_packages(&cfg, &root, Path::new(&dir), true)?;
-    println!("fetched {} packages (cache {} bytes)", packages.len(), manifest::cache_size_bytes());
+    if json {
+        println!("{{\"fetched\":{},\"cache_bytes\":{}}}", packages.len(), manifest::cache_size_bytes());
+    } else {
+        println!("fetched {} packages (cache {} bytes)", packages.len(), manifest::cache_size_bytes());
+    }
     Ok(())
 }
 
 fn cmd_vendor(args: &[String]) -> Result<(), String> {
-    let dir = args.first().cloned().unwrap_or_else(|| ".".to_string());
+    let json = args.iter().any(|a| a == "--json");
+    let rest: Vec<String> = args.iter().filter(|a| *a != "--json").cloned().collect();
+    let dir = rest.first().cloned().unwrap_or_else(|| ".".to_string());
     let root_dir = Path::new(&dir);
     let manifest_path = root_dir.join("ru.toml");
     let root = manifest::load(&manifest_path)?;
@@ -1894,7 +1908,11 @@ fn cmd_vendor(args: &[String]) -> Result<(), String> {
             }
         }
     }
-    println!("vendored {} packages into {}", count, vendor_dir.display());
+    if json {
+        println!("{{\"vendored\":{},\"dir\":{}}}", count, crate::ir_dump::json_escape(&vendor_dir.display().to_string()));
+    } else {
+        println!("vendored {} packages into {}", count, vendor_dir.display());
+    }
     Ok(())
 }
 
