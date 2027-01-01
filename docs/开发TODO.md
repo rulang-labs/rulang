@@ -147,8 +147,9 @@
   - 已完成：`std::time::format_utc` 后端支持（civil_from_days 日期换算与 20 字节 UTC 字符串），测试 `原生编译器支持time_format_utc`；重建原生种子。
   - 已完成：动态 `any` 支持（显式 `any` 形参装箱、调用边界转换、`type_of`/`str`/`len`/`print` 动态分发），测试 `原生编译器支持动态any`；重建原生种子。
   - 已完成：任务/通道基础支持（`spawn` 入队、`join`/`wait_all`/`recv` 协作式确定性执行，通道 FIFO），测试 `原生编译器支持任务与通道`；`examples/channels.ru`、`examples/concurrency.ru` 可原生构建运行；重建原生种子。
-  - 已完成：诊断文本对齐——`native_compiler` 的整数宽度诊断（含 `(range lo..=hi)` 与字面量列号）与数组长度诊断（字面量列号）与 Stage 0 一致；重建原生种子 `bootstrap/native_seed/linux-x86_64/ruc`（SHA-256 `470b53f6…`）；测试 `原生编译器诊断与Stage0对齐`。
-  - 待做：真 OS 线程调度。
+  - 已完成：诊断文本对齐——`native_compiler` 的整数宽度诊断（含 `(range lo..=hi)` 与字面量列号）与数组长度诊断（字面量列号）与 Stage 0 一致；测试 `原生编译器诊断与Stage0对齐`。
+  - 已完成：真 OS 线程调度——`spawn` 用 `clone` 起线程（每线程 mmap 私有 64KB 栈 + 1MB 堆，与父线程堆隔离），`join`/`wait_all` 自旋等待并收集结果，通道用自旋锁保护 FIFO 列表；任务结果统一装箱为 `any`（`join` 返回 `any`），无法解析函数名与重复 `join` 写 stderr 后 `exit_group(1)`；失败出口与 `exit`/panic 改用 `exit_group` 以保证线程一并退出；测试 `原生种子编译器真线程任务与VM一致`（含并行休眠计时断言）；重建原生种子 `bootstrap/native_seed/linux-x86_64/ruc`（SHA-256 `c63bc160…`）。
+- [x] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
 - [x] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
   - 已完成：Stage 1 支持 `build/check/ir/new/self-host`。
   - 已完成：Stage 1 新增 `bench <directory>`（`bootstrap/stage1/main.ru` 抽出 `fresh_stage1_state`/`serialize_bytecode`/`bench_directory`，对目录内的 `.ru` 文件逐个编译并统计字节码字节数与耗时）；种子 `bootstrap/seed_py/stage1.rubc` 重建（SHA-256 `d8f83202…`），`ruc self-host` 不动点通过；测试 `Stage1支持bench子命令`。

@@ -3804,7 +3804,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if name == "task_join" || name == "std::task::join" {
                 if c != 1 { panic("task::join expects one argument"); }
                 take_type(stack, "int");
-                push(stack, "int");
+                push(stack, "any");
             } else if name == "wait_all" || name == "std::task::wait_all" {
                 if c != 0 { panic("task::wait_all takes no arguments"); }
                 push(stack, "unit");
@@ -4591,10 +4591,10 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     add_relocation(relocations, emit_branch(code, [232]), -32);
                     push(code, 80);
                 } else if name == "exit" || name == "std::io::exit" {
-                    emit_bytes(code, [95, 184, 60, 0, 0, 0, 15, 5]);
+                    emit_bytes(code, [95, 184, 231, 0, 0, 0, 15, 5]);
                     emit_bytes(code, [106, 0]);
                 } else if name == "panic" || name == "std::core::panic" {
-                    emit_bytes(code, [88, 191, 1, 0, 0, 0, 184, 60, 0, 0, 0, 15, 5]);
+                    emit_bytes(code, [88, 191, 1, 0, 0, 0, 184, 231, 0, 0, 0, 15, 5]);
                 } else if name == "read_file" || name == "std::fs::read_file" || name == "std::fs::read_bytes" {
                     push(code, 88);
                     if name == "std::fs::read_bytes" { add_relocation(relocations, emit_branch(code, [232]), -36); }
@@ -7543,44 +7543,146 @@ fn emit_net_serve(code: bytes, relocations: list, program: map) -> unit {
     emit_bytes(code, [65, 95, 65, 92, 91, 195]);
 }
 
-// 协作式确定性任务：spawn 入队，join/wait_all/recv 按需执行。
+// 真 OS 线程任务：spawn 用 clone 起线程，join 自旋等待结果，通道用自旋锁保护列表。
+// 自旋锁：入参 rbx=锁地址（4 字节），输出无破坏（r9 可被覆盖）。
+fn emit_spin_lock(code: bytes, relocations: list) -> unit {
+    let spin = len(code);
+    emit_bytes(code, [65, 185, 1, 0, 0, 0]);          // mov r9d, 1
+    emit_bytes(code, [68, 135, 11]);                  // xchg dword [rbx], r9d
+    emit_bytes(code, [69, 133, 201]);                 // test r9d, r9d
+    let again = emit_branch(code, [15, 133]);         // jne spin
+    patch_branch(code, again, spin);
+}
+
+fn emit_spin_unlock(code: bytes) -> unit {
+    emit_bytes(code, [199, 3, 0, 0, 0, 0]);           // mov dword [rbx], 0
+}
+
+// 任务运行时错误：写 stderr 后 exit_group(1)，保证其他线程一并退出。
+fn emit_task_error(code: bytes, relocations: list, message: str) -> unit {
+    let text = bytes_of(message);
+    emit_bytes(code, [184, 1, 0, 0, 0]);                      // mov eax,1（write）
+    emit_bytes(code, [191, 2, 0, 0, 0]);                      // mov edi,2（stderr）
+    let lea = emit_branch(code, [72, 141, 53]);               // lea rsi,[rip+disp]
+    emit_bytes(code, [186]);                                  // mov edx,长度
+    write_integer(code, len(text), 4);
+    emit_bytes(code, [15, 5]);                                // syscall
+    emit_bytes(code, [184, 231, 0, 0, 0]);                    // mov eax,231（exit_group）
+    emit_bytes(code, [191, 1, 0, 0, 0]);                      // mov edi,1
+    emit_bytes(code, [15, 5]);                                // syscall
+    patch_branch(code, lea, len(code));
+    var i = 0;
+    while i < len(text) {
+        push(code, get(text, i));
+        i = i + 1;
+    }
+}
+
 fn emit_task_chan(code: bytes, relocations: list) -> unit {
-    emit_bytes(code, [49, 192]);                                     // xor eax,eax
-    add_relocation(relocations, emit_branch(code, [232]), -11);      // new_list(0)
-    emit_bytes(code, [195]);
+    emit_bytes(code, [185, 2, 0, 0, 0]);              // mov ecx, 2
+    emit_bytes(code, [72, 137, 200]);                 // mov rax, rcx
+    add_relocation(relocations, emit_branch(code, [232]), -11);   // new_list(2)
+    emit_bytes(code, [80]);                           // push rax（通道）
+    emit_bytes(code, [49, 192]);                      // xor eax, eax
+    add_relocation(relocations, emit_branch(code, [232]), -11);   // new_list(0)（消息列表）
+    emit_bytes(code, [89]);                           // pop rcx（通道）
+    emit_bytes(code, [72, 139, 81, 16]);              // mov rdx, [rcx+16]（数据区）
+    emit_bytes(code, [72, 199, 2, 0, 0, 0, 0]);       // mov qword [rdx], 0（锁）
+    emit_bytes(code, [72, 137, 66, 8]);               // mov [rdx+8], rax（消息列表）
+    emit_bytes(code, [72, 137, 200, 195]);            // mov rax, rcx; ret
 }
 
 fn emit_task_send(code: bytes, relocations: list) -> unit {
-    add_relocation(relocations, emit_branch(code, [232]), -12);      // list_push
-    emit_bytes(code, [195]);
+    emit_bytes(code, [83]);                           // push rbx
+    emit_bytes(code, [72, 139, 88, 16]);              // mov rbx, [rax+16]（通道数据区）
+    emit_spin_lock(code, relocations);
+    emit_bytes(code, [72, 139, 67, 8]);               // mov rax, [rbx+8]（消息列表）
+    add_relocation(relocations, emit_branch(code, [232]), -12);   // list_push(rax=list, rcx=value)
+    emit_spin_unlock(code);
+    emit_bytes(code, [49, 192, 91, 195]);             // xor eax,eax; pop rbx; ret
 }
 
+
 fn emit_task_spawn(code: bytes, relocations: list, global_count: int) -> unit {
-    emit_bytes(code, [72, 131, 236, 32]);                            // sub rsp,32
-    emit_bytes(code, [72, 137, 4, 36, 72, 137, 76, 36, 8]);          // 保存 name/args
-    emit_bytes(code, [73, 139, 151]); write_integer(code, (global_count + 2) * 8, 4); // rdx=tasks
-    emit_bytes(code, [72, 133, 210]);
-    let have_list = emit_branch(code, [15, 133]);                    // jnz
+    // 入口 rax=name(str), rcx=args(list)；返回任务 id。用 clone 起真线程执行。
+    emit_bytes(code, [83, 65, 84, 65, 87]);                          // push rbx; push r12; push r15
+    emit_bytes(code, [72, 137, 195, 73, 137, 204]);                  // mov rbx, rax; mov r12, rcx
+    emit_bytes(code, [73, 139, 135]); write_integer(code, (global_count + 2) * 8, 4);
+    emit_bytes(code, [72, 133, 192]);
+    let have_list = emit_branch(code, [15, 133]);
     emit_bytes(code, [49, 192]);
-    add_relocation(relocations, emit_branch(code, [232]), -11);
+    add_relocation(relocations, emit_branch(code, [232]), -11);      // new_list(0)
     emit_bytes(code, [73, 137, 135]); write_integer(code, (global_count + 2) * 8, 4);
-    emit_bytes(code, [72, 137, 194]);                                // mov rdx,rax
     patch_branch(code, have_list, len(code));
-    emit_bytes(code, [72, 137, 84, 36, 16]);                         // [rsp+16]=tasks
-    emit_bytes(code, [72, 139, 2, 72, 137, 68, 36, 24]);             // id=[tasks] -> [rsp+24]
-    emit_bytes(code, [72, 199, 192, 4, 0, 0, 0]);                    // rax=4
-    add_relocation(relocations, emit_branch(code, [232]), -11);      // new_list(4)
+    emit_bytes(code, [72, 199, 192, 5, 0, 0, 0]);                    // rax=5
+    add_relocation(relocations, emit_branch(code, [232]), -11);      // new_list(5)=record
     emit_bytes(code, [73, 137, 192]);                                // r8=record
-    emit_bytes(code, [73, 139, 80, 16]);                             // rdx=record data
-    emit_bytes(code, [72, 139, 4, 36, 72, 137, 2]);                  // data[0]=name
-    emit_bytes(code, [72, 139, 68, 36, 8, 72, 137, 66, 8]);          // data[1]=args
+    emit_bytes(code, [72, 139, 80, 16]);                             // rdx=record data
+    emit_bytes(code, [72, 137, 26]);                                 // data[0]=name
+    emit_bytes(code, [76, 137, 98, 8]);                              // data[1]=args
     emit_bytes(code, [72, 199, 66, 16, 0, 0, 0, 0]);                 // status=0
     emit_bytes(code, [72, 199, 66, 24, 0, 0, 0, 0]);                 // result=0
-    emit_bytes(code, [72, 139, 68, 36, 16]);                         // rax=tasks
+    emit_bytes(code, [72, 199, 66, 32, 0, 0, 0, 0]);                 // tid=0
+    emit_bytes(code, [73, 139, 135]); write_integer(code, (global_count + 2) * 8, 4);
     emit_bytes(code, [76, 137, 193]);                                // rcx=record
-    add_relocation(relocations, emit_branch(code, [232]), -12);      // list_push
-    emit_bytes(code, [72, 139, 68, 36, 24]);                         // rax=id
-    emit_bytes(code, [72, 131, 196, 32, 195]);                       // add rsp,32; ret
+    add_relocation(relocations, emit_branch(code, [232]), -12);      // list_push(tasks, record)
+    emit_bytes(code, [73, 139, 135]); write_integer(code, (global_count + 2) * 8, 4);
+    emit_bytes(code, [72, 139, 0, 72, 255, 200, 80]);                // rax=len-1; push id
+    // 为子线程 mmap 私有区（64KB 栈 + 1MB 堆），与父线程堆隔离
+    emit_bytes(code, [184, 9, 0, 0, 0]);                             // mov eax,9（mmap）
+    emit_bytes(code, [49, 255]);                                     // xor edi,edi
+    emit_bytes(code, [190, 0, 0, 17, 0]);                            // mov esi,0x110000
+    emit_bytes(code, [186, 3, 0, 0, 0]);                             // mov edx,3（可读写）
+    emit_bytes(code, [65, 186, 34, 0, 0, 0]);                        // mov r10d,0x22（私有匿名）
+    emit_bytes(code, [65, 184, 255, 255, 255, 255]);                 // mov r8d,-1
+    emit_bytes(code, [69, 49, 201]);                                 // xor r9d,r9d
+    emit_bytes(code, [15, 5]);                                       // syscall
+    emit_bytes(code, [72, 133, 192]);                                // test rax,rax
+    let oom = emit_branch(code, [15, 136]);                          // js fail
+    add_relocation(relocations, oom, -2);
+    emit_bytes(code, [72, 141, 176, 224, 255, 0, 0]);                // lea rsi,[rax+0xFFE0]
+    emit_bytes(code, [72, 131, 230, 240]);                           // and rsi,-16
+    emit_bytes(code, [72, 137, 70, 24]);                             // mov [rsi+24],rax（私有区基址）
+    emit_bytes(code, [72, 137, 30]);                                 // mov [rsi],rbx（name）
+    emit_bytes(code, [76, 137, 102, 8]);                             // mov [rsi+8],r12（args）
+    emit_bytes(code, [76, 137, 70, 16]);                             // mov [rsi+16],r8（record）
+    emit_bytes(code, [72, 139, 12, 36]);                             // mov rcx,[rsp]（id）
+    emit_bytes(code, [73, 139, 135]); write_integer(code, (global_count + 2) * 8, 4);
+    emit_bytes(code, [72, 139, 64, 16]);                             // mov rax,[rax+16]（tasks 数据）
+    emit_bytes(code, [72, 139, 20, 200]);                            // mov rdx,[rax+rcx*8]（record）
+    emit_bytes(code, [72, 137, 86, 16]);                             // mov [rsi+16],rdx
+    emit_bytes(code, [72, 139, 66, 16]);                             // mov rax,[rdx+16]（record 数据）
+    emit_bytes(code, [72, 139, 8]);                                  // mov rcx,[rax]（name）
+    emit_bytes(code, [72, 137, 14]);                                 // mov [rsi],rcx
+    emit_bytes(code, [72, 139, 72, 8]);                              // mov rcx,[rax+8]（args）
+    emit_bytes(code, [72, 137, 78, 8]);                              // mov [rsi+8],rcx
+    emit_bytes(code, [191, 0, 15, 5, 0]);                            // mov edi,0x50F00
+    emit_bytes(code, [49, 210]);                                     // xor edx,edx
+    emit_bytes(code, [69, 49, 210]);                                 // xor r10d,r10d
+    emit_bytes(code, [69, 49, 192]);                                 // xor r8d,r8d
+    emit_bytes(code, [184, 56, 0, 0, 0, 15, 5]);                     // mov eax,56; syscall（clone）
+    emit_bytes(code, [72, 133, 192]);                                // test rax,rax
+    let child = emit_branch(code, [15, 132]);                        // jz child
+    emit_bytes(code, [89]);                                          // pop rcx（id）
+    emit_bytes(code, [73, 139, 151]); write_integer(code, (global_count + 2) * 8, 4);
+    emit_bytes(code, [72, 139, 82, 16]);                             // mov rdx,[rdx+16]
+    emit_bytes(code, [72, 139, 20, 202]);                            // mov rdx,[rdx+rcx*8]
+    emit_bytes(code, [72, 139, 82, 16]);                             // mov rdx,[rdx+16]
+    emit_bytes(code, [72, 137, 66, 32]);                             // mov [rdx+32],rax（tid）
+    emit_bytes(code, [72, 137, 200]);                                // mov rax,rcx（id）
+    emit_bytes(code, [65, 95, 65, 92, 91, 195]);                     // pop r15; pop r12; pop rbx; ret
+    patch_branch(code, child, len(code));
+    emit_bytes(code, [76, 139, 108, 36, 24]);                        // mov r13,[rsp+24]（私有区基址）
+    emit_bytes(code, [77, 141, 173, 0, 0, 1, 0]);                    // lea r13,[r13+0x10000]（堆起点）
+    emit_bytes(code, [77, 141, 181, 0, 0, 16, 0]);                   // lea r14,[r13+0x100000]（堆终点）
+    emit_bytes(code, [72, 139, 4, 36]);                              // mov rax,[rsp]（name）
+    emit_bytes(code, [72, 139, 76, 36, 8]);                          // mov rcx,[rsp+8]（args）
+    add_relocation(relocations, emit_branch(code, [232]), -82);      // task_dispatch
+    emit_bytes(code, [72, 139, 84, 36, 16]);                         // mov rdx,[rsp+16]（record）
+    emit_bytes(code, [72, 139, 82, 16]);                             // mov rdx,[rdx+16]
+    emit_bytes(code, [72, 137, 66, 24]);                             // mov [rdx+24],rax（result）
+    emit_bytes(code, [72, 199, 66, 16, 1, 0, 0, 0]);                 // mov qword [rdx+16],1（status）
+    emit_bytes(code, [184, 60, 0, 0, 0, 191, 0, 0, 0, 0, 15, 5]);     // mov edi,0; exit(thread)
 }
 
 fn emit_task_dispatch(code: bytes, relocations: list, program: map, signatures: map, address: list) -> unit {
@@ -7618,6 +7720,11 @@ fn emit_task_dispatch(code: bytes, relocations: list, program: map, signatures: 
                 emit_bytes(code, [72, 129, 196]);
                 write_integer(code, pcount * 8, 4);
             }
+            // 任务结果统一装箱为 any，供 join 动态分发。
+            let ret_kind = get(get(signatures, str(fi)), "return");
+            if ret_kind != "any" {
+                emit_box_any_value(code, relocations, ret_kind, -72);
+            }
             emit_bytes(code, [195]);
             while len(skips) > 0 {
                 patch_branch(code, pop(skips), len(code));
@@ -7625,95 +7732,89 @@ fn emit_task_dispatch(code: bytes, relocations: list, program: map, signatures: 
         }
         fi = fi + 1;
     }
-    add_relocation(relocations, emit_branch(code, [233]), -2);
+    emit_task_error(code, relocations, "runtime error: task function not found\n");
 }
 
 fn emit_task_run(code: bytes, relocations: list, global_count: int) -> unit {
-    emit_bytes(code, [72, 131, 236, 64, 72, 137, 4, 36]);            // sub rsp,64; id
+    emit_bytes(code, [83]);                                          // push rbx
+    emit_bytes(code, [72, 137, 195]);                                // mov rbx, rax（id）
     emit_bytes(code, [73, 139, 135]); write_integer(code, (global_count + 2) * 8, 4);
-    emit_bytes(code, [72, 133, 192]);
-    let none = emit_branch(code, [15, 132]);
-    emit_bytes(code, [72, 137, 68, 36, 8]);                          // tasks
-    emit_bytes(code, [72, 139, 80, 16, 72, 139, 12, 36, 72, 139, 20, 202]);
-    emit_bytes(code, [72, 137, 84, 36, 16]);                         // record
-    emit_bytes(code, [76, 139, 66, 16, 76, 137, 68, 36, 24]);        // record data
-    emit_bytes(code, [73, 139, 64, 16, 72, 133, 192]);
-    let done = emit_branch(code, [15, 133]);
-    emit_bytes(code, [73, 199, 64, 16, 1, 0, 0, 0]);                 // status=1
-    emit_bytes(code, [73, 139, 0, 73, 139, 72, 8]);                  // rax=name; rcx=args
-    add_relocation(relocations, emit_branch(code, [232]), -82);
-    emit_bytes(code, [76, 139, 68, 36, 24, 73, 137, 64, 24]);        // result
-    let finish = emit_branch(code, [233]);
-    patch_branch(code, done, len(code));
-    emit_bytes(code, [76, 139, 68, 36, 24, 73, 139, 64, 24]);
-    patch_branch(code, finish, len(code));
-    emit_bytes(code, [72, 131, 196, 64, 195]);
+    emit_bytes(code, [72, 133, 192]);                                // test rax, rax
+    let none = emit_branch(code, [15, 132]);                         // jz none
+    emit_bytes(code, [72, 139, 8, 72, 57, 203]);                     // mov rcx,[rax]; cmp rbx,rcx
+    let out = emit_branch(code, [15, 131]);                          // jae none
+    emit_bytes(code, [72, 139, 64, 16]);                             // mov rax,[rax+16]（tasks 数据）
+    emit_bytes(code, [72, 139, 4, 216]);                             // mov rax,[rax+rbx*8]（record）
+    emit_bytes(code, [72, 139, 88, 16]);                             // mov rbx,[rax+16]（record 数据）
+    let spin = len(code);
+    emit_bytes(code, [72, 139, 67, 16]);                             // mov rax,[rbx+16]（status）
+    emit_bytes(code, [72, 133, 192]);                                // test rax, rax
+    let wait = emit_branch(code, [15, 132]);                         // jz wait
+    emit_bytes(code, [72, 131, 248, 2]);                             // cmp rax, 2
+    let joined = emit_branch(code, [15, 132]);                       // je joined
+    emit_bytes(code, [72, 199, 67, 16, 2, 0, 0, 0]);                 // mov qword [rbx+16], 2（已 join）
+    emit_bytes(code, [72, 139, 67, 24]);                             // mov rax,[rbx+24]（result）
+    emit_bytes(code, [91, 195]);                                     // pop rbx; ret
+    patch_branch(code, wait, len(code));
+    emit_bytes(code, [243, 144]);                                    // pause
+    let back = emit_branch(code, [233]);                             // jmp spin
+    patch_branch(code, back, spin);
+    patch_branch(code, joined, len(code));
+    emit_task_error(code, relocations, "runtime error: task already joined\n");
     patch_branch(code, none, len(code));
-    emit_bytes(code, [49, 192, 72, 131, 196, 64, 195]);
+    patch_branch(code, out, len(code));
+    emit_bytes(code, [49, 192, 91, 195]);                            // xor eax,eax; pop rbx; ret
 }
 
 fn emit_task_wait_all(code: bytes, relocations: list, global_count: int) -> unit {
-    emit_bytes(code, [72, 131, 236, 32]);
+    emit_bytes(code, [83, 65, 84]);                          // push rbx; push r12
     emit_bytes(code, [73, 139, 135]); write_integer(code, (global_count + 2) * 8, 4);
-    emit_bytes(code, [72, 133, 192]);
-    let done = emit_branch(code, [15, 132]);
-    emit_bytes(code, [72, 137, 4, 36, 72, 199, 68, 36, 8, 0, 0, 0, 0]);
+    emit_bytes(code, [72, 133, 192]);                        // test rax, rax
+    let none = emit_branch(code, [15, 132]);                 // jz none
+    emit_bytes(code, [77, 49, 228]);                         // xor r12, r12
     let loop = len(code);
-    emit_bytes(code, [72, 139, 4, 36, 72, 139, 8, 72, 139, 84, 36, 8, 72, 57, 202]);
-    let loop_done = emit_branch(code, [15, 131]);
-    emit_bytes(code, [72, 137, 208]);
-    add_relocation(relocations, emit_branch(code, [232]), -76);
-    emit_bytes(code, [72, 255, 68, 36, 8]);
-    let back = emit_branch(code, [233]);
-    patch_branch(code, back, loop);
-    patch_branch(code, loop_done, len(code));
+    emit_bytes(code, [73, 139, 135]); write_integer(code, (global_count + 2) * 8, 4);
+    emit_bytes(code, [72, 139, 0]);                          // mov rax,[rax]（len）
+    emit_bytes(code, [76, 57, 224]);                         // cmp rax, r12
+    let done = emit_branch(code, [15, 134]);                 // jbe done
+    emit_bytes(code, [73, 139, 135]); write_integer(code, (global_count + 2) * 8, 4);
+    emit_bytes(code, [72, 139, 64, 16]);                     // mov rax,[rax+16]（数据）
+    emit_bytes(code, [74, 139, 4, 224]);                     // mov rax,[rax+r12*8]（record）
+    emit_bytes(code, [72, 139, 64, 16]);                     // mov rax,[rax+16]（record 数据）
+    let spin = len(code);
+    emit_bytes(code, [72, 139, 80, 16]);                     // mov rdx,[rax+16]（status）
+    emit_bytes(code, [72, 133, 210]);                        // test rdx, rdx
+    let ready = emit_branch(code, [15, 133]);                // jnz ready
+    emit_bytes(code, [243, 144]);                            // pause
+    let back = emit_branch(code, [233]);                     // jmp spin
+    patch_branch(code, back, spin);
+    patch_branch(code, ready, len(code));
+    emit_bytes(code, [73, 255, 196]);                        // inc r12
+    let again = emit_branch(code, [233]);                    // jmp loop
+    patch_branch(code, again, loop);
     patch_branch(code, done, len(code));
-    emit_bytes(code, [72, 131, 196, 32, 195]);
+    patch_branch(code, none, len(code));
+    emit_bytes(code, [65, 92, 91, 195]);                     // pop r12; pop rbx; ret
 }
 
 fn emit_task_recv(code: bytes, relocations: list, global_count: int) -> unit {
-    emit_bytes(code, [72, 131, 236, 32, 72, 137, 4, 36]);            // sub rsp,32; ch
+    emit_bytes(code, [83]);
+    emit_bytes(code, [72, 139, 88, 16]);
     let loop = len(code);
-    emit_bytes(code, [72, 139, 4, 36, 72, 139, 8, 72, 133, 201]);
-    let pop = emit_branch(code, [15, 133]);
-    emit_bytes(code, [73, 139, 135]); write_integer(code, (global_count + 2) * 8, 4);
-    emit_bytes(code, [72, 133, 192]);
+    emit_spin_lock(code, relocations);
+    emit_bytes(code, [72, 139, 67, 8]);
+    emit_bytes(code, [72, 139, 8, 72, 133, 201]);
     let empty = emit_branch(code, [15, 132]);
-    emit_bytes(code, [72, 137, 68, 36, 8]);
-    emit_bytes(code, [72, 199, 68, 36, 16, 0, 0, 0, 0]);
-    let scan = len(code);
-    emit_bytes(code, [72, 139, 68, 36, 8, 72, 139, 8, 72, 139, 84, 36, 16]);
-    emit_bytes(code, [72, 57, 202]);
-    let scan_done = emit_branch(code, [15, 131]);
-    emit_bytes(code, [72, 139, 64, 16, 76, 139, 4, 208, 77, 139, 64, 16]);
-    emit_bytes(code, [73, 131, 120, 16, 0]);
-    let next = emit_branch(code, [15, 133]);
-    emit_bytes(code, [72, 139, 68, 36, 16]);
-    add_relocation(relocations, emit_branch(code, [232]), -76);
-    let rescan = emit_branch(code, [233]);
-    patch_branch(code, rescan, loop);
-    patch_branch(code, next, len(code));
-    emit_bytes(code, [72, 255, 68, 36, 16]);
-    let again = emit_branch(code, [233]);
-    patch_branch(code, again, scan);
-    patch_branch(code, scan_done, len(code));
+    add_relocation(relocations, emit_branch(code, [232]), -13);
+    emit_spin_unlock(code);
+    emit_bytes(code, [91, 195]);
     patch_branch(code, empty, len(code));
-    emit_bytes(code, [49, 192, 72, 131, 196, 32, 195]);
-
-    patch_branch(code, pop, len(code));
-    emit_bytes(code, [72, 139, 4, 36, 72, 139, 8, 72, 139, 80, 16, 76, 139, 2]);
-    emit_bytes(code, [73, 199, 193, 1, 0, 0, 0]);
-    let shift = len(code);
-    emit_bytes(code, [73, 57, 201]);
-    let shift_done = emit_branch(code, [15, 131]);
-    emit_bytes(code, [78, 139, 20, 202, 78, 137, 84, 202, 248, 73, 255, 193]);
-    let shift_back = emit_branch(code, [233]);
-    patch_branch(code, shift_back, shift);
-    patch_branch(code, shift_done, len(code));
-    emit_bytes(code, [72, 255, 8, 76, 137, 192, 72, 131, 196, 32, 195]);
+    emit_spin_unlock(code);
+    emit_bytes(code, [243, 144]);
+    let again = emit_branch(code, [233]);
+    patch_branch(code, again, loop);
 }
 
-// 使用 nanosleep 并在 EINTR 后续睡剩余时间。
 fn emit_sleep(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 133, 192]);
     let return_immediately = emit_branch(code, [15, 142]);
@@ -9479,7 +9580,7 @@ fn nx_compile_program(program: map) -> bytes {
         pre = pre + 1;
     }
     add_relocation(relocations, emit_branch(code, [232]), entry);
-    emit_bytes(code, [184, 60, 0, 0, 0, 49, 255, 15, 5]); // exit(0)
+    emit_bytes(code, [184, 231, 0, 0, 0, 49, 255, 15, 5]); // exit_group(0)
     var i = 0;
     while i < len(funcs) {
         push(address, len(code));
@@ -9639,7 +9740,7 @@ fn nx_compile_program(program: map) -> bytes {
     emit_bytes(code, [186]);                                  // mov edx, 长度
     write_integer(code, len(fail_bytes), 4);
     emit_bytes(code, [15, 5]);                                // syscall
-    emit_bytes(code, [184, 60, 0, 0, 0, 191, 1, 0, 0, 0, 15, 5]); // exit(1)
+    emit_bytes(code, [184, 231, 0, 0, 0, 191, 1, 0, 0, 0, 15, 5]); // exit_group(1)
     patch_branch(code, fail_lea, len(code));
     var fail_index = 0;
     while fail_index < len(fail_bytes) { push(code, get(fail_bytes, fail_index)); fail_index = fail_index + 1; }

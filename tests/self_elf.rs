@@ -1501,3 +1501,95 @@ fn main() {
     assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
     assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "5\n42");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子编译器真线程任务与VM一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.exists() { return; }
+    let _ = fs::set_permissions(&seed, fs::Permissions::from_mode(0o755));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_seed_threads");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    let bin = dir.join("out.bin");
+    fs::write(&src, r#"use std::io;
+use std::task;
+
+fn square(x: int) -> int { return x * x; }
+
+fn producer(ch: int, n: int) -> int {
+    var i = 1;
+    while i <= n {
+        task::send(ch, i * i);
+        i = i + 1;
+    }
+    return n;
+}
+
+fn labeled(x: int) -> str {
+    return "n=" + str(x);
+}
+
+fn main() {
+    needs { std::io, std::task }
+    let t = task::spawn("square", [7]);
+    println(str(task::join(t)));
+    let ch = task::chan();
+    let p = task::spawn("producer", [ch, 4]);
+    var sum = 0;
+    var i = 0;
+    while i < 4 {
+        sum = sum + task::recv(ch);
+        i = i + 1;
+    }
+    println(str(sum));
+    println(str(task::join(p)));
+    task::wait_all();
+    let s = task::spawn("labeled", [5]);
+    println(str(task::join(s)));
+}
+"#).unwrap();
+    let vm = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(vm.status.success(), "{}", String::from_utf8_lossy(&vm.stderr));
+    let out = Command::new(&seed).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", src.to_str().unwrap(), "-o", bin.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&bin).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, vm.stdout);
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "49\n30\n4\nn=5");
+
+    // 两个 120ms 的睡眠任务必须真正并行执行（串行需要 240ms 以上）。
+    let par_src = dir.join("parallel.ru");
+    let par_bin = dir.join("parallel.bin");
+    fs::write(&par_src, r#"use std::io;
+use std::task;
+use std::time;
+
+fn nap(x: int) -> int {
+    time::sleep_ms(120);
+    return x;
+}
+
+fn main() {
+    needs { std::io, std::task, std::time }
+    let start = time::now_ms();
+    let a = task::spawn("nap", [1]);
+    let b = task::spawn("nap", [2]);
+    let x = task::join(a);
+    let y = task::join(b);
+    println(str(x + y));
+    println(str(time::now_ms() - start < 200));
+}
+"#).unwrap();
+    let out = Command::new(&seed).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", par_src.to_str().unwrap(), "-o", par_bin.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    fs::set_permissions(&par_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&par_bin).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "3\ntrue");
+}
