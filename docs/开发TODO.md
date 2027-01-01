@@ -13,25 +13,29 @@
 > 2027-01-02 连续修了 3 轮实测反馈（VM option/result、`let` 不可变、全局推断、`test` 初始化、`check/test` 依赖、`task` 语义、`clamp`、自引用容器/JSON 深度、native_compiler 两个编译 bug）。
 > 余下按「先让 rulang 编译器独立 → 再让大项目扛得住 → 长线」排序。
 
-### 第一档：去 Rust（P10，最高优先）
+### 第一档：语言地基 + 去 Rust（P9-2 `mod` 提前 + P10 最高优先）
 
 > 目标：仓库长期只维护 rulang 源码；冷门平台不靠 Rust 兜底，靠 rulang 编译器自己产出的原生种子。
+> `mod` 提前到本档第一位：它同时是 stdlib 源码可用（`std/collections.ru`）、path 依赖命名空间、
+> 多文件大项目的地基，不依赖去 Rust，做了立刻收益。
 
-1. **P10-1 剩余**：native_compiler CLI 对齐 —— `spec`、`explain`、`doc`、`targets`、`bindgen`、`ar`、`manifest`、`add/remove/tree/why/fetch/update/vendor`、`publish/yank`、`self-update`（`build --interface/--lib/--target`、`serve/remote`、`keygen/sign/verify` 已完成）
-2. **P10-2** 新语义对齐：`.rui` 闭源依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希在 rulang 编译器里重做
-3. **P10-3** 六平台原生种子（windows/macos/linux × x86_64/aarch64）
-4. **P10-4** 测试搬移 + rulang-only CI job（无 cargo/rustc）
-5. **P10-5** 引导链收敛（Python seed 与原生种子二选一）
-6. **P10-6** Stage 0 退休（`src/*.rs` 归档/删除）
+1. **P9-2 多文件 `mod` 命名空间**（提前）：`mod foo;` 加载 `foo.ru`，`use pkg::sub::fn` 路径引用；
+   同时解掉 stdlib-lab 的「`std/collections.ru` 不能 import」与 path 依赖扁平命名空间；
+   语言改动需同步 Rust Stage 0、Stage 1 与 native_compiler 三处
+2. **P10-1 剩余**：native_compiler CLI 对齐 —— `spec`、`explain`、`doc`、`targets`、`bindgen`、`ar`、`manifest`、`add/remove/tree/why/fetch/update/vendor`、`publish/yank`、`self-update`（`build --interface/--lib/--target`、`serve/remote`、`keygen/sign/verify` 已完成）
+3. **P10-2** 新语义对齐：`.rui` 闭源依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希在 rulang 编译器里重做
+4. **P10-3** 六平台原生种子（windows/macos/linux × x86_64/aarch64）
+5. **P10-4** 测试搬移 + rulang-only CI job（无 cargo/rustc）
+6. **P10-5** 引导链收敛（Python seed 与原生种子二选一）
+7. **P10-6** Stage 0 退休（`src/*.rs` 归档/删除）
 
 ### 第二档：大项目工程化（P9 + P5 收尾）
 
-1. **P9-2 多文件 `mod` 命名空间**（同时解掉 stdlib-lab 的「std/collections.ru 不能 import」与 path 依赖扁平命名空间）
-2. **P9-1 构建缓存 `target/`**（内容哈希缓存，`ruc clean`）
-3. **P9-3 标准库源码拆分到 `std/`**（依赖 P9-2）
-4. **P9-8** 构建配置档 `--profile dev|release`（安全语义不变）
-5. **P5 剩余** HTTPS/TLS 拉包与 HTTP 包内容下载
-6. **P9-9 函数值 / 闭包**（现在只能用函数名字符串 + if 链或 `task::spawn`）
+1. **P9-1 构建缓存 `target/`**（内容哈希缓存，`ruc clean`）
+2. **P9-3 标准库源码拆分到 `std/`**（依赖 P9-2，已提前）
+3. **P9-8** 构建配置档 `--profile dev|release`（安全语义不变）
+4. **P5 剩余** HTTPS/TLS 拉包与 HTTP 包内容下载
+5. **P9-9 函数值 / 闭包**（现在只能用函数名字符串 + if 链或 `task::spawn`）
 
 ### 第三档：平台与嵌入式（P4-1 剩余）
 
@@ -362,7 +366,7 @@
 
 - [ ] **P9-1** 构建缓存 `target/`：按源文件内容哈希 + 编译器版本哈希缓存 `.rubc` 与原生对象，命中直接复用；`ruc build --cache-dir` 可指定，`ruc clean` 清空。
   - 验收：二次构建不重编未变文件；改一个文件只重编它；缓存目录有上限（默认 256 MiB，LRU 淘汰）。
-- [ ] **P9-2** 多文件模块：`mod foo;` 加载 `foo.ru`，`use pkg::sub::fn` 路径引用；依赖图与 `ruc tree` 一致。
+- [ ] **P9-2** 多文件模块：`mod foo;` 加载 `foo.ru`，`use pkg::sub::fn` 路径引用；依赖图与 `ruc tree` 一致。（**已提前到第一档第 1 项**）
   - 验收：一个 3 文件小工程可 `ruc build` 且与单文件等价。
 - [ ] **P9-3** 标准库源码拆分到 `std/`（`std/io.ru`、`std/json.ru` …，当前为单文件）：构建时按需合并；`ruc test examples std` 不变。
   - 验收：每个 std 模块独立文件，`ruc test examples std` 通过。
