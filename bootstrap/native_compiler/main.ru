@@ -2705,7 +2705,7 @@ fn wrap_elf_aarch64(code: bytes) -> bytes {
     write_integer(out, 0, 2);
     write_integer(out, 0, 2);
     write_integer(out, 1, 4);          // PT_LOAD
-    write_integer(out, 5, 4);          // R|X
+    write_integer(out, 7, 4);          // R|W|X（scratch 区需要可写）
     write_integer(out, 0, 8);
     write_integer(out, 0x400000, 8);
     write_integer(out, 0x400000, 8);
@@ -2789,7 +2789,19 @@ fn a64_emit_function(program: map, fid: int, code: bytes,
             a64_pop_x1(code);
             a64_pop_x0(code);
             if op == 8 {
+                // 左操作数是带标签字符串时走拼接助手，否则是整数加法
+                a64_emit(code, 0x92400002);        // and x2, x0, #1
+                let cbz_at = len(code);
+                a64_emit(code, 0xB4000002);        // cbz x2, 整数分支（回填）
+                push(helper_fixups, [len(code), 2]);
+                a64_emit(code, 0x94000000);        // bl concat
+                let b_at = len(code);
+                a64_emit(code, 0x14000000);        // b done（回填）
+                let int_at = len(code);
+                a64_patch_word(code, cbz_at, 0xB4000000 + ((int_at - cbz_at) / 4) * 32 + 2);
                 a64_emit(code, 0x8B010000);        // add x0, x0, x1
+                let done_at = len(code);
+                a64_patch_word(code, b_at, 0x14000000 + (done_at - b_at) / 4);
             } else if op == 9 {
                 a64_emit(code, 0xCB010000);        // sub x0, x0, x1
             } else if op == 10 {
@@ -2868,6 +2880,17 @@ fn a64_emit_function(program: map, fid: int, code: bytes,
                 }
                 a64_emit(code, 0xD10043FF);        // 返回 unit
                 a64_emit(code, 0xF90003FF);
+            } else if name == "str" || name == "std::core::str" {
+                a64_pop_x0(code);
+                push(helper_fixups, [len(code), 3]);
+                a64_emit(code, 0x94000000);        // bl int_to_str
+                a64_push_x0(code);
+            } else if name == "len" || name == "std::str::len" {
+                a64_pop_x0(code);
+                a64_emit(code, 0xD1000401);        // sub x1, x0, #1（去标签）
+                a64_emit(code, 0xF9400020);        // ldr x0, [x1]（长度）
+                a64_emit(code, 0xD37FF800);        // lsl x0, x0, #1（整数标签）
+                a64_push_x0(code);
             } else {
                 push(call_fixups, [len(code), name]);
                 a64_emit(code, 0x94000000);        // bl name（回填）
@@ -2929,7 +2952,15 @@ fn a64_compile_program(program: map) -> bytes {
     let helper_fixups = [];
     let str_fixups = [];
     let newline_patches = [];
-    // 入口：调用 main 后 exit(0)
+    let scratch_patches = [];   // [movz_off, movk_off]：需回填字符串 scratch 区地址
+    // 入口：初始化 scratch bump 指针（scratch+8），调用 main 后 exit(0)
+    let sp_lo = len(code);
+    a64_emit(code, 0xD2800008);            // movz x8, #0（回填 scratch 地址）
+    let sp_hi = len(code);
+    a64_emit(code, 0xF2A00008);            // movk x8, #0, lsl 16
+    push(scratch_patches, [sp_lo, sp_hi]);
+    a64_emit(code, 0x91002109);            // add x9, x8, #8
+    a64_emit(code, 0xF9000109);            // str x9, [x8]（bump 指针）
     push(call_fixups, [len(code), "main"]);
     a64_emit(code, 0x94000000);
     a64_emit(code, 0xD2800000);            // movz x0, #0
@@ -2987,6 +3018,90 @@ fn a64_compile_program(program: map) -> bytes {
     a64_emit(code, 0xD4000001);            // svc
     a64_emit(code, 0x9100C3FF);            // add sp, sp, #48
     a64_emit(code, 0xD65F03C0);            // ret
+    // 字符串拼接助手：x0、x1 为带标签字符串，返回带标签的新字符串
+    let helper_concat = len(code);
+    a64_emit(code, 0xD1000402);            // sub x2, x0, #1
+    a64_emit(code, 0xF9400043);            // ldr x3, [x2]（len a）
+    a64_emit(code, 0xD1000424);            // sub x4, x1, #1
+    a64_emit(code, 0xF9400085);            // ldr x5, [x4]（len b）
+    a64_emit(code, 0x8B050066);            // add x6, x3, x5
+    let cc_lo = len(code);
+    a64_emit(code, 0xD2800008);            // movz x8, #0（回填 scratch 地址）
+    let cc_hi = len(code);
+    a64_emit(code, 0xF2A00008);            // movk x8, #0, lsl 16
+    push(scratch_patches, [cc_lo, cc_hi]);
+    a64_emit(code, 0xF9400109);            // ldr x9, [x8]（bump）
+    a64_emit(code, 0xF9000126);            // str x6, [x9]（总长度）
+    a64_emit(code, 0x9100212A);            // add x10, x9, #8（目标）
+    a64_emit(code, 0x91002042);            // add x2, x2, #8（a 的字节）
+    a64_emit(code, 0xD280000B);            // mov x11, #0
+    a64_emit(code, 0xEB03017F);            // cmp x11, x3
+    a64_emit(code, 0x540000AA);            // b.ge .copa_done
+    a64_emit(code, 0x386B684C);            // ldrb w12, [x2, x11]
+    a64_emit(code, 0x382B694C);            // strb w12, [x10, x11]
+    a64_emit(code, 0x9100056B);            // add x11, x11, #1
+    a64_emit(code, 0x17FFFFFB);            // b .copa
+    a64_emit(code, 0x8B03014A);            // add x10, x10, x3
+    a64_emit(code, 0x91002084);            // add x4, x4, #8（b 的字节）
+    a64_emit(code, 0xD280000B);            // mov x11, #0
+    a64_emit(code, 0xEB05017F);            // cmp x11, x5
+    a64_emit(code, 0x540000AA);            // b.ge .copb_done
+    a64_emit(code, 0x386B688C);            // ldrb w12, [x4, x11]
+    a64_emit(code, 0x382B694C);            // strb w12, [x10, x11]
+    a64_emit(code, 0x9100056B);            // add x11, x11, #1
+    a64_emit(code, 0x17FFFFFB);            // b .copb
+    a64_emit(code, 0x8B05014D);            // add x13, x10, x5
+    a64_emit(code, 0x91001DAD);            // add x13, x13, #7
+    a64_emit(code, 0x927DF1AD);            // and x13, x13, #-8（8 字节对齐）
+    a64_emit(code, 0xF900010D);            // str x13, [x8]（推进 bump）
+    a64_emit(code, 0xB2400120);            // orr x0, x9, #1（带标签）
+    a64_emit(code, 0xD65F03C0);            // ret
+    // 整数转字符串助手：x0 为带标签整数，返回带标签字符串
+    let helper_i2s = len(code);
+    a64_emit(code, 0x9341FC03);            // asr x3, x0, #1
+    a64_emit(code, 0xD100C3FF);            // sub sp, sp, #48
+    a64_emit(code, 0x9100C3E1);            // add x1, sp, #48
+    a64_emit(code, 0xD2800005);            // movz x5, #0
+    a64_emit(code, 0xF100007F);            // cmp x3, #0
+    a64_emit(code, 0x5400006A);            // b.ge .pos
+    a64_emit(code, 0xD2800025);            // movz x5, #1
+    a64_emit(code, 0xCB0303E3);            // neg x3, x3
+    a64_emit(code, 0xD2800144);            // movz x4, #10
+    a64_emit(code, 0x9AC40C66);            // sdiv x6, x3, x4
+    a64_emit(code, 0x9B048CC7);            // msub x7, x6, x4, x3
+    a64_emit(code, 0x9100C0E7);            // add x7, x7, #48
+    a64_emit(code, 0xD1000421);            // sub x1, x1, #1
+    a64_emit(code, 0x39000027);            // strb w7, [x1]
+    a64_emit(code, 0xAA0603E3);            // mov x3, x6
+    a64_emit(code, 0xB5FFFF43);            // cbnz x3, .loop
+    a64_emit(code, 0xB4000085);            // cbz x5, .nosign
+    a64_emit(code, 0xD1000421);            // sub x1, x1, #1
+    a64_emit(code, 0x528005A7);            // movz w7, #45
+    a64_emit(code, 0x39000027);            // strb w7, [x1]
+    a64_emit(code, 0x9100C3E2);            // add x2, sp, #48
+    a64_emit(code, 0xCB010042);            // sub x2, x2, x1（长度）
+    let i2s_lo = len(code);
+    a64_emit(code, 0xD2800008);            // movz x8, #0（回填 scratch 地址）
+    let i2s_hi = len(code);
+    a64_emit(code, 0xF2A00008);            // movk x8, #0, lsl 16
+    push(scratch_patches, [i2s_lo, i2s_hi]);
+    a64_emit(code, 0xF9400109);            // ldr x9, [x8]（bump）
+    a64_emit(code, 0xF9000122);            // str x2, [x9]（长度）
+    a64_emit(code, 0x9100212A);            // add x10, x9, #8（目标）
+    a64_emit(code, 0xD280000B);            // mov x11, #0
+    a64_emit(code, 0xEB02017F);            // cmp x11, x2
+    a64_emit(code, 0x540000AA);            // b.ge .copied
+    a64_emit(code, 0x386B682C);            // ldrb w12, [x1, x11]
+    a64_emit(code, 0x382B694C);            // strb w12, [x10, x11]
+    a64_emit(code, 0x9100056B);            // add x11, x11, #1
+    a64_emit(code, 0x17FFFFFB);            // b .copy
+    a64_emit(code, 0x8B02014D);            // add x13, x10, x2
+    a64_emit(code, 0x91001DAD);            // add x13, x13, #7
+    a64_emit(code, 0x927DF1AD);            // and x13, x13, #-8（8 字节对齐）
+    a64_emit(code, 0xF900010D);            // str x13, [x8]（推进 bump）
+    a64_emit(code, 0xB2400120);            // orr x0, x9, #1（带标签）
+    a64_emit(code, 0x9100C3FF);            // add sp, sp, #48
+    a64_emit(code, 0xD65F03C0);            // ret
     // 回填助手调用与函数调用
     var i = 0;
     while i < len(helper_fixups) {
@@ -2994,6 +3109,8 @@ fn a64_compile_program(program: map) -> bytes {
         let off = get(hf, 0);
         var target = helper_str;
         if get(hf, 1) == 1 { target = helper_int; }
+        else if get(hf, 1) == 2 { target = helper_concat; }
+        else if get(hf, 1) == 3 { target = helper_i2s; }
         var hd = (target - off) / 4;
         if hd < 0 { hd = hd + 67108864; }
         a64_patch_word(code, off, 0x94000000 + hd);
@@ -3041,6 +3158,23 @@ fn a64_compile_program(program: map) -> bytes {
         let np = get(newline_patches, i);
         a64_patch_word(code, get(np, 0), 0xD2800000 + (nl_addr % 65536) * 32 + 1);
         a64_patch_word(code, get(np, 1), 0xF2A00000 + ((nl_addr / 65536) % 65536) * 32 + 1);
+        i = i + 1;
+    }
+    // scratch 区：字符串拼接/整数转字符串的 bump 分配区（8 字节对齐，4 KiB）
+    while (data_start + len(data)) % 8 != 0 {
+        push(data, 0);
+    }
+    let scratch_addr = 0x400000 + data_start + len(data);
+    var si = 0;
+    while si < 4096 {
+        push(data, 0);
+        si = si + 1;
+    }
+    i = 0;
+    while i < len(scratch_patches) {
+        let sp = get(scratch_patches, i);
+        a64_patch_word(code, get(sp, 0), 0xD2800000 + (scratch_addr % 65536) * 32 + 8);
+        a64_patch_word(code, get(sp, 1), 0xF2A00000 + ((scratch_addr / 65536) % 65536) * 32 + 8);
         i = i + 1;
     }
     var k = 0;

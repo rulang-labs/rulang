@@ -4513,6 +4513,7 @@ fn 原生编译器aarch64后端子集() {
         ("locals", "use std::io;\nfn main() {\n    needs { std::io }\n    var a = 5;\n    let b = a + 3;\n    a = b * 2;\n    println(a);\n    println(b);\n}\n", "16\n8\n"),
         ("branch", "use std::io;\nfn main() {\n    needs { std::io }\n    var i = 0;\n    var hits = 0;\n    while i < 10 {\n        if i % 2 == 0 { hits = hits + 1; }\n        i = i + 1;\n    }\n    if hits == 5 { println(\"even-five\"); } else { println(\"other\"); }\n}\n", "even-five\n"),
         ("calls", "use std::io;\nfn add(a: int, b: int) -> int { return a + b; }\nfn fib(n: int) -> int { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\nfn main() {\n    needs { std::io }\n    println(add(3, 4));\n    println(fib(10));\n}\n", "7\n55\n"),
+        ("strings", "use std::io;\nfn main() {\n    needs { std::io }\n    let a = \"hello\";\n    let b = \" aarch64\";\n    let s = a + b;\n    println(s);\n    println(len(s));\n    println(\"n=\" + str(42));\n    println(str(0 - 7));\n}\n", "hello aarch64\n13\nn=42\n-7\n"),
     ];
     let have_qemu = Command::new("qemu-aarch64").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
     for (name, src, expect) in &cases {

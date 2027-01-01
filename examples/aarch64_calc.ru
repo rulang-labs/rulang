@@ -1,4 +1,5 @@
-// AArch64 后端子集示例：整数运算、局部变量、分支/循环与函数调用。
+// AArch64 后端子集示例：整数运算、局部变量、分支/循环、函数调用、
+// 字符串拼接、str() 与 len()。
 use std::io;
 
 fn add(a: int, b: int) -> int {
@@ -30,5 +31,8 @@ fn main() {
     } else {
         println("x is even");
     }
+    let label = "sum = " + str(sum_to(10));
+    println(label);
+    println("chars = " + str(len("rulang")));
     println("done");
 }

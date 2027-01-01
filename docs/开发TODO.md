@@ -182,7 +182,8 @@
   - 已完成（部分）：x64 编码器 peephole——小立即数用 7 字节 `mov r64, imm32`（符号扩展）替代 10 字节 movabs（`src/x64.rs`，单测 `small_immediate_uses_imm32_form`）。
   - 已完成（部分）：`native_compiler --target linux-aarch64` 最小后端起步——纯 rulang 生成 AArch64 机器码与静态 ELF64（ET_EXEC，基址 0x400000，入口 0x400078），支持字符串常量 `println`/`print`（`svc #0` write=64、退出 93）；新增 `examples/aarch64_hello.ru`，测试 `原生编译器aarch64最小后端`（CI `embedded-qemu` job 安装 qemu-user 后用 `qemu-aarch64` 实跑断言输出）；原生种子重建（`0af46d4b…`）。其余子集（整数/控制流/函数、其余目标）待续。
   - 已完成（部分）：AArch64 后端子集扩充——带标签的 64 位值表示（整数/布尔 `v<<1`、字符串 `ptr|1`）；整数算术 `+ - * / %` 与一元 `-`；比较 `== != < <= > >=` 与 `!`；局部变量 `LOAD/STORE`（x29 帧、16 字节槽）；`JMP`/`JMP_FALSE`/`JMP_TRUE`（前向与后向回填）；函数调用（参数经栈传递、`bl`/`ret` 帧、返回值经 x0，支持递归）；`println`/`print` 按标签动态分派字符串/整数（整数用栈上十进制转换助手）；新增 `examples/aarch64_calc.ru` 与测试 `原生编译器aarch64后端子集`（算术/局部变量/分支循环/函数与递归四组用例；CI 有 qemu-aarch64 时实跑比对输出）；原生种子重建（`f5e6e6c5…`）。
-  - 待做：字符串拼接/`str()`、其余内建（len 等）、Windows/macOS 与其余 arm64 目标。
+  - 已完成（部分）：AArch64 字符串操作——`+` 在左操作数为带标签字符串时走拼接助手（8 字节对齐的 scratch bump 区，写入 `[len][bytes]`）；`str(int)` 走整数转十进制字符串助手（负数带 `-`，经 `orr x9,#1` 打标签）；`len(str)` 读字符串长度；ELB 段改为可写以承载 scratch 区；`examples/aarch64_calc.ru` 增加 `sum = ` 拼接与 `len("rulang")` 输出；测试用例组补 `strings`（拼接/len/str 正负整数）；原生种子重建（`3d7607eb…`）。
+  - 待做：其余内建（`len` 于容器、更多字符串函数）、Windows/macOS 与其余 arm64 目标。
 - [x] **P4-2** WASM：`wasm32-wasi` 目标，syscall 映射 WASI import，CI 用 wasmtime 执行。
   - 已完成 WASM-1：`src/wasm.rs` 最小 wasm 模块生成器（模块头、type/import/function/memory/export/code/data 段），`ruc build --native --target wasm32-wasi` 产出 `hello world` 模块（经 `wasi_snapshot_preview1.fd_write`）；`TargetInfo.pointer_bits: 32`；测试 `wasm最小模块可生成`。
   - 已完成 WASM-2：`src/wasm.rs` 直接字节码 wasm 后端，导入完整 WASI 基础接口（fd_write/proc_exit/args_get/args_sizes_get/environ_get/environ_sizes_get/clock_time_get/random_get），支持整数/布尔/字符串、函数调用、分支循环、字符串拼接、time/rand/print/exit/assert；测试 `wasm最小模块可生成`、`wasm后端编译基础程序`，存在 wasmtime 时自动执行比对。
