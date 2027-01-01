@@ -12314,6 +12314,197 @@ fn cmd_targets(argv: list) -> unit {
     println("build with: ruc build --native --target <target> <file.ru> [-o out]");
 }
 
+fn ar_le16(b: bytes, p: int) -> int {
+    return get(b, p) + get(b, p + 1) * 256;
+}
+
+fn ar_le32(b: bytes, p: int) -> int {
+    return ar_le16(b, p) + ar_le16(b, p + 2) * 65536;
+}
+
+fn ar_le64(b: bytes, p: int) -> int {
+    return ar_le32(b, p) + ar_le32(b, p + 4) * 4294967296;
+}
+
+fn ar_str_trim(b: bytes, lo: int, hi: int) -> str {
+    return trim(text_of(bytes_slice(b, lo, hi - lo)));
+}
+
+fn ar_int_trim(s: str) -> int {
+    return int(trim(s));
+}
+
+/// 解析 ar 归档成员（跳过符号索引 `//` 与 `/`），返回 [{name, size, data}]。
+fn ar_parse_members(bytes: bytes) -> list {
+    let members = [];
+    if len(bytes) < 8 {
+        println("error: not an ar archive (missing `!<arch>` magic)");
+        exit(1);
+    }
+    if text_of(bytes_slice(bytes, 0, 8)) != "!<arch>\n" {
+        println("error: not an ar archive (missing `!<arch>` magic)");
+        exit(1);
+    }
+    var long_names = bytes_of("");
+    var pos = 8;
+    while pos + 60 <= len(bytes) {
+        if get(bytes, pos + 58) != 96 || get(bytes, pos + 59) != 10 {
+            println("error: malformed ar header at offset " + str(pos));
+            exit(1);
+        }
+        let raw_name = ar_str_trim(bytes, pos, pos + 16);
+        let size = ar_int_trim(text_of(bytes_slice(bytes, pos + 48, 10)));
+        let data_start = pos + 60;
+        if data_start + size > len(bytes) {
+            println("error: truncated ar member");
+            exit(1);
+        }
+        if raw_name == "//" {
+            long_names = bytes_slice(bytes, data_start, size);
+        } else if raw_name == "/" || raw_name == "/SYM64/" {
+            // 归档符号索引：跳过
+        } else if starts_with(raw_name, "/") {
+            let off = int(slice(raw_name, 1, len(raw_name)));
+            var end = off;
+            while end < len(long_names) && get(long_names, end) != 10 && get(long_names, end) != 47 { end = end + 1; }
+            let name = text_of(bytes_slice(long_names, off, end - off));
+            push(members, {"name": name, "size": size, "data": bytes_slice(bytes, data_start, size)});
+        } else {
+            var name = raw_name;
+            if ends_with(name, "/") { name = slice(name, 0, len(name) - 1); }
+            if name != "" {
+                push(members, {"name": name, "size": size, "data": bytes_slice(bytes, data_start, size)});
+            }
+        }
+        pos = data_start + size;
+        if size % 2 == 1 { pos = pos + 1; }
+    }
+    return members;
+}
+
+/// 读取 ELF64 可重定位对象（ET_REL）的全局符号；非 ELF 返回空表。
+fn ar_elf_symbols(data: bytes) -> list {
+    let syms = [];
+    if len(data) < 64 { return syms; }
+    if get(data, 0) != 127 || get(data, 1) != 69 || get(data, 2) != 76 || get(data, 3) != 70 { return syms; }
+    if get(data, 4) != 2 { return syms; }
+    let e_shoff = ar_le64(data, 0x28);
+    let e_shentsize = ar_le16(data, 0x3A);
+    let e_shnum = ar_le16(data, 0x3C);
+    var sym_off = -1;
+    var sym_size = 0;
+    var str_idx = 0;
+    var entsize = 0;
+    var i = 0;
+    while i < e_shnum {
+        let sh = e_shoff + i * e_shentsize;
+        if sh + 64 > len(data) { break; }
+        if ar_le32(data, sh + 4) == 2 {
+            sym_off = ar_le64(data, sh + 24);
+            sym_size = ar_le64(data, sh + 32);
+            str_idx = ar_le32(data, sh + 40);
+            entsize = ar_le64(data, sh + 56);
+            break;
+        }
+        i = i + 1;
+    }
+    if sym_off < 0 || entsize < 24 || str_idx >= e_shnum { return syms; }
+    let str_sh = e_shoff + str_idx * e_shentsize;
+    let str_off = ar_le64(data, str_sh + 24);
+    let str_size = ar_le64(data, str_sh + 32);
+    var p = sym_off;
+    while p + 24 <= sym_off + sym_size && p + 24 <= len(data) {
+        let st_name = ar_le32(data, p);
+        let st_info = get(data, p + 4);
+        let st_shndx = ar_le16(data, p + 6);
+        let bind = st_info / 16;
+        let kind = st_info % 16;
+        if bind != 0 && st_name < str_size {
+            var end = st_name;
+            while end < str_size && get(data, str_off + end) != 0 { end = end + 1; }
+            let name = text_of(bytes_slice(data, str_off + st_name, end - st_name));
+            if name != "" {
+                var ks = "other";
+                if kind == 2 { ks = "func"; }
+                else if kind == 1 { ks = "object"; }
+                push(syms, {"name": name, "kind": ks, "defined": st_shndx != 0});
+            }
+        }
+        p = p + entsize;
+    }
+    return syms;
+}
+
+fn ar_json_esc(s: str) -> str {
+    return replace(replace(s, "\\", "\\\\"), "\"", "\\\"");
+}
+
+/// `ruc ar <file.a> [--json]`：列出静态归档的成员与符号（与 Stage 0 对齐）。
+fn cmd_ar(argv: list) -> unit {
+    needs { std::io, std::fs }
+    var want_json = false;
+    var file = "";
+    var i = 1;
+    while i < len(argv) {
+        let a = str(get(argv, i));
+        if a == "--json" { want_json = true; }
+        else if starts_with(a, "-") {
+            println("error: unknown ar option `" + a + "`");
+            exit(1);
+        } else { file = a; }
+        i = i + 1;
+    }
+    if file == "" {
+        println("usage: ruc ar <file.a> [--json]");
+        exit(1);
+    }
+    let bytes = std::fs::read_bytes(file);
+    let members = ar_parse_members(bytes);
+    if want_json {
+        var js = "{\"archive\":\"" + ar_json_esc(file) + "\",\"members\":[";
+        var mi = 0;
+        while mi < len(members) {
+            if mi > 0 { js = js + ","; }
+            let m = get(members, mi);
+            let syms = ar_elf_symbols(get(m, "data"));
+            js = js + "{\"member\":\"" + ar_json_esc(get(m, "name")) + "\",\"size\":" + str(get(m, "size")) + ",\"symbols\":[";
+            var si = 0;
+            while si < len(syms) {
+                if si > 0 { js = js + ","; }
+                let s = get(syms, si);
+                var defined = "false";
+                if get(s, "defined") { defined = "true"; }
+                js = js + "{\"name\":\"" + ar_json_esc(get(s, "name")) + "\",\"kind\":\"" + get(s, "kind") + "\",\"defined\":" + defined + "}";
+                si = si + 1;
+            }
+            js = js + "]}";
+            mi = mi + 1;
+        }
+        js = js + "]}";
+        println(js);
+        return;
+    }
+    var defined_count = 0;
+    var undefined_count = 0;
+    var mi2 = 0;
+    while mi2 < len(members) {
+        let m = get(members, mi2);
+        let syms = ar_elf_symbols(get(m, "data"));
+        println("member " + get(m, "name") + " (" + str(get(m, "size")) + " bytes, " + str(len(syms)) + " symbols)");
+        var si = 0;
+        while si < len(syms) {
+            let s = get(syms, si);
+            var mark = "U";
+            if get(s, "defined") { mark = "T"; defined_count = defined_count + 1; }
+            else { undefined_count = undefined_count + 1; }
+            println("  " + mark + " " + get(s, "kind") + " " + get(s, "name"));
+            si = si + 1;
+        }
+        mi2 = mi2 + 1;
+    }
+    println("symbols: " + str(defined_count) + " defined / " + str(undefined_count) + " undefined");
+}
+
 fn default_native_out_path(in_path: str) -> str {
     var i = len(in_path);
     while i > 0 {
@@ -12415,6 +12606,7 @@ fn usage() -> unit {
     println("       ruc doc [--json] <file.ru>");
     println("       ruc explain <diagnostic-code>");
     println("       ruc targets [--json]");
+    println("       ruc ar <file.a> [--json]");
 }
 
 fn create_project(name: str) -> unit {
@@ -13512,6 +13704,7 @@ fn main() {
         if cmd0 == "doc" { cmd_doc(argv); return; }
         if cmd0 == "explain" { cmd_explain(argv); return; }
         if cmd0 == "targets" { cmd_targets(argv); return; }
+        if cmd0 == "ar" { cmd_ar(argv); return; }
     }
     let opts = parse_native_args(argv);
     let mode: str = get(opts, "mode");

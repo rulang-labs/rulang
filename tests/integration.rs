@@ -5519,6 +5519,39 @@ fn t_add() {
 }
 
 #[test]
+fn 原生种子支持ar子命令() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let dir = root().join(".ruc").join("test").join("native_ar");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("addlib.ru");
+    fs::write(&src, "#[export]\nfn add(a: int, b: int) -> int { return a + b; }\n\n#[export]\nfn mul(a: int, b: int) -> int { return a * b; }\n").unwrap();
+    let lib = dir.join("addlib.a");
+    let (ok, out, err) = run_cli(&["build", src.to_str().unwrap(), "--lib", "-o", lib.to_str().unwrap()]);
+    assert!(ok, "build --lib failed: {}{}", out, err);
+
+    for extra in [None, Some("--json")] {
+        let mut args = vec!["ar".to_string(), lib.to_str().unwrap().to_string()];
+        if let Some(e) = extra { args.push(e.to_string()); }
+        let out = Command::new(&seed).current_dir(root()).args(&args).output().unwrap();
+        assert!(out.status.success(), "ar failed: {}", String::from_utf8_lossy(&out.stderr));
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let (ok, expected, err) = run_cli(&refs);
+        assert!(ok, "stage0 ar failed: {}", err);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "ar output mismatch for {:?}", args);
+    }
+
+    // 非归档文件必须给出诊断并非零退出
+    let bad = dir.join("bad.a");
+    fs::write(&bad, b"not an archive").unwrap();
+    let out = Command::new(&seed).current_dir(root()).args(["ar", bad.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success(), "malformed archive must exit non-zero");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("not an ar archive"), "{}",
+        String::from_utf8_lossy(&out.stdout));
+}
+
+#[test]
 fn test里spawn任务可用() {
     let src = temp_file("test_task_spawn.ru", r#"
 use std::task;
