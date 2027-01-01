@@ -363,8 +363,10 @@
 - [ ] **P9-4** 可选 LLVM 后端（开发期优化工具，不进入自举链）：把 IR 降到 LLVM IR 生成 `.o`，用于对比 CPU 优化收益；默认仍用自带后端。
   - 验收：至少一个基准在 LLVM 后端下更快，两后端输出一致。
 - [ ] **P9-5** 发布流水线增强：多平台二进制、`ruc --version` 带 git commit、CHANGELOG 自动生成。
-- [ ] **P9-6** 自升级：`ruc self-update [--check]` —— 读 GitHub Release 最新版本、按平台选择产物、下载后校验 `SHA256SUMS`、校验通过再原子替换自身；离线/校验失败时明确报错不覆盖。
-  - 验收：`--check` 显示当前与最新版本；模拟下载失败不改动二进制；单测 + 集成测试（本地 mock 服务）。
+- [x] **P9-6** 自升级：`ruc self-update [--check]` —— 读 GitHub Release 最新版本、按平台选择产物、下载后校验 `SHA256SUMS`、校验通过再原子替换自身；离线/校验失败时明确报错不覆盖。
+  - 已完成：`src/selfupdate.rs`：读 `releases/latest`（`tag_name` + `assets`），按 `OS/ARCH` 选 `ruc-<os>-<arch>.tar.gz|.zip`，下载归档与其 `.sha256`，校验通过后 `tar -xf` 解包并原子替换（先写 `<target>.new` 再 rename，Unix 置 0755）。`https://` 走系统 `curl`，`http://` 用内置最简 HTTP GET（便于离线镜像与测试）。
+  - 选项：`--check` 只打印 `current`/`latest`；`--base <url>` 指向镜像（读 `<base>/latest.json`）；`--install-to <path>` 指定替换目标（默认当前可执行文件）。
+  - 测试：单测 `asset_name_has_platform_shape`、`json_fields_are_parsed`、`sha256_file_parses`；集成测试 `自升级检查与校验失败不改二进制`（本地 mock 发布服务：`--check` 输出、正常下载替换为 `NEWBIN`、坏校验和报 `checksum mismatch` 且原二进制保持 `ORIGINAL`）。
 - [ ] **P9-7** 域名 `rulanglabs.com` 落地：
   - 先做静态文档站（GitHub Pages 自定义域名）+ 下载页（指向 Release 产物）；
   - 注册表入口规划为 `https://rulanglabs.com/registry/`（`ruc` 支路默认索引地址，可 `--registry` 覆盖）；

@@ -41,6 +41,7 @@ mod target;
 mod x64;
 mod parser;
 mod sema;
+mod selfupdate;
 mod signature;
 mod spec;
 mod stdlib;
@@ -91,6 +92,7 @@ fn usage() {
     println!("  ruc publish <dir> --registry <dir> --key <file>                     publish a package to a registry");
     println!("  ruc yank <name>@<version> --registry <dir>                          yank a published version");
     println!("  ruc self-host [--native]                                            verify compiler fixed point");
+    println!("  ruc self-update [--check] [--base <url>] [--install-to <path>]      download and replace this compiler");
 }
 
 fn main() {
@@ -132,6 +134,7 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<(), String> {
         "publish" => cmd_publish(args),
         "yank" => cmd_yank(args),
         "keygen" => cmd_keygen(args),
+        "self-update" => selfupdate::run(args),
         "sign" => cmd_sign(args),
         "verify" => cmd_verify(args),
         "self-host" => cmd_self_host(args),

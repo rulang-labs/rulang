@@ -5045,3 +5045,82 @@ fn main() {
     assert!(ok, "sandbox run with --allow std::fs failed: {}{}", out3, err);
     assert!(out3.starts_with("42\n720\ntrue\n"), "{}", out3);
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn 自升级检查与校验失败不改二进制() {
+    use std::io::{Read, Write};
+    let base = root().join(".ruc").join("test").join("self_update");
+    let _ = fs::remove_dir_all(&base);
+    let stage = base.join("stage");
+    fs::create_dir_all(&stage).unwrap();
+
+    // 造一个假的发布归档：ruc-linux-x86_64.tar.gz 里放 ruc-linux-x86_64
+    fs::write(stage.join("ruc-linux-x86_64"), b"NEWBIN").unwrap();
+    let archive_path = base.join("ruc-linux-x86_64.tar.gz");
+    let ok = Command::new("tar")
+        .args(["-czf", archive_path.to_str().unwrap(), "-C", stage.to_str().unwrap(), "ruc-linux-x86_64"])
+        .status().unwrap().success();
+    assert!(ok, "tar failed");
+    let archive = fs::read(&archive_path).unwrap();
+    let sha_out = Command::new("sha256sum").arg(&archive_path).output().unwrap();
+    let good_sum = String::from_utf8_lossy(&sha_out.stdout).split_whitespace().next().unwrap().to_string();
+    let bad_sum = "0".repeat(64);
+
+    // 本地 mock 发布服务
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let serve = {
+        let archive = archive.clone();
+        let good_sum = good_sum.clone();
+        let bad_sum = bad_sum.clone();
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                let Ok((mut stream, _)) = listener.accept() else { continue };
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (status, body): (&str, Vec<u8>) = match path.as_str() {
+                    "/latest.json" => ("200 OK", format!(
+                        "{{\"tag_name\": \"v9.9.9\", \"assets\": [{{\"name\": \"ruc-linux-x86_64.tar.gz\", \"browser_download_url\": \"http://127.0.0.1:{port}/ruc-linux-x86_64.tar.gz\"}}]}}"
+                    ).into_bytes()),
+                    "/ruc-linux-x86_64.tar.gz" => ("200 OK", archive.clone()),
+                    "/ruc-linux-x86_64.tar.gz.sha256" => ("200 OK", format!("{}  ruc-linux-x86_64.tar.gz\n", good_sum).into_bytes()),
+                    "/bad/latest.json" => ("200 OK", format!(
+                        "{{\"tag_name\": \"v9.9.9\", \"assets\": [{{\"name\": \"ruc-linux-x86_64.tar.gz\", \"browser_download_url\": \"http://127.0.0.1:{port}/bad/ruc-linux-x86_64.tar.gz\"}}]}}"
+                    ).into_bytes()),
+                    "/bad/ruc-linux-x86_64.tar.gz" => ("200 OK", archive.clone()),
+                    "/bad/ruc-linux-x86_64.tar.gz.sha256" => ("200 OK", format!("{}  ruc-linux-x86_64.tar.gz\n", bad_sum).into_bytes()),
+                    _ => ("404 Not Found", b"not found".to_vec()),
+                };
+                let head = format!("HTTP/1.0 {}\r\nContent-Length: {}\r\n\r\n", status, body.len());
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        })
+    };
+    let _ = &serve;
+    let base_url = format!("http://127.0.0.1:{}", port);
+
+    let (ok, out, err) = run_cli(&["self-update", "--check", "--base", &base_url]);
+    assert!(ok, "self-update --check failed: {}{}", out, err);
+    assert!(out.contains("current "), "{}", out);
+    assert!(out.contains("latest 9.9.9"), "{}", out);
+
+    let target = base.join("ruc");
+    fs::write(&target, b"OLD").unwrap();
+    let (ok, out, err) = run_cli(&["self-update", "--base", &base_url, "--install-to", target.to_str().unwrap()]);
+    assert!(ok, "self-update failed: {}{}", out, err);
+    assert_eq!(fs::read(&target).unwrap(), b"NEWBIN");
+
+    // 校验失败时不改动二进制
+    let target2 = base.join("ruc2");
+    fs::write(&target2, b"ORIGINAL").unwrap();
+    let bad_url = format!("{}/bad", base_url);
+    let (ok, _, err) = run_cli(&["self-update", "--base", &bad_url, "--install-to", target2.to_str().unwrap()]);
+    assert!(!ok, "bad checksum should fail");
+    assert!(err.contains("checksum mismatch"), "expected checksum mismatch, got: {}", err);
+    assert_eq!(fs::read(&target2).unwrap(), b"ORIGINAL");
+}
