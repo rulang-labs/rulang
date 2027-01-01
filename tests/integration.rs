@@ -5854,3 +5854,30 @@ fn main() {{
     assert_eq!(resp, "echo:hi-socket");
     let _ = child.wait_with_output();
 }
+
+#[test]
+fn http头解析() {
+    let src = temp_file("http_header_parse.ru", r#"
+use std::io;
+use std::net;
+
+fn main() {
+    needs { std::io, std::net }
+    let text = "POST /api/todo?id=3 HTTP/1.1\r\nHost: localhost:8080\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello";
+    let m = net::parse_http_header(text);
+    println(m["method"] + " " + m["path"] + " " + m["version"]);
+    let h = m["headers"];
+    println(h["host"] + " | " + h["content-type"] + " | " + h["content-length"]);
+    println(m["body"]);
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "parse_http_header run failed: {}{}", out, err);
+    for want in [
+        "POST /api/todo?id=3 HTTP/1.1",
+        "localhost:8080 | text/plain | 5",
+        "hello",
+    ] {
+        assert!(out.contains(want), "expected `{}` in:\n{}", want, out);
+    }
+}

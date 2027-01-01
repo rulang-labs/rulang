@@ -97,6 +97,7 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::net::tcp_read", 2, 2), ("std::net::tcp_write", 2, 2),
     ("std::net::udp_bind", 2, 2), ("std::net::udp_send", 4, 4), ("std::net::udp_recv", 2, 2),
     ("std::net::close", 1, 1), ("std::net::set_timeout", 2, 2), ("std::net::local_port", 1, 1),
+    ("std::net::parse_http_header", 1, 1),
     // std::task
     ("std::task::spawn", 2, 2), ("std::task::join", 1, 1), ("std::task::wait_all", 0, 0),
     ("std::task::chan", 0, 0), ("std::task::send", 2, 2), ("std::task::recv", 1, 1),
@@ -1151,6 +1152,10 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 None => Err(format!("invalid net handle {}", id)),
             }
         }
+        "std::net::parse_http_header" => {
+            let text = a[0].as_str()?;
+            Ok(Value::map(parse_http_request_map(&text)))
+        }
         "std::net::close" => {
             let id = a[0].as_int()?;
             net_handles().lock().map_err(|_| "net handle table poisoned".to_string())?
@@ -1587,6 +1592,34 @@ fn parse_utc(s: &str) -> Result<i64, String> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     Ok(days * 86_400_000 + hh * 3_600_000 + mm * 60_000 + ss * 1_000)
+}
+
+fn parse_http_request_map(text: &str) -> Vec<(String, Value)> {
+    let (head, body) = match text.find("\r\n\r\n") {
+        Some(i) => (&text[..i], &text[i + 4..]),
+        None => (text, ""),
+    };
+    let mut lines = head.lines();
+    let first = lines.next().unwrap_or("").trim();
+    let parts: Vec<&str> = first.split_whitespace().collect();
+    let method = parts.get(0).copied().unwrap_or("").to_string();
+    let path = parts.get(1).copied().unwrap_or("").to_string();
+    let version = parts.get(2).copied().unwrap_or("").to_string();
+    let mut headers: Vec<(String, Value)> = Vec::new();
+    for line in lines {
+        if let Some(c) = line.find(':') {
+            let k = line[..c].trim().to_ascii_lowercase();
+            let v = line[c + 1..].trim().to_string();
+            headers.push((k, Value::str(v)));
+        }
+    }
+    vec![
+        ("method".to_string(), Value::str(method)),
+        ("path".to_string(), Value::str(path)),
+        ("version".to_string(), Value::str(version)),
+        ("headers".to_string(), Value::map(headers)),
+        ("body".to_string(), Value::str(body.to_string())),
+    ]
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {

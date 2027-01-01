@@ -746,7 +746,7 @@ fn infer_type(
                     => Some("int".to_string()),
                     "std::net::tcp_read" => Some("str".to_string()),
                     "std::net::local_port" => Some("int".to_string()),
-                    "std::net::udp_recv" => Some("map".to_string()),
+                    "std::net::udp_recv" | "std::net::parse_http_header" => Some("map".to_string()),
                     "std::net::close" | "std::net::set_timeout" => Some("unit".to_string()),
                     "std::core::to_int" | "std::str::len" | "std::str::find" | "std::str::ord"
                     | "std::time::now_ms" | "std::time::now_sec" | "std::math::sqrt"
