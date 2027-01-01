@@ -4412,6 +4412,31 @@ fn main() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 裸机定时器中断存根与向量表() {
+    let out = root().join(".ruc").join("test").join("embedded_irq.elf");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--target", "aarch64-unknown-none",
+        "examples/embedded_irq.ru", "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "bare-metal IRQ example failed to build: {}", err);
+    let bytes = fs::read(&out).unwrap();
+    // 向量表 16 项都应是跳向 IRQ 存根的 B 指令（不是 `b .` 自旋占位）。
+    for i in 0..16 {
+        let p = 0x7f000 + i * 0x80;
+        let word = u32::from_le_bytes(bytes[p..p + 4].try_into().unwrap());
+        assert_eq!(word >> 26, 0x5, "vector entry {} must be a B instruction", i);
+        assert_ne!(word, 0x1400_0000, "vector entry {} must branch to the IRQ stub", i);
+    }
+    // 存根（0x7f800 起）以 eret 收尾，并包含 `bl handler`。
+    let stub = &bytes[0x7f800..0x7f800 + 0x84];
+    let eret = u32::from_le_bytes(stub[0x80..0x84].try_into().unwrap());
+    assert_eq!(eret, 0xD69F_03E0, "IRQ stub must end with eret");
+    let bl_handler = stub.chunks(4).any(|c| u32::from_le_bytes(c.try_into().unwrap()) >> 26 == 0x25);
+    assert!(bl_handler, "IRQ stub must call the #[interrupt] handler");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn elf节头表含链接段布局() {
     let src = temp_file("elf_sections.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    println(\"sections\");\n}\n");
     let out = root().join(".ruc").join("test").join("elf_sections.bin");

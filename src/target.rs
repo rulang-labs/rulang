@@ -1390,7 +1390,10 @@ impl TargetAbi for SysVLinuxAbi {
 /// 裸机中断向量表在映像中的固定虚拟地址（2 KB 对齐，位于 .text 映射范围内）。
 pub const BARE_ARM64_VBAR: u64 = 0x4007_F000;
 
-pub struct BareMetalAarch64Abi;
+pub struct BareMetalAarch64Abi {
+    /// 程序带 `#[interrupt]` 函数时，启动序言负责打开 GICv2 与 EL1 物理定时器并解除 IRQ 屏蔽。
+    pub interrupts: bool,
+}
 
 impl TargetAbi for BareMetalAarch64Abi {
     fn arg_regs(&self) -> [u8; 6] { [SYSV_ARG0, SYSV_ARG1, SYSV_ARG2, SYSV_ARG3, SYSV_ARG4, SYSV_ARG5] }
@@ -1412,6 +1415,28 @@ impl TargetAbi for BareMetalAarch64Abi {
         // 中断向量表基址：VBAR_EL1 指向映像内的固定 2 KB 对齐地址。
         a.mov_imm64(T0, BARE_ARM64_VBAR);
         a.set_vbar(T0);
+        if self.interrupts {
+            // GICv2（QEMU virt：GICD 0x08000000，GICC 0x08010000）使能 PPI 14（EL1 物理定时器）。
+            a.mov_imm64(T0, 0x0800_0000);
+            a.mov_imm32(T1, 1);
+            a.store_u32(T0, 0x000, T1);      // GICD_CTLR：使能分发器
+            a.mov_imm32(T1, 1 << 30);
+            a.store_u32(T0, 0x100, T1);      // GICD_ISENABLER0：使能 INTID 30（PPI 14 = EL1 物理定时器）
+            a.mov_imm64(T0, 0x0801_0000);
+            a.mov_imm32(T1, 0xff);
+            a.store_u32(T0, 0x004, T1);      // GICC_PMR：允许全部优先级
+            a.mov_imm32(T1, 1);
+            a.store_u32(T0, 0x000, T1);      // GICC_CTLR：使能 CPU 接口
+            a.memory_barrier();
+            // EL1 物理定时器：freq/100 个计数（QEMU virt 约 10ms）触发一次中断。
+            a.read_cntfrq(T0);
+            a.mov_imm32(T1, 100);
+            a.div_u(T0, T1, T2, T3);
+            a.write_cntp_tval(T2);
+            a.mov_imm32(T1, 1);
+            a.write_cntp_ctl(T1);            // ENABLE=1, IMASK=0
+            a.irq_unmask();
+        }
         emit_relocate_static_strings(a, base, img, rt);
     }
 

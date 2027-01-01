@@ -3955,7 +3955,8 @@ fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
 }
 
 /// 裸机 AArch64：在映像文本段内 BARE_ARM64_VBAR 处写入 16 项中断向量表（每项 0x80 字节）。
-/// 每个入口放一条 `b .`（自旋），作为尚未绑定 `#[interrupt]` 处理函数时的默认占位。
+/// 没有 `#[interrupt]` 函数时每个入口放 `b .`（自旋）占位；有处理函数时表后紧跟一段
+/// IRQ 存根：保存寄存器、确认 GICv2 中断、重装 EL1 物理定时器、调用处理函数后 `eret`。
 fn emit_bare_arm64_vector_table(img: &mut Elf64Builder, bc: &Bytecode, entries: &[usize]) {
     let base = img.text_base() as u64;
     if crate::target::BARE_ARM64_VBAR < base {
@@ -3978,21 +3979,69 @@ fn emit_bare_arm64_vector_table(img: &mut Elf64Builder, bc: &Bytecode, entries: 
             }
         }
     }
+    let mut target: Option<usize> = None;
+    if let Some(&handler) = handlers.first() {
+        let stub_off = off + 0x800;
+        let words = bare_arm64_irq_stub(handler, stub_off);
+        let mut bytes = Vec::with_capacity(words.len() * 4);
+        for w in &words {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        img.text.resize(stub_off + bytes.len(), 0);
+        img.text[stub_off..stub_off + bytes.len()].copy_from_slice(&bytes);
+        target = Some(stub_off);
+    }
     for i in 0..16 {
         let p = off + i * 0x80;
         if img.text.len() < p + 4 {
             img.text.resize(p + 4, 0);
         }
-        let word: u32 = match handlers.first() {
-            Some(&h) => {
-                // b <handler>：相对分支偏移以指令（4 字节）为单位
-                let delta = (h as i64 - p as i64) / 4;
+        let word: u32 = match target {
+            Some(t) => {
+                // b <stub>：相对分支偏移以指令（4 字节）为单位
+                let delta = (t as i64 - p as i64) / 4;
                 0x1400_0000u32 | ((delta as u32) & 0x03FF_FFFF)
             }
             None => 0x1400_0000u32, // b .（默认自旋）
         };
         img.text[p..p + 4].copy_from_slice(&word.to_le_bytes());
     }
+}
+
+/// IRQ 存根机器码：保存 x0..x18 与 x30，读 GICC_IAR、写 GICC_EOIR、重装定时器，
+/// 调用 rulang 的 `#[interrupt]` 函数后恢复现场并 `eret`。
+/// `handler` 与 `stub_off` 都是文本段内的偏移。
+fn bare_arm64_irq_stub(handler: usize, stub_off: usize) -> Vec<u32> {
+    let mut w: Vec<u32> = Vec::new();
+    w.push(0xD102_83FF);                       // sub sp, sp, #160
+    for i in 0..9u32 {
+        w.push(0xA900_0000 | ((i * 2) << 15) | ((i * 2 + 1) << 10) | (31 << 5) | (i * 2));
+    }
+    w.push(0xA900_0000 | (18 << 15) | (30 << 10) | (31 << 5) | 18); // stp x18, x30, [sp, #144]
+    w.push(0xD2A1_0029);                       // movz x9, #0x0801, lsl #16（GICC 基址）
+    w.push(0xB940_0D2A);                       // ldr w10, [x9, #0x0c]（GICC_IAR）
+    w.push(0x710F_FD5F);                       // cmp w10, #1023（伪中断）
+    let eq_at = w.len();
+    w.push(0x5400_0000);                       // b.eq done
+    w.push(0xB900_112A);                       // str w10, [x9, #0x10]（GICC_EOIR）
+    w.push(0xD53B_E00B);                       // mrs x11, cntfrq_el0
+    w.push(0xD280_0C8C);                       // movz x12, #100
+    w.push(0x9ACC_096B);                       // udiv x11, x11, x12（freq/100 ≈ 10ms）
+    w.push(0xD51B_E20B);                       // msr cntp_tval_el0, x11
+    let bl_at = w.len();
+    w.push(0x9400_0000);                       // bl handler
+    let done = w.len();
+    for i in 0..9u32 {
+        w.push(0xA940_0000 | ((i * 2) << 15) | ((i * 2 + 1) << 10) | (31 << 5) | (i * 2));
+    }
+    w.push(0xA940_0000 | (18 << 15) | (30 << 10) | (31 << 5) | 18); // ldp x18, x30, [sp, #144]
+    w.push(0x9102_83FF);                       // add sp, sp, #160
+    w.push(0xD69F_03E0);                       // eret
+    let eq_delta = (done as i64 - eq_at as i64) * 4;
+    w[eq_at] = 0x5400_0000 | (((eq_delta >> 2) as u32 & 0x7FFFF) << 5);
+    let bl_delta = (handler as i64 - (stub_off + bl_at * 4) as i64) / 4;
+    w[bl_at] = 0x9400_0000 | ((bl_delta as u32) & 0x03FF_FFFF);
+    w
 }
 
 /// 把 16B IR 编译为指定平台的可直接执行字节流（零外部工具链）。
@@ -4049,8 +4098,11 @@ pub fn compile_target_with_link(
         Target::MacosAarch64 =>
             compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi, crate::native_rt::MAX_STR, &ex_map),
         Target::Aarch64None => {
+            let interrupts = bc.consts.iter().any(|c| {
+                matches!(c, Const::Str(s) if s.starts_with("$interrupt:"))
+            });
             let (mut img, entries) = compile_with_img::<_, _, Arm64Asm>(
-                bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi,
+                bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi { interrupts },
                 crate::native_rt::MAX_STR_BARE, &ex_map)?;
             emit_bare_arm64_vector_table(&mut img, bc, &entries);
             img.build()

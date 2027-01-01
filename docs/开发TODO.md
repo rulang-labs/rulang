@@ -202,12 +202,13 @@
 > 目标：用 rulang 自己写操作系统内核，不依赖 libc 与其他语言运行时。
 > 缺口表与里程碑细节见 `docs/操作系统路线.md`；K0 已完成（是 E0 的裸机 UART 示例）。
 
-- [ ] **K1 异常与驱动**：固定宽度整数、`unsafe`/裸指针、链接段布局（`.text/.rodata/.data/.bss`）、异常向量表 + `#[interrupt]` + 每核栈、UART 驱动封装、panic 处理器、qemu 裸机测试框架。
+- [x] **K1 异常与驱动**：固定宽度整数、`unsafe`/裸指针、链接段布局（`.text/.rodata/.data/.bss`）、异常向量表 + `#[interrupt]` + 每核栈、UART 驱动封装、panic 处理器、qemu 裸机测试框架。
   - 已完成（部分）：ELF 节头表 `.text/.rodata/.data/.bss/.shstrtab`（`src/elf64.rs`，测试 `elf节头表含链接段布局`）；固定宽度整数、`unsafe`/裸指针、`#[interrupt]` 与向量表、UART panic 处理器已具备。
   - 已完成（部分）：裸机 AArch64 每核栈——启动序言读取 MPIDR_EL1.Aff0，栈顶 = 0x44000000 - core*64KB（测试 `裸机每核栈读取MPIDR`）。
   - 已完成（部分）：qemu 裸机测试框架——`ruc build --tests --native --target aarch64-unknown-none <file.ru>` 生成测试入口（依次调用全部 `#[test]` 并打印 `test <name> ... ok` 与 `ALL TESTS PASSED (n tests)`，输出走 UART）；新增 `examples/embedded_tests.ru`，CI `embedded-qemu` job 增加 QEMU 回归，测试 `裸机测试框架生成测试入口`（主机侧执行同一入口并校验 aarch64 ELF 头与字符串）。
   - 已完成：BSP 源码层——`std/bsp/pl011.ru` 用 rulang 封装 QEMU virt 的 PL011 UART（`uart_init`/`uart_tx_ready`/`uart_putc`/`uart_puts`/`uart_println`/`uart_print_int`），通过 `ru.toml` 的 path 依赖并入固件；示例工程 `embedded/bsp_qemu/`（`ruc build --native --target aarch64-unknown-none embedded/bsp_qemu/main.ru`）在 QEMU 中输出 `rulang bare-metal BSP: PL011 UART driver ok` 与 `answer = 42`；CI `embedded-qemu` job 增加该回归，测试 `裸机BSP源码层驱动串口`。
-  - 验收：QEMU 中断计数走 UART；panic 打印位置并停机。
+  - 已完成：GICv2 与 EL1 物理定时器初始化——带 `#[interrupt]` 的裸机程序由启动序言配置 GICD/GICC、使能 INTID 30（PPI 14 定时器）、以 `cntfrq/100`（约 10ms）装载 `CNTP_TVAL_EL0` 并解除 IRQ 屏蔽；向量表 16 项跳转到 IRQ 存根（保存 x0..x18/x30、读 GICC_IAR、写 GICC_EOIR、重装定时器、`bl` 处理函数后 `eret`）；顺带修复 `set_vbar` 的寄存器编码（原先 Rt 被左移 5 位导致非法指令）；新增 `examples/embedded_irq.ru`，在 QEMU 中输出 `timer tick count = 3` 与 `IRQ COUNT OK`；CI `embedded-qemu` job 增加该回归，测试 `裸机定时器中断存根与向量表`。
+  - 验收：QEMU 中断计数走 UART；panic 打印位置并停机。（已达成）
 - [ ] **K2 内存管理**：物理帧分配器、页表 + MMU、内核堆分配器（bump → slab）、地址空间与 MMIO 映射。
   - 已完成（部分）：内核内存分配原语 `std/kernel/alloc.ru`（纯 rulang）——物理帧位图分配器（`frame_init`/`frame_alloc`/`frame_free`/`frame_used`，32 帧一字、位运算以乘除模拟）与 bump 内核堆（`heap_init`/`heap_alloc`/`heap_used`/`heap_reset`，8 字节对齐）；测试 `frame_allocator_bitmap`、`bump_heap_aligned_alloc`（随 `ruc test examples std` 运行）。
   - 已完成（部分）：slab 定长块分配器 `std/kernel/slab.ru`——`slab_init`/`slab_alloc`/`slab_free`/`slab_used`（空闲块表、O(1) 分配回收、重复释放与非法/越界偏移拒绝）与尺寸档位 `slab_class_for`（16/32/64/128/256）；测试 `slab_alloc_free_cycle`、`slab_size_classes`。

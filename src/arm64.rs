@@ -270,8 +270,13 @@ impl MachineCode for Arm64Asm {
     fn buf(&self) -> &[u8] { &self.buf }
 
     fn nop(&mut self) { self.emit(0xD503201F); }
-    fn set_vbar(&mut self, reg: u8) { self.emit(0xD518_C000 | ((phys(reg) as u32) << 5)); }
+    fn set_vbar(&mut self, reg: u8) { self.emit(0xD518_C000 | phys(reg) as u32); }
     fn read_mpidr(&mut self, dst: u8) { self.emit(0xD538_00A0 | phys(dst) as u32); }
+    fn read_cntfrq(&mut self, dst: u8) { self.emit(0xD53B_E000 | phys(dst) as u32); }
+    fn write_cntp_tval(&mut self, reg: u8) { self.emit(0xD51B_E200 | phys(reg) as u32); }
+    fn write_cntp_ctl(&mut self, reg: u8) { self.emit(0xD51B_E220 | phys(reg) as u32); }
+    fn irq_unmask(&mut self) { self.emit(0xD503_42FF); }
+    fn exception_return(&mut self) { self.emit(0xD69F_03E0); }
     fn ret(&mut self) { self.emit(0xD65F03C0); }
 
     fn push(&mut self, r: u8) {

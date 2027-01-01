@@ -225,4 +225,14 @@ pub trait MachineCode {
     fn set_vbar(&mut self, _reg: u8) {}
     /// AArch64：`mrs dst, mpidr_el1`（读取当前核心 ID）。其它架构为空操作。
     fn read_mpidr(&mut self, _dst: u8) {}
+    /// AArch64：`mrs dst, cntfrq_el0`（读取系统计数器频率）。其它架构为空操作。
+    fn read_cntfrq(&mut self, _dst: u8) {}
+    /// AArch64：`msr cntp_tval_el0, reg`（EL1 物理定时器初值）。其它架构为空操作。
+    fn write_cntp_tval(&mut self, _reg: u8) {}
+    /// AArch64：`msr cntp_ctl_el0, reg`（EL1 物理定时器控制，1 = 使能）。其它架构为空操作。
+    fn write_cntp_ctl(&mut self, _reg: u8) {}
+    /// AArch64：`msr daifclr, #2`（解除 IRQ 屏蔽）。其它架构为空操作。
+    fn irq_unmask(&mut self) {}
+    /// AArch64：`eret`（异常返回）。其它架构为空操作。
+    fn exception_return(&mut self) {}
 }
