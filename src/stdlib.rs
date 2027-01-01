@@ -73,21 +73,26 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     // std::encoding
     ("std::encoding::base64_encode", 1, 1), ("std::encoding::base64_decode", 1, 1),
     ("std::encoding::hex_encode", 1, 1), ("std::encoding::hex_decode", 1, 1),
+    ("std::encoding::utf16_encode", 1, 1), ("std::encoding::utf16_decode", 1, 1),
+    ("std::encoding::url_encode", 1, 1), ("std::encoding::url_decode", 1, 1),
     // std::json
     ("std::json::parse", 1, 1), ("std::json::stringify", 1, 1),
     // std::time
     ("std::time::now_ms", 0, 0), ("std::time::now_sec", 0, 0),
     ("std::time::sleep_ms", 1, 1), ("std::time::format_utc", 1, 1),
+    ("std::time::format_local", 1, 1),
     ("std::time::parse_utc", 1, 1),
     // std::process
     ("std::process::run", 2, 2),
+    ("std::process::start", 2, 2), ("std::process::read_line", 1, 1),
+    ("std::process::wait", 1, 1),
     // std::env
     ("std::env::get", 1, 1), ("std::env::set", 2, 2),
     ("std::env::cwd", 0, 0), ("std::env::all", 0, 0),
     // std::net
     ("std::net::http_get", 1, 1), ("std::net::http_post", 2, 2),
     ("std::net::tcp_connect", 3, 3),
-    ("std::net::tcp_serve", 3, 3),
+    ("std::net::tcp_serve", 3, 4),
     // std::task
     ("std::task::spawn", 2, 2), ("std::task::join", 1, 1), ("std::task::wait_all", 0, 0),
     ("std::task::chan", 0, 0), ("std::task::send", 2, 2), ("std::task::recv", 1, 1),
@@ -166,9 +171,12 @@ const ALIASES: &[(&str, &str)] = &[
     ("fnv1a", "std::hash::fnv1a"), ("sha256", "std::hash::sha256"),
     ("base64_encode", "std::encoding::base64_encode"), ("base64_decode", "std::encoding::base64_decode"),
     ("hex_encode", "std::encoding::hex_encode"), ("hex_decode", "std::encoding::hex_decode"),
+    ("utf16_encode", "std::encoding::utf16_encode"), ("utf16_decode", "std::encoding::utf16_decode"),
+    ("url_encode", "std::encoding::url_encode"), ("url_decode", "std::encoding::url_decode"),
     ("json_parse", "std::json::parse"), ("json_stringify", "std::json::stringify"),
     ("now_ms", "std::time::now_ms"), ("now_sec", "std::time::now_sec"),
     ("sleep_ms", "std::time::sleep_ms"), ("format_utc", "std::time::format_utc"),
+    ("format_local", "std::time::format_local"),
     ("env_get", "std::env::get"), ("env_set", "std::env::set"), ("cwd", "std::env::cwd"),
     ("http_get", "std::net::http_get"), ("http_post", "std::net::http_post"),
     ("task_spawn", "std::task::spawn"), ("task_join", "std::task::join"), ("wait_all", "std::task::wait_all"),
@@ -469,6 +477,48 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 ("stdout".to_string(), Value::str(String::from_utf8_lossy(&out.stdout).to_string())),
                 ("stderr".to_string(), Value::str(String::from_utf8_lossy(&out.stderr).to_string())),
             ]))
+        }
+        "std::process::start" => {
+            let prog = a[0].as_str()?;
+            let args: Vec<String> = match &a[1] {
+                Value::List(l) => crate::arena::with_list(*l, |v| v.iter().map(|x| x.to_display()).collect()),
+                other => return Err(format!("process::start expects a list of arguments, got `{}`", other.type_name())),
+            };
+            let child = std::process::Command::new(&prog).args(&args)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("failed to start `{}`: {}", prog, e))?;
+            let id = next_proc_handle();
+            proc_handles().lock().map_err(|_| "process handle table poisoned".to_string())?.insert(id, child);
+            Ok(Value::Int(id))
+        }
+        "std::process::read_line" => {
+            let id = a[0].as_int()?;
+            let mut table = proc_handles().lock().map_err(|_| "process handle table poisoned".to_string())?;
+            let child = table.get_mut(&id).ok_or_else(|| format!("invalid process handle {}", id))?;
+            let stdout = child.stdout.as_mut().ok_or("process has no stdout pipe")?;
+            let mut buf: Vec<u8> = Vec::new();
+            let mut b = [0u8; 1];
+            loop {
+                match stdout.read(&mut b) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if b[0] == b'\n' { break; }
+                        buf.push(b[0]);
+                    }
+                    Err(_) => break,
+                }
+            }
+            if buf.last() == Some(&b'\r') { buf.pop(); }
+            Ok(Value::str(String::from_utf8_lossy(&buf).to_string()))
+        }
+        "std::process::wait" => {
+            let id = a[0].as_int()?;
+            let child = proc_handles().lock().map_err(|_| "process handle table poisoned".to_string())?.remove(&id)
+                .ok_or_else(|| format!("invalid process handle {}", id))?;
+            let status = child.wait_with_output().map_err(|e| format!("failed to wait process {}: {}", id, e))?;
+            Ok(Value::Int(status.status.code().unwrap_or(-1) as i64))
         }
         "std::time::parse_utc" => Ok(Value::Int(parse_utc(&a[0].as_str()?)?)),
         "std::fs::remove" => {
@@ -829,6 +879,56 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let raw = base64_decode(&a[0].as_str()?)?;
             Ok(Value::bytes(raw))
         }
+        "std::encoding::utf16_encode" => {
+            let s = a[0].as_str()?;
+            let mut out: Vec<u8> = Vec::new();
+            for u in s.encode_utf16() { out.extend_from_slice(&u.to_le_bytes()); }
+            Ok(Value::bytes(out))
+        }
+        "std::encoding::utf16_decode" => {
+            let raw: Vec<u8> = match &a[0] {
+                Value::Bytes(b) => crate::arena::with_bytes(*b, |v| v.clone()),
+                other => other.to_display().into_bytes(),
+            };
+            if raw.len() % 2 != 0 { return Err("utf16_decode: byte length must be even".to_string()); }
+            let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            Ok(Value::str(String::from_utf16_lossy(&units)))
+        }
+        "std::encoding::url_encode" => {
+            let s = a[0].as_str()?;
+            let mut out = String::new();
+            for b in s.as_bytes() {
+                let c = *b as char;
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '~' {
+                    out.push(c);
+                } else {
+                    out.push_str(&format!("%{:02X}", b));
+                }
+            }
+            Ok(Value::str(out))
+        }
+        "std::encoding::url_decode" => {
+            let s = a[0].as_str()?;
+            let bytes = s.as_bytes();
+            let mut out: Vec<u8> = Vec::new();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'%' {
+                    if i + 2 >= bytes.len() { return Err("url_decode: incomplete percent escape".to_string()); }
+                    let hi = (bytes[i + 1] as char).to_digit(16).ok_or("url_decode: invalid percent escape")?;
+                    let lo = (bytes[i + 2] as char).to_digit(16).ok_or("url_decode: invalid percent escape")?;
+                    out.push(((hi << 4) | lo) as u8);
+                    i += 3;
+                } else if bytes[i] == b'+' {
+                    out.push(b' ');
+                    i += 1;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            Ok(Value::str(String::from_utf8_lossy(&out).to_string()))
+        }
 
         // ── std::json ──
         "std::json::parse" => {
@@ -850,6 +950,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             Ok(Value::Unit)
         }
         "std::time::format_utc" => Ok(Value::str(format_utc(a[0].as_int()?))),
+        "std::time::format_local" => Ok(Value::str(format_local(a[0].as_int()?))),
 
         // ── std::env ──
         "std::env::get" => Ok(Value::str(
@@ -880,31 +981,44 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             http_request("POST", &url, &a[1].to_display()).map(Value::str)
         }
         "std::net::tcp_serve" => {
-            // 最小常驻服务：监听 127.0.0.1:port，按行读请求、调用 handler(request: str) -> str 写回。
-            // max_requests = 0 表示一直服务；> 0 时处理满该数量后返回（便于测试）。
+            // 常驻 HTTP 服务：tcp_serve(port, handler, max_requests [, host])。
+            // - host 缺省 127.0.0.1，可传 "0.0.0.0" 监听所有网卡
+            // - 每个连接一个线程；读超时（首行 150ms 探测剩余数据，读 body 5s）
+            // - 完整读请求（读到 \r\n\r\n 并按 Content-Length 读 body）；无 HTTP 头时退回第一行（兼容旧行为）
             let port = a[0].as_int()? as u16;
             let handler = a[1].as_str()?;
             let max_requests = a[2].as_int()?;
+            let host = if a.len() > 3 { a[3].as_str()? } else { "127.0.0.1".to_string() };
             let bc = vm.bc_snapshot.clone()
                 .ok_or("tcp_serve: task system has no bytecode snapshot")?;
-            let listener = TcpListener::bind(("127.0.0.1", port))
-                .map_err(|e| format!("cannot listen on 127.0.0.1:{}: {}", port, e))?;
+            let listener = TcpListener::bind((host.as_str(), port))
+                .map_err(|e| format!("cannot listen on {}:{}: {}", host, port, e))?;
             let mut served = 0i64;
+            let mut handles: Vec<std::thread::JoinHandle<Result<(), String>>> = Vec::new();
             for stream in listener.incoming().flatten() {
-                let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
-                let mut line = String::new();
-                reader.read_line(&mut line).map_err(|e| e.to_string())?;
-                let mut child = Vm::new(Vec::new());
-                child.echo_stdout = false;
-                child.bc_snapshot = Some(bc.clone());
-                let resp = child.call_function(&bc, &handler, vec![Value::str(line.trim_end().to_string())])?;
-                let mut stream = stream;
-                stream.write_all(resp.to_display().as_bytes()).map_err(|e| e.to_string())?;
+                let bc2 = bc.clone();
+                let handler2 = handler.clone();
+                handles.push(std::thread::spawn(move || -> Result<(), String> {
+                    let mut stream = stream;
+                    let req = read_request_text(&mut stream)?;
+                    let mut child = Vm::new(Vec::new());
+                    child.echo_stdout = false;
+                    child.bc_snapshot = Some(bc2.clone());
+                    let resp = child.call_function(&bc2, &handler2, vec![Value::str(req)])?;
+                    stream.write_all(resp.to_display().as_bytes()).map_err(|e| e.to_string())?;
+                    let _ = stream.flush();
+                    Ok(())
+                }));
                 served += 1;
-                if max_requests > 0 && served >= max_requests {
-                    break;
+                if max_requests > 0 && served >= max_requests { break; }
+            }
+            let mut first_err: Option<String> = None;
+            for h in handles {
+                if let Ok(Err(e)) = h.join() {
+                    if first_err.is_none() { first_err = Some(e); }
                 }
             }
+            if let Some(e) = first_err { return Err(e); }
             Ok(Value::Int(served))
         }
         "std::net::tcp_connect" => {
@@ -1262,6 +1376,16 @@ fn next_file_handle() -> i64 {
     N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }
 
+fn proc_handles() -> &'static std::sync::Mutex<HashMap<i64, std::process::Child>> {
+    static T: OnceLock<std::sync::Mutex<HashMap<i64, std::process::Child>>> = OnceLock::new();
+    T.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn next_proc_handle() -> i64 {
+    static N: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+    N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+}
+
 fn read_line_from_file(f: &mut std_fs::File) -> String {
     let mut buf: Vec<u8> = Vec::new();
     let mut b = [0u8; 1];
@@ -1305,7 +1429,91 @@ fn parse_utc(s: &str) -> Result<i64, String> {
     Ok(days * 86_400_000 + hh * 3_600_000 + mm * 60_000 + ss * 1_000)
 }
 
-fn format_utc(ms: i64) -> String {    let days = ms.div_euclid(86_400_000);
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+/// 读取一个完整 HTTP 请求（首行 + 头 + 按 Content-Length 的 body）。
+/// 如果对端只发了一行（非 HTTP），退回第一行（兼容旧的 tcp_serve 行为）。
+fn read_request_text(stream: &mut TcpStream) -> Result<String, String> {
+    use std::io::Read;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(150)));
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 2048];
+    let mut got_line = false;
+    while !got_line {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.iter().any(|b| *b == b'\n') { got_line = true; }
+                if buf.len() > 1_048_576 { break; }
+            }
+            Err(_) => break,
+        }
+    }
+    if buf.is_empty() { return Ok(String::new()); }
+    let first_line = String::from_utf8_lossy(&buf).lines().next().unwrap_or("").to_string();
+
+    while find_header_end(&buf).is_none() {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > 1_048_576 { break; }
+            }
+            Err(_) => break,
+        }
+    }
+    if let Some(pos) = find_header_end(&buf) {
+        let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+        let mut content_length = 0usize;
+        for line in head.lines() {
+            let lower = line.to_ascii_lowercase();
+            if let Some(v) = lower.strip_prefix("content-length:") {
+                content_length = v.trim().parse::<usize>().unwrap_or(0);
+            }
+        }
+        let need = (pos + 4 + content_length).min(1_048_576);
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        while buf.len() < need {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(_) => break,
+            }
+        }
+        return Ok(String::from_utf8_lossy(&buf).to_string());
+    }
+    Ok(first_line)
+}
+
+/// 本地时间格式化：Unix 上经 libc `localtime_r` 取本地时区字段；其它平台退回 UTC。
+#[cfg(unix)]
+fn format_local(ms: i64) -> String {
+    #[repr(C)]
+    struct Tm {
+        tm_sec: i32, tm_min: i32, tm_hour: i32, tm_mday: i32, tm_mon: i32,
+        tm_year: i32, tm_wday: i32, tm_yday: i32, tm_isdst: i32,
+        _pad: [u64; 4],
+    }
+    extern "C" {
+        fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+    }
+    let secs = ms.div_euclid(1000);
+    let mut tm = Tm { tm_sec: 0, tm_min: 0, tm_hour: 0, tm_mday: 0, tm_mon: 0, tm_year: 0, tm_wday: 0, tm_yday: 0, tm_isdst: 0, _pad: [0; 4] };
+    let p = unsafe { localtime_r(&secs, &mut tm) };
+    if p.is_null() { return format_utc(ms); }
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+}
+
+#[cfg(not(unix))]
+fn format_local(ms: i64) -> String {
+    format_utc(ms)
+}
+
+fn format_utc(ms: i64) -> String {
+    let days = ms.div_euclid(86_400_000);
     let sod = ms.rem_euclid(86_400_000);
     let hour = sod / 3_600_000;
     let minute = (sod % 3_600_000) / 60_000;

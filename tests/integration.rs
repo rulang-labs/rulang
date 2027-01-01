@@ -5718,3 +5718,79 @@ fn main() {
     assert!(!ok, "deeply nested json must be rejected");
     assert!(all.contains("nesting too deep"), "{}", all);
 }
+
+#[test]
+fn encoding_utf16_url与process流与format_local() {
+    let src = temp_file("stdlib_batch4.ru", r#"
+use std::io;
+use std::encoding;
+use std::process;
+use std::time;
+
+fn main() {
+    needs { std::io, std::encoding, std::process, std::time }
+    let b = utf16_encode("héllo 世界");
+    println(str(len(b)));
+    println(utf16_decode(b));
+    println(url_encode("a b&c=中文"));
+    println(url_decode("a+b%26c%3D%E4%B8%AD%E6%96%87"));
+    let h = process::start("sh", ["-c", "echo one; echo two"]);
+    println(process::read_line(h));
+    println(process::read_line(h));
+    println(str(process::wait(h)));
+    println(time::format_local(parse_utc("2024-01-01T00:00:00Z")));
+}
+"#);
+    let (ok, out, err) = run_cli_env(&["run", src.to_str().unwrap()], &[("TZ", "Asia/Shanghai")]);
+    assert!(ok, "batch4 run failed: {}{}", out, err);
+    for want in [
+        "16", "héllo 世界",
+        "a%20b%26c%3D%E4%B8%AD%E6%96%87", "a b&c=中文",
+        "one", "two", "0", "2024-01-01T08:00:00",
+    ] {
+        assert!(out.contains(want), "expected `{}` in:\n{}", want, out);
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn tcp_serve完整请求与host参数() {
+    use std::io::Read;
+    use std::net::TcpListener;
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let src = temp_file("serve_http.ru", &format!(r#"
+use std::io;
+use std::net;
+
+fn handler(req: str) -> str {{
+    return "len=" + str(len(req));
+}}
+
+fn main() {{
+    needs {{ std::io, std::net }}
+    let n = net::tcp_serve({}, "handler", 1, "0.0.0.0");
+    println("served=" + str(n));
+}}
+"#, port));
+    let mut child = Command::new(bin()).current_dir(root())
+        .args(["run", src.to_str().unwrap()])
+        .stdout(std::process::Stdio::piped())
+        .spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let body = "hello=1";
+    let req = format!(
+        "POST /x HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(), body
+    );
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    use std::io::Write as _;
+    stream.write_all(req.as_bytes()).unwrap();
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).unwrap();
+    assert!(resp.starts_with("len="), "unexpected response: {}", resp);
+    let got: usize = resp.trim_start_matches("len=").trim().parse().unwrap_or(0);
+    assert_eq!(got, req.len(), "handler should receive the full request (headers + body): {}", resp);
+    let _ = child.wait_with_output();
+}

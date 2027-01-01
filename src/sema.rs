@@ -726,16 +726,20 @@ fn infer_type(
                     | "std::str::trim_start" | "std::str::trim_end" | "std::str::repeat"
                     | "std::str::pad_left" | "std::str::pad_right"
                     | "std::path::join" | "std::path::basename" | "std::path::dirname"
-                    | "std::path::extension" | "std::path::normalize" => Some("str".to_string()),
+                    | "std::path::extension" | "std::path::normalize"
+                    | "std::encoding::utf16_decode" | "std::encoding::url_encode"
+                    | "std::encoding::url_decode" | "std::process::read_line"
+                    | "std::time::format_local" => Some("str".to_string()),
                     "std::core::sort" | "std::core::reverse" | "std::str::lines"
                     | "std::str::split_whitespace" | "std::core::values" | "std::core::items"
                     => Some("list".to_string()),
                     "std::str::count" | "std::fs::copy" | "std::core::index_of"
-                    | "std::core::insert" | "std::fs::write" => Some("int".to_string()),
+                    | "std::core::insert" | "std::fs::write"
+                    | "std::process::start" | "std::process::wait" => Some("int".to_string()),
                     "std::fs::metadata" | "std::process::run" | "std::core::merge" => Some("map".to_string()),
                     "std::path::is_absolute" => Some("bool".to_string()),
                     "std::io::read_line" | "std::fs::read_line" => Some("str".to_string()),
-                    "std::fs::read_all" => Some("bytes".to_string()),
+                    "std::fs::read_all" | "std::encoding::utf16_encode" => Some("bytes".to_string()),
                     "std::fs::open" | "std::time::parse_utc" | "std::core::sum" => Some("int".to_string()),
                     "std::core::to_int" | "std::str::len" | "std::str::find" | "std::str::ord"
                     | "std::time::now_ms" | "std::time::now_sec" | "std::math::sqrt"
