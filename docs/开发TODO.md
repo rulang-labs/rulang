@@ -7,13 +7,45 @@
 
 ---
 
-## 马上可以做的 5 件事（当前）
+## 当前优先级总览（2027-01-01 重排）
 
-- [x] **P0-1** 修复原生 Stage 1 字节码与 Stage 0 的差异 → 逐字节一致。（根因：原生 `OP_MAKE_LIST` 复用静态列表，已改为每次求值新建）
-- [x] **P0-2** 原生运行时查表前统一补 `id < count` 检查。（`guard_id` + 88 处入口守卫）
-- [x] **P0-3** `.rubc` 加载器完整校验（不信任输入文件）。（`Bytecode::validate` + 拒绝测试）
-- [x] **P0-4** 随机程序差分 fuzz 骨架（VM ↔ 原生）。（16 个随机程序差分测试）
-- [x] **P1-1** `OP_DROP` / `OP_REGION_ENTER` / `OP_REGION_EXIT` 在 Stage 0 与 Stage 1 同步登记（已完成）。
+> P0–P3、P4-2/4-3、P5、P7 已基本完成；P4-1 与 K 系列部分完成。
+> 余下工作按「先让别人用得上，再让大项目扛得住，再铺长线」四档排序。
+> 每档内自上而下做，做完一档再进下一档。
+
+### 第一档：发布与分发闭环（P6 + P9 自升级/域名）
+
+1. **P6-4** 接口契约 `.rui`（解析 + `#[export]` + `ruc build --interface`）
+2. **P6-5** 闭源二进制依赖（`ru.toml` 的 `interface`/`entry`，`ruc check`/`build` 读契约、VM 加载 `.rubc`）
+3. **P6-6** 接口哈希即 ABI（产物头写哈希，不一致编译期报错）
+4. **P6-7** 原生闭源库 `#[export]` + `ruc build --lib` → `.a`，静态链接
+5. **P6-8** 契约 + 产物共同签名，`ruc verify`
+6. **P6-9** 闭源库端到端验收
+7. **P9-6** 自升级：`ruc self-update`（查 GitHub Release、下载、校验 sha256、原子替换）
+8. **P9-7** 域名 `rulanglabs.com` 落地：文档站 + 下载页 + 注册表入口（先接 GitHub Release 与本地注册表镜像）
+
+### 第二档：主流平台可用（P4-1，按用户量排）
+
+1. `windows-x86_64` 纯 rulang 后端 + 固定种子
+2. `macos-x86_64` / `macos-aarch64` 种子（复用现有 Mach-O 生成）
+3. `linux-aarch64` / `windows-aarch64` 种子
+4. 嵌入式拓宽：P4-4 收尾 → P4-5（Cortex-M / RISC-V）
+
+### 第三档：大项目工程化（P9 + P5 收尾）
+
+1. **P9-1** 构建缓存 `target/`（内容哈希缓存字节码/对象，`ruc build` 复用，清缓存命令）
+2. **P9-2** 多文件模块系统（`mod`/目录模块，`use pkg::sub`）
+3. **P9-3** 标准库源码拆分到 `std/` 多文件：先惯性空壳
+4. **P5 剩余** HTTPS/TLS 拉包与 HTTP 包内容下载
+5. **P6-1** 官方包第一梯队：TLS + 增强 HTTP（其余按需）
+6. **P6-2 / P6-3** 文档站、示例工程、3 个真实应用
+
+### 第四档：长线（内存模型 → OS → 远期）
+
+1. **P1-2 剩余**：arena 之外的长期回收策略（引用计数/逃逸标记/周期清理，择一）
+2. **K4 / K5**：内核对象与文件系统 → 用户态与 syscall
+3. **P9-4** 可选 LLVM 后端（只作为开发期优化工具，不进入自举链）
+4. **P8** GPU（远期）
 
 ---
 
@@ -292,6 +324,31 @@
 - [x] **P7-5** 验收：只给速查表 + spec，AI 一次写出可编译常见程序。
   - 已完成：`tests/benchmark/t1.ru` … `t10.ru` 十个基准任务的参考实现 + 集成测试 `agent基准参考实现` 自动比对期望输出；t6/t7（option/result）走原生后端。
   - 顺带修复：`sema` 的内建返回类型按 canonical 名归并（`split`/`chars`/`keys` → `list`），使 `for x in split(...)` / `keys(m)` 能通过类型检查。
+
+---
+
+## P9 工程化：构建缓存 / 模块 / 标准库拆分 / 自升级 / 域名
+
+> `ruc` 已经承担 cargo 的角色：`build`、`check`、`test`、`run`、`bench`、`add`/`remove`、`tree`/`why`、
+> `update`/`fetch`/`vendor`、`publish`、`lock`。与 cargo 的差距集中在：增量构建缓存、自升级、
+> 多文件模块、标准库源码组织。本系列补齐这些。
+
+- [ ] **P9-1** 构建缓存 `target/`：按源文件内容哈希 + 编译器版本哈希缓存 `.rubc` 与原生对象，命中直接复用；`ruc build --cache-dir` 可指定，`ruc clean` 清空。
+  - 验收：二次构建不重编未变文件；改一个文件只重编它；缓存目录有上限（默认 256 MiB，LRU 淘汰）。
+- [ ] **P9-2** 多文件模块：`mod foo;` 加载 `foo.ru`，`use pkg::sub::fn` 路径引用；依赖图与 `ruc tree` 一致。
+  - 验收：一个 3 文件小工程可 `ruc build` 且与单文件等价。
+- [ ] **P9-3** 标准库源码拆分到 `std/`（`std/io.ru`、`std/json.ru` …，当前为单文件）：构建时按需合并；`ruc test examples std` 不变。
+  - 验收：每个 std 模块独立文件，`ruc test examples std` 通过。
+- [ ] **P9-4** 可选 LLVM 后端（开发期优化工具，不进入自举链）：把 IR 降到 LLVM IR 生成 `.o`，用于对比 CPU 优化收益；默认仍用自带后端。
+  - 验收：至少一个基准在 LLVM 后端下更快，两后端输出一致。
+- [ ] **P9-5** 发布流水线增强：多平台二进制、`ruc --version` 带 git commit、CHANGELOG 自动生成。
+- [ ] **P9-6** 自升级：`ruc self-update [--check]` —— 读 GitHub Release 最新版本、按平台选择产物、下载后校验 `SHA256SUMS`、校验通过再原子替换自身；离线/校验失败时明确报错不覆盖。
+  - 验收：`--check` 显示当前与最新版本；模拟下载失败不改动二进制；单测 + 集成测试（本地 mock 服务）。
+- [ ] **P9-7** 域名 `rulanglabs.com` 落地：
+  - 先做静态文档站（GitHub Pages 自定义域名）+ 下载页（指向 Release 产物）；
+  - 注册表入口规划为 `https://rulanglabs.com/registry/`（`ruc` 支路默认索引地址，可 `--registry` 覆盖）；
+  - 不做账号体系：发布走 GitHub OAuth 或离线签名，避免 crates.io 式账号单点。
+  - 验收：域名可访问文档站与下载页；`ruc fetch` 能读该注册表索引（有网络时）。
 
 ---
 
