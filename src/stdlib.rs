@@ -38,6 +38,15 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::str::slice", 3, 3), ("std::str::chars", 1, 1),
     ("std::str::starts_with", 2, 2), ("std::str::ends_with", 2, 2),
     ("std::str::ord", 1, 1), ("std::str::chr", 1, 1),
+    ("std::str::trim_start", 1, 1), ("std::str::trim_end", 1, 1),
+    ("std::str::lines", 1, 1), ("std::str::repeat", 2, 2),
+    ("std::str::count", 2, 2), ("std::str::split_whitespace", 1, 1),
+    ("std::str::pad_left", 2, 3), ("std::str::pad_right", 2, 3),
+    // 通用容器操作
+    ("std::core::sort", 1, 1), ("std::core::reverse", 1, 1),
+    // std::path
+    ("std::path::join", 2, 2), ("std::path::basename", 1, 1), ("std::path::dirname", 1, 1),
+    ("std::path::extension", 1, 1), ("std::path::is_absolute", 1, 1), ("std::path::normalize", 1, 1),
     // std::bytes
     ("std::bytes::from_str", 1, 1), ("std::bytes::to_str", 1, 1),
     ("std::bytes::push", 2, 2), ("std::bytes::get", 2, 2),
@@ -126,6 +135,11 @@ const ALIASES: &[(&str, &str)] = &[
     ("slice", "std::core::slice"), ("chars", "std::str::chars"),
     ("starts_with", "std::str::starts_with"), ("ends_with", "std::str::ends_with"),
     ("ord", "std::str::ord"), ("chr", "std::str::chr"),
+    ("trim_start", "std::str::trim_start"), ("trim_end", "std::str::trim_end"),
+    ("lines", "std::str::lines"), ("repeat", "std::str::repeat"),
+    ("count", "std::str::count"), ("split_whitespace", "std::str::split_whitespace"),
+    ("pad_left", "std::str::pad_left"), ("pad_right", "std::str::pad_right"),
+    ("sort", "std::core::sort"), ("reverse", "std::core::reverse"),
     ("bytes_of", "std::bytes::from_str"), ("text_of", "std::bytes::to_str"),
     ("abs", "std::math::abs"), ("min", "std::math::min"), ("max", "std::math::max"),
     ("pow", "std::math::pow"), ("sqrt", "std::math::sqrt"), ("gcd", "std::math::gcd"),
@@ -472,6 +486,117 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let i = a[0].as_int()?;
             let c = char::from_u32(i as u32).ok_or("chr argument is not a valid Unicode code point")?;
             Ok(Value::str(c.to_string()))
+        }
+        "std::str::trim_start" => Ok(Value::str(a[0].as_str()?.trim_start())),
+        "std::str::trim_end" => Ok(Value::str(a[0].as_str()?.trim_end())),
+        "std::str::lines" => {
+            let s = a[0].as_str()?;
+            let out = s.lines().map(|l| Value::str(l.to_string())).collect();
+            Ok(Value::list(out))
+        }
+        "std::str::repeat" => {
+            let s = a[0].as_str()?;
+            let n = a[1].as_int()?;
+            if n < 0 { return Err("str::repeat requires a non-negative count".to_string()); }
+            if n as usize * s.len() > 16_000_000 {
+                return Err("str::repeat result exceeds 16 MB limit".to_string());
+            }
+            Ok(Value::str(s.repeat(n as usize)))
+        }
+        "std::str::count" => {
+            let s = a[0].as_str()?;
+            let sub = a[1].as_str()?;
+            if sub.is_empty() { return Err("str::count requires a non-empty needle".to_string()); }
+            Ok(Value::Int(s.matches(&sub).count() as i64))
+        }
+        "std::str::split_whitespace" => {
+            let s = a[0].as_str()?;
+            Ok(Value::list(s.split_whitespace().map(|w| Value::str(w.to_string())).collect()))
+        }
+        "std::str::pad_left" | "std::str::pad_right" => {
+            let s = a[0].as_str()?;
+            let width = a[1].as_int()?;
+            if width < 0 { return Err("pad width must be non-negative".to_string()); }
+            let pad: String = if a.len() > 2 { a[2].as_str()? } else { " ".to_string() };
+            let pad_char = pad.chars().next().unwrap_or(' ');
+            let len = s.chars().count();
+            let target = width as usize;
+            if len >= target { return Ok(Value::str(s)); }
+            let fill: String = std::iter::repeat(pad_char).take(target - len).collect();
+            if name == "std::str::pad_left" {
+                Ok(Value::str(format!("{}{}", fill, s)))
+            } else {
+                Ok(Value::str(format!("{}{}", s, fill)))
+            }
+        }
+        "std::core::sort" => {
+            let items = match &a[0] {
+                Value::List(l) => crate::arena::with_list(*l, |v| v.clone()),
+                other => return Err(format!("sort expects list, got `{}`", other.type_name())),
+            };
+            // 只支持同质 int 或 str 列表；混合类型报错。
+            let all_int = items.iter().all(|v| matches!(v, Value::Int(_)));
+            let all_str = items.iter().all(|v| matches!(v, Value::Str(_)));
+            if !all_int && !all_str {
+                return Err("sort expects a list of all ints or all strings".to_string());
+            }
+            let mut out = items;
+            if all_int {
+                out.sort_by_key(|v| match v { Value::Int(n) => *n, _ => 0 });
+            } else {
+                out.sort_by(|x, y| match (x, y) {
+                    (Value::Str(p), Value::Str(q)) => p.cmp(q),
+                    _ => std::cmp::Ordering::Equal,
+                });
+            }
+            Ok(Value::list(out))
+        }
+        "std::core::reverse" => {
+            let mut items = match &a[0] {
+                Value::List(l) => crate::arena::with_list(*l, |v| v.clone()),
+                Value::Str(s) => s.chars().map(|c| Value::str(c.to_string())).collect(),
+                other => return Err(format!("reverse expects list or str, got `{}`", other.type_name())),
+            };
+            items.reverse();
+            Ok(Value::list(items))
+        }
+        "std::path::join" => {
+            let p = std::path::Path::new(&a[0].as_str()?).join(a[1].as_str()?);
+            Ok(Value::str(p.to_string_lossy().to_string()))
+        }
+        "std::path::basename" => {
+            let s = a[0].as_str()?;
+            let name = std::path::Path::new(&s).file_name().map(|x| x.to_string_lossy().to_string())
+                .unwrap_or_else(|| s.clone());
+            Ok(Value::str(name))
+        }
+        "std::path::dirname" => {
+            let s = a[0].as_str()?;
+            let d = std::path::Path::new(&s).parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            Ok(Value::str(d))
+        }
+        "std::path::extension" => {
+            let s = a[0].as_str()?;
+            let e = std::path::Path::new(&s).extension().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            Ok(Value::str(e))
+        }
+        "std::path::is_absolute" => Ok(Value::Bool(std::path::Path::new(&a[0].as_str()?).is_absolute())),
+        "std::path::normalize" => {
+            let s = a[0].as_str()?;
+            let mut parts: Vec<String> = Vec::new();
+            let absolute = s.starts_with('/');
+            for seg in s.split('/') {
+                if seg.is_empty() || seg == "." { continue; }
+                if seg == ".." {
+                    if let Some(last) = parts.last() {
+                        if last != ".." { parts.pop(); continue; }
+                    }
+                    if absolute { continue; }
+                }
+                parts.push(seg.to_string());
+            }
+            let joined = parts.join("/");
+            if absolute { Ok(Value::str(format!("/{}", joined))) } else if joined.is_empty() { Ok(Value::str(".".to_string())) } else { Ok(Value::str(joined)) }
         }
 
         // ── std::bytes ──

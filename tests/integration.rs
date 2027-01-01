@@ -5557,3 +5557,38 @@ fn main() {{
     assert!(c.is_file(), "rename target should exist");
     assert!(!b.exists(), "rename source should be gone");
 }
+
+#[test]
+fn sort_reverse_path与str补齐() {
+    let src = temp_file("stdlib_batch2.ru", r#"
+use std::io;
+use std::str;
+use std::path;
+
+fn main() {
+    needs { std::io }
+    println(str(sort([3, 1, 2])));
+    println(str(sort(["b", "a", "c"])));
+    println(str(reverse([1, 2, 3])));
+    println(trim_start("  hi  ") + "|" + trim_end("  hi  ") + "|");
+    println(str(lines("a\nb\n")));
+    println(repeat("ab", 3));
+    println(str(count("banana", "an")));
+    println(str(split_whitespace("  x  y\tz ")));
+    println("[" + pad_left("7", 3, "0") + "] [" + pad_right("7", 3) + "]");
+    println(path::join("/a/b", "c.txt"));
+    println(path::basename("/a/b/c.txt") + " " + path::dirname("/a/b/c.txt") + " " + path::extension("c.txt"));
+    println(str(path::is_absolute("/x")) + " " + path::normalize("/a/./b/../c"));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "stdlib batch2 run failed: {}{}", out, err);
+    let text = out.clone();
+    for want in [
+        "[1, 2, 3]", "[a, b, c]", "[3, 2, 1]", "hi  |  hi|", "[a, b]",
+        "ababab", "2", "[x, y, z]", "[007] [7  ]", "/a/b/c.txt",
+        "c.txt /a/b txt", "true /a/c",
+    ] {
+        assert!(text.contains(want), "expected `{}` in output:\n{}", want, text);
+    }
+}

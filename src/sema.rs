@@ -51,7 +51,7 @@ pub const KNOWN_EFFECTS: &[&str] = &[
     "std::io", "std::fs", "std::str", "std::bytes", "std::math", "std::rand",
     "std::testing", "std::hash", "std::encoding", "std::json", "std::time", "std::env",
     "std::net", "std::task", "std::assert", "std::mmio", "std::option", "std::result",
-    "std::atomic",
+    "std::atomic", "std::path",
 ];
 
 /// 外部接口函数（来自 `.rui` 契约，P6-5）。`name` 形如 `foo::add`。
@@ -722,9 +722,16 @@ fn infer_type(
                     "std::str::join" | "std::encoding::hex_encode" | "std::core::to_str"
                     | "std::encoding::base64_encode" | "std::hash::sha256" | "std::hash::fnv1a"
                     | "std::json::stringify" | "std::time::format_utc"
-                    | "std::core::format" => Some("str".to_string()),
+                    | "std::core::format"
+                    | "std::str::trim_start" | "std::str::trim_end" | "std::str::repeat"
+                    | "std::str::pad_left" | "std::str::pad_right"
+                    | "std::path::join" | "std::path::basename" | "std::path::dirname"
+                    | "std::path::extension" | "std::path::normalize" => Some("str".to_string()),
+                    "std::core::sort" | "std::core::reverse" | "std::str::lines"
+                    | "std::str::split_whitespace" => Some("list".to_string()),
+                    "std::str::count" | "std::fs::copy" => Some("int".to_string()),
                     "std::fs::metadata" => Some("map".to_string()),
-                    "std::fs::copy" => Some("int".to_string()),
+                    "std::path::is_absolute" => Some("bool".to_string()),
                     "std::core::to_int" | "std::str::len" | "std::str::find" | "std::str::ord"
                     | "std::time::now_ms" | "std::time::now_sec" | "std::math::sqrt"
                     | "std::testing::arena_used"
