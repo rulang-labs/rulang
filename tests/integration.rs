@@ -6011,3 +6011,32 @@ fn main() {
     assert!(!ok, "private module fn must not be callable outside");
     assert!(err.contains("helper"), "{}", err);
 }
+
+#[test]
+fn mod嵌套与use顺序与ir与native兼容() {
+    let dir = root().join(".ruc").join("test").join("mod_nested");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("bar.ru"), "pub fn b() -> int { return 2; }\n").unwrap();
+    fs::write(dir.join("foo.ru"), "pub fn f() -> int { return 1; }\nmod bar;\npub fn g() -> int { return bar::b() + f(); }\n").unwrap();
+    let main_ru = dir.join("main.ru");
+    // use 写在 mod 之前也应可用
+    fs::write(&main_ru, "use std::io;\nuse foo::f;\nmod foo;\nfn main() { needs { std::io } println(str(foo::g())); println(str(f())); }\n").unwrap();
+    let (ok, out, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
+    assert!(ok, "nested mod run failed: {}{}", out, err);
+    assert!(out.starts_with("3\n1"), "{}", out);
+
+    // ruc ir 与 --native 也能处理 mod
+    let (ok, _, err) = run_cli(&["ir", main_ru.to_str().unwrap(), "--symbols"]);
+    assert!(ok, "ir with mod failed: {}", err);
+    let bin_out = dir.join("main.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", main_ru.to_str().unwrap(), "-o", bin_out.to_str().unwrap()]);
+    assert!(ok, "native build with mod failed: {}", err);
+
+    // 模块名与 std 模块冲突 → 明确报错
+    fs::write(dir.join("io.ru"), "pub fn x() -> int { return 7; }\n").unwrap();
+    let bad = dir.join("bad.ru");
+    fs::write(&bad, "use std::io;\nmod io;\nfn main() { let v = io::x(); }\n").unwrap();
+    let (ok, _, err) = run_cli(&["check", bad.to_str().unwrap()]);
+    assert!(!ok && err.contains("conflicts with the standard library module"), "{}", err);
+}

@@ -263,7 +263,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
 
 /// 从源码 AST 收集 `extern "C"` 声明，供原生后端生成 GOT 调用。
 fn collect_externs(path: &str) -> Result<Vec<native::ExternSig>, String> {
-    let src = read_src(path)?;
+    let src = expand_modules(path, &read_src(path)?)?;
     let tokens = lexer::lex(&src).map_err(|e| format!("line {}, column {}: lexer: {}", e.line, e.col, e.message))?;
     let prog = parser::parse(&tokens).map_err(|e| format!("line {}, column {}: parser: {}", e.line, e.col, e.message))?;
     let mut out = Vec::new();
@@ -331,6 +331,12 @@ type DepFile = (String, PathBuf);
 /// - `use std::collections;` 加载 `std/collections.ru`（前缀 `std::collections::`）；
 /// - `use foo;` 本身原样保留，由 sema 识别 `std::foo::*` 存在后放行。
 /// 顶层 `mod <name>;` 或内联 `mod <name> { ... }` 的头部（返回 (name, 是否内联块)）。
+fn is_std_module_short(name: &str) -> bool {
+    matches!(name, "io" | "fs" | "str" | "bytes" | "math" | "rand" | "testing" | "hash"
+        | "encoding" | "json" | "time" | "env" | "net" | "task" | "assert" | "mmio"
+        | "option" | "result" | "atomic" | "path" | "process" | "regex" | "collections")
+}
+
 fn parse_mod_head(line: &str) -> Option<(String, bool)> {
     let t = line.trim();
     let rest = t.strip_prefix("mod ")?.trim();
@@ -370,6 +376,25 @@ fn replace_ident_call(line: &str, name: &str, repl: &str) -> String {
     out
 }
 
+/// 把独立出现的 `name::` 替换成 `repl`（repl 以 `::` 结尾），用于嵌套模块引用加前缀。
+fn replace_module_ref(line: &str, name: &str, repl: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let pat: Vec<char> = format!("{}::", name).chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let boundary = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_' || chars[i - 1] == ':');
+        if boundary && i + pat.len() <= chars.len() && chars[i..i + pat.len()] == pat[..] {
+            out.push_str(repl);
+            i += pat.len();
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 /// 收集模块的顶层函数名，返回 (全部函数名, pub 导出名)。
 fn fn_names_of(text: &str) -> (Vec<String>, Vec<String>) {
     let mut names: Vec<String> = Vec::new();
@@ -383,7 +408,7 @@ fn fn_names_of(text: &str) -> (Vec<String>, Vec<String>) {
         if let Some(rest) = rest.strip_prefix("fn ") {
             let name: String = rest.chars().take_while(|c| *c != '(').collect();
             let name = name.trim().to_string();
-            if !name.is_empty() && !names.contains(&name) {
+            if !name.is_empty() && !name.contains("::") && !names.contains(&name) {
                 names.push(name.clone());
                 if is_pub { pub_names.push(name); }
             }
@@ -504,23 +529,38 @@ fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<Strin
     let mut aliases: Vec<(String, String)> = Vec::new();
     let mut has_std_collections = false;
     let lines: Vec<String> = src.lines().map(|l| l.to_string()).collect();
+    // 先扫一遍 mod 声明，这样 `use foo::bar;` 写在 `mod foo;` 之前也能认出来。
+    let mut declared: Vec<String> = Vec::new();
+    for line in &lines {
+        if let Some((n, _)) = parse_mod_head(line) {
+            if !declared.contains(&n) { declared.push(n); }
+        }
+    }
+    let mut pending_uses: Vec<(String, String)> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let line = &lines[i];
         if let Some((name, is_block)) = parse_mod_head(line) {
+            if is_std_module_short(&name) {
+                return Err(format!(
+                    "module name `{}` conflicts with the standard library module `std::{}`; rename the module",
+                    name, name
+                ));
+            }
             if !is_block && seen.contains(&name) { i += 1; continue; }
             let module_prefix = format!("{}{}::", prefix, name);
-            let text = if is_block {
+            let (text, child_entry) = if is_block {
                 let (content, end) = take_inline_block(&lines, i);
                 i = end;
-                content
+                (content, entry.to_string())
             } else {
                 let path = base.join(format!("{}.ru", name));
-                fs::read_to_string(&path).map_err(|e| {
+                let t = fs::read_to_string(&path).map_err(|e| {
                     format!("failed to load module `{}` from `{}`: {}", name, path.display(), e)
-                })?
+                })?;
+                (t, path.to_string_lossy().to_string())
             };
-            let inner = expand_modules_prefixed(&format!("{}{}.ru", prefix, name), &text, &module_prefix)?;
+            let inner = expand_modules_prefixed(&child_entry, &text, &module_prefix)?;
             let (mangled, pubs) = mangle_module_text(&inner, &module_prefix);
             prefix_text.push_str(&mangled);
             prefix_text.push('\n');
@@ -535,24 +575,41 @@ fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<Strin
         if let Some(rest) = trimmed.strip_prefix("use ") {
             if let Some(path) = rest.strip_suffix(';') {
                 let segs: Vec<&str> = path.trim().split("::").collect();
-                if segs.len() == 2 && seen.iter().any(|m| m == segs[0]) {
+                if segs.len() == 2 && declared.iter().any(|m| m == segs[0]) {
                     let module = segs[0];
                     let sym = segs[1];
-                    let known = exports.iter().any(|(m, pubs)| m == module && pubs.iter().any(|p| p == sym));
-                    if known {
-                        aliases.push((sym.to_string(), format!("{}::{}", module, sym)));
-                        i += 1;
-                        continue;
+                    if seen.iter().any(|m| m == module) {
+                        let known = exports.iter().any(|(m, pubs)| m == module && pubs.iter().any(|p| p == sym));
+                        if known {
+                            aliases.push((sym.to_string(), format!("{}::{}", module, sym)));
+                            i += 1;
+                            continue;
+                        }
+                        return Err(format!(
+                            "`use {}::{}` refers to a missing or private symbol (only `pub fn` are exported)",
+                            module, sym
+                        ));
                     }
-                    return Err(format!(
-                        "`use {}::{}` refers to a missing or private symbol (only `pub fn` are exported)",
-                        module, sym
-                    ));
+                    // 模块还没展开到（use 写在 mod 之前）：先记下来，最后统一校验
+                    pending_uses.push((module.to_string(), sym.to_string()));
+                    i += 1;
+                    continue;
                 }
             }
         }
         body.push(line.clone());
         i += 1;
+    }
+    for (module, sym) in &pending_uses {
+        let known = exports.iter().any(|(m, pubs)| m == module && pubs.iter().any(|p| p == sym));
+        if known {
+            aliases.push((sym.clone(), format!("{}::{}", module, sym)));
+        } else {
+            return Err(format!(
+                "`use {}::{}` refers to a missing or private symbol (only `pub fn` are exported)",
+                module, sym
+            ));
+        }
     }
     if has_std_collections && !seen.iter().any(|s| s == "collections") && prefix.is_empty() {
         if let Some(std_dir) = std_source_dir(entry) {
@@ -563,10 +620,13 @@ fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<Strin
             }
         }
     }
-    // 应用单符号 import 别名
+    // 应用单符号 import 别名与嵌套模块引用前缀（`bar::b` → `foo::bar::b`）
     let mut body_text = String::new();
     for line in &body {
         let mut l = line.clone();
+        for n in &seen {
+            l = replace_module_ref(&l, n, &format!("{}{}::", prefix, n));
+        }
         for (sym, target) in &aliases {
             l = replace_ident_call(&l, sym, target);
         }
@@ -1009,7 +1069,7 @@ fn cmd_ir(args: &[String]) -> Result<(), String> {
     let file = args.first().ok_or("usage: ruc ir <file.ru> [--json] [--symbols]")?;
     let json = args.iter().any(|x| x == "--json");
     let symbols = args.iter().any(|x| x == "--symbols");
-    let src = read_src(file)?;
+    let src = expand_modules(file, &read_src(file)?)?;
     let tokens = lexer::lex(&src).map_err(|e| format!("line {}, column {}: lexer: {}", e.line, e.col, e.message))?;
     let prog = parser::parse(&tokens).map_err(|e| format!("line {}, column {}: parser: {}", e.line, e.col, e.message))?;
     let diags = sema::check(&prog, &stdlib::builtin_arities());
