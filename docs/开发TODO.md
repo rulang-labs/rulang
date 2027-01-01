@@ -322,7 +322,10 @@
   - 消费方：`extern "C" { fn add(a: int, b: int) -> int; }` + `ruc build --native --static-lib libfoo.a app.ru -o app`（沿用 P2-4 的静态链接），运行输出与 VM 一致。
   - 测试：`静态库导出C_ABI函数可被extern调用`（同一份源码生成 `.rui` 校验签名、`.a` 静态链接后 `add(1,2)=3`、`fib(10)=55`）。
   - 待做：`.so`/`.dll` 动态库产物与 Windows/macOS 的 C ABI 导出、字符串/容器参数导出。
-- [ ] **P6-8** 契约与产物共同签名（ed25519），`ruc verify` 离线验签，防替换/降级。
+- [x] **P6-8** 契约与产物共同签名（ed25519），`ruc verify` 离线验签，防替换/降级。
+  - 已完成：`src/signature.rs` —— 包摘要 = 按文件名排序后对每个文件 `sha256  名字\n` 拼接再 SHA-256，ed25519 签名绑定「`.rui` 契约 + 实现产物」；签名文本 `rusig1` 头 + `pubkey` / `digest` / `files` / `sig` 五行。
+  - 已完成：`ruc sign <file>... --key <keyfile> [-o out.sig]`（默认 `<首个文件>.sig`）与 `ruc verify <file>... --sig <sigfile> [--pub <hex>]`；`ru.toml` 新增 `signature`/`pubkey` 字段，消费方加载闭源库时自动验签，公钥不匹配报 `does not match expected`。
+  - 测试：单测 `sign_and_verify_roundtrip`、`tampered_artifact_is_rejected`、`wrong_key_is_rejected`、`order_of_files_does_not_matter`；集成测试 `闭源库签名与离线验签`（CLI 往返、`--pub` 不匹配、篡改产物 digest mismatch、带签名依赖可运行、篡改 `.rui` 后 `ruc check` 报 signature check failed）。
 - [ ] **P6-9** 验收：发布一个闭源库 + 示例工程，验证「无源码也能编译、运行、`--sandbox` 仍生效」。
 
 ---

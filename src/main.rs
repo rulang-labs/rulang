@@ -41,6 +41,7 @@ mod target;
 mod x64;
 mod parser;
 mod sema;
+mod signature;
 mod spec;
 mod stdlib;
 mod value;
@@ -85,6 +86,8 @@ fn usage() {
     println!("  ruc tree [dir] / ruc why <name> [dir]                               inspect the dependency graph");
     println!("  ruc fetch [dir] / ruc update [dir] / ruc vendor [dir]               populate cache / relock / copy deps to vendor/");
     println!("  ruc keygen --email <addr> [-o file]                                 generate an ed25519 publishing key");
+    println!("  ruc sign <file>... --key <keyfile> [-o out.sig]                     sign an interface + artifact bundle");
+    println!("  ruc verify <file>... --sig <sigfile> [--pub <hex>]                  verify a bundle signature offline");
     println!("  ruc publish <dir> --registry <dir> --key <file>                     publish a package to a registry");
     println!("  ruc yank <name>@<version> --registry <dir>                          yank a published version");
     println!("  ruc self-host [--native]                                            verify compiler fixed point");
@@ -129,6 +132,8 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<(), String> {
         "publish" => cmd_publish(args),
         "yank" => cmd_yank(args),
         "keygen" => cmd_keygen(args),
+        "sign" => cmd_sign(args),
+        "verify" => cmd_verify(args),
         "self-host" => cmd_self_host(args),
         "targets" => cmd_targets(args),
         "spec" => cmd_spec(args),
@@ -381,7 +386,32 @@ fn collect_dependency_bundle(entry: &str) -> Result<DependencyBundle, String> {
                             }
                         }
                     }
-                    bundle.rubc.push((pkg, bytes));
+                    bundle.rubc.push((pkg.clone(), bytes));
+                }
+                // P6-8：声明了 signature 时，契约 + 产物必须通过离线 ed25519 验签。
+                if let Some(sig_file) = &dep_manifest.signature {
+                    let sig_path = d.join(sig_file);
+                    let sig_text = fs::read_to_string(&sig_path)
+                        .map_err(|e| format!("failed to read signature `{}`: {}", sig_path.display(), e))?;
+                    let base = |s: &str| -> String {
+                        Path::new(s).file_name().and_then(|x| x.to_str()).unwrap_or(s).to_string()
+                    };
+                    let mut signed: Vec<(String, Vec<u8>)> = vec![(base(iface_file), text.clone().into_bytes())];
+                    let impl_path = d.join(&dep_manifest.entry);
+                    if impl_path.is_file() {
+                        let data = fs::read(&impl_path)
+                            .map_err(|e| format!("failed to read implementation `{}`: {}", impl_path.display(), e))?;
+                        signed.push((base(&dep_manifest.entry), data));
+                    }
+                    let pk = signature::verify_files(&sig_text, &signed)
+                        .map_err(|e| format!("signature check failed for package `{}`: {}", pkg, e))?;
+                    if let Some(expected) = &dep_manifest.pubkey {
+                        if !pk.eq_ignore_ascii_case(expected) {
+                            return Err(format!(
+                                "package `{}` is signed by `{}` but ru.toml pins `{}`", pkg, pk, expected
+                            ));
+                        }
+                    }
                 }
                 continue;
             }
@@ -1160,6 +1190,89 @@ fn parse_key_file(path: &Path) -> Result<(String, [u8; 32]), String> {
         return Err(format!("`{}` has no seed", path.display()));
     }
     Ok((email, seed))
+}
+
+fn read_sign_files(paths: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut files = Vec::new();
+    for p in paths {
+        let path = Path::new(p);
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or(p.as_str()).to_string();
+        let data = fs::read(path).map_err(|e| format!("failed to read `{}`: {}", p, e))?;
+        files.push((name, data));
+    }
+    Ok(files)
+}
+
+/// `ruc sign <file>... --key <keyfile> [-o out.sig]`：对契约与产物一起签名（P6-8）。
+fn cmd_sign(args: &[String]) -> Result<(), String> {
+    let mut paths: Vec<String> = Vec::new();
+    let mut key: Option<String> = None;
+    let mut out: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--key" | "-k" => {
+                i += 1;
+                key = Some(args.get(i).cloned().ok_or("--key needs a value")?);
+            }
+            "-o" | "--output" => {
+                i += 1;
+                out = Some(args.get(i).cloned().ok_or("-o needs a value")?);
+            }
+            x if x.starts_with('-') => return Err(format!("unknown sign option `{}`", x)),
+            x => paths.push(x.to_string()),
+        }
+        i += 1;
+    }
+    if paths.is_empty() {
+        return Err("usage: ruc sign <file>... --key <keyfile> [-o out.sig]".to_string());
+    }
+    let key = key.ok_or("sign requires --key <keyfile>")?;
+    let (_email, seed) = parse_key_file(Path::new(&key))?;
+    let files = read_sign_files(&paths)?;
+    let text = signature::sign_files(&seed, &files);
+    let out_path = out.unwrap_or_else(|| format!("{}.sig", paths[0]));
+    fs::write(&out_path, text.as_bytes()).map_err(|e| format!("failed to write `{}`: {}", out_path, e))?;
+    println!("signed {} file(s) -> {}", files.len(), out_path);
+    Ok(())
+}
+
+/// `ruc verify <file>... --sig <sigfile> [--pub <hex>]`：离线验签（P6-8）。
+fn cmd_verify(args: &[String]) -> Result<(), String> {
+    let mut paths: Vec<String> = Vec::new();
+    let mut sig_path: Option<String> = None;
+    let mut expected_pub: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--sig" | "-s" => {
+                i += 1;
+                sig_path = Some(args.get(i).cloned().ok_or("--sig needs a value")?);
+            }
+            "--pub" => {
+                i += 1;
+                expected_pub = Some(args.get(i).cloned().ok_or("--pub needs a value")?);
+            }
+            x if x.starts_with('-') => return Err(format!("unknown verify option `{}`", x)),
+            x => paths.push(x.to_string()),
+        }
+        i += 1;
+    }
+    if paths.is_empty() {
+        return Err("usage: ruc verify <file>... --sig <sigfile> [--pub <hex>]".to_string());
+    }
+    let sig_path = sig_path.ok_or("verify requires --sig <sigfile>")?;
+    let sig_text = fs::read_to_string(&sig_path)
+        .map_err(|e| format!("failed to read `{}`: {}", sig_path, e))?;
+    let files = read_sign_files(&paths)?;
+    let pk = signature::verify_files(&sig_text, &files)?;
+    if let Some(expected) = &expected_pub {
+        if !pk.eq_ignore_ascii_case(expected) {
+            return Err(format!("signature public key `{}` does not match expected `{}`", pk, expected));
+        }
+    }
+    println!("ok {} ({} file(s) verified)", pk, files.len());
+    Ok(())
 }
 
 fn cmd_publish(args: &[String]) -> Result<(), String> {

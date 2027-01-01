@@ -26,6 +26,10 @@ pub struct Manifest {
     pub entry: String,
     /// 闭源库的接口契约文件名（如 `foo.rui`）；有该字段时依赖按二进制包处理（P6-5）。
     pub interface: Option<String>,
+    /// 契约与产物的签名文件名（如 `foo.sig`，P6-8）。
+    pub signature: Option<String>,
+    /// 期望的签名公钥（十六进制）；设置了就要求签名公钥与之一致。
+    pub pubkey: Option<String>,
     pub dependencies: BTreeMap<String, DepSource>,
 }
 
@@ -142,6 +146,8 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 "edition" => m.edition = unquote(val)?,
                 "entry" => m.entry = unquote(val)?,
                 "interface" => m.interface = Some(unquote(val)?),
+                "signature" => m.signature = Some(unquote(val)?),
+                "pubkey" => m.pubkey = Some(unquote(val)?),
                 _ => {}
             },
             "dependencies" => {

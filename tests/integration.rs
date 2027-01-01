@@ -4864,3 +4864,79 @@ fn main() {
     assert!(res.status.success(), "static lib binary failed: {:?}", res);
     assert_eq!(String::from_utf8_lossy(&res.stdout), "3\n55\n");
 }
+
+#[test]
+fn 闭源库签名与离线验签() {
+    let base = root().join(".ruc").join("test").join("sig_case");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let lib_src = base.join("lib.ru");
+    fs::write(&lib_src, "#[export]\nfn add(a: int, b: int) -> int { return a + b; }\n").unwrap();
+    let rui = base.join("lib.rui");
+    let rubc = base.join("lib.rubc");
+    let (ok, _, err) = run_cli(&["build", "--interface", lib_src.to_str().unwrap(), "-o", rui.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let (ok, _, err) = run_cli(&["build", lib_src.to_str().unwrap(), "-o", rubc.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+
+    let key = base.join("k.key");
+    let (ok, out, err) = run_cli(&["keygen", "--email", "t@example.com", "-o", key.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let pubkey = out.lines().find_map(|l| l.strip_prefix("public_key ")).unwrap_or("").to_string();
+    assert_eq!(pubkey.len(), 64, "unexpected keygen output: {}", out);
+
+    let sig = base.join("lib.sig");
+    let (ok, _, err) = run_cli(&["sign", rui.to_str().unwrap(), rubc.to_str().unwrap(),
+        "--key", key.to_str().unwrap(), "-o", sig.to_str().unwrap()]);
+    assert!(ok, "sign failed: {}", err);
+    let sig_text = fs::read_to_string(&sig).unwrap();
+    assert!(sig_text.starts_with("rusig1\n"), "{}", sig_text);
+    assert!(sig_text.contains(&pubkey), "{}", sig_text);
+
+    let (ok, out, err) = run_cli(&["verify", rui.to_str().unwrap(), rubc.to_str().unwrap(),
+        "--sig", sig.to_str().unwrap()]);
+    assert!(ok, "verify failed: {}{}", out, err);
+    assert!(out.contains(&pubkey), "{}", out);
+
+    // 公钥不匹配时拒绝
+    let (ok, _, err) = run_cli(&["verify", rui.to_str().unwrap(), rubc.to_str().unwrap(),
+        "--sig", sig.to_str().unwrap(), "--pub", &"0".repeat(64)]);
+    assert!(!ok && err.contains("does not match"), "{}", err);
+
+    // 篡改产物后验签失败
+    let mut tampered = fs::read(&rubc).unwrap();
+    tampered.push(0);
+    let bad = base.join("lib_bad.rubc");
+    fs::write(&bad, &tampered).unwrap();
+    let bad_named = base.join("lib_bad_dir");
+    fs::create_dir_all(&bad_named).unwrap();
+    let bad_same_name = bad_named.join("lib.rubc");
+    fs::write(&bad_same_name, &tampered).unwrap();
+    let (ok, _, err) = run_cli(&["verify", rui.to_str().unwrap(), bad_same_name.to_str().unwrap(),
+        "--sig", sig.to_str().unwrap()]);
+    assert!(!ok && err.contains("digest mismatch"), "expected digest mismatch, got: {}", err);
+
+    // 发布方声明 signature + pubkey；消费方编译时自动验签
+    let pkg = base.join("pkg");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::copy(&rui, pkg.join("lib.rui")).unwrap();
+    fs::copy(&rubc, pkg.join("lib.rubc")).unwrap();
+    fs::copy(&sig, pkg.join("lib.sig")).unwrap();
+    fs::write(pkg.join("ru.toml"), format!(
+        "[package]\nname = \"siglib\"\nversion = \"0.1.0\"\nentry = \"lib.rubc\"\ninterface = \"lib.rui\"\nsignature = \"lib.sig\"\npubkey = \"{}\"\n", pubkey)).unwrap();
+    let app = base.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join("ru.toml"), "[package]\nname = \"sigapp\"\nversion = \"0.1.0\"\nentry = \"main.ru\"\n\n[dependencies]\nsiglib = { path = \"../pkg\" }\n").unwrap();
+    fs::write(app.join("main.ru"), "use siglib;\nuse std::io;\nfn main() {\n    needs { std::io }\n    println(str(siglib::add(2, 3)));\n}\n").unwrap();
+    let main_ru = app.join("main.ru");
+    let (ok, out, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
+    assert!(ok, "signed dependency run failed: {}{}", out, err);
+    assert!(out.starts_with('5'), "{}", out);
+
+    // 篡改 .rui 后依赖验签失败（签名绑定契约 + 产物）
+    let mut text = fs::read_to_string(pkg.join("lib.rui")).unwrap();
+    text = text.replace("0.1.0", "0.2.0");
+    fs::write(pkg.join("lib.rui"), text).unwrap();
+    let (ok, _, err) = run_cli(&["check", main_ru.to_str().unwrap()]);
+    assert!(!ok && err.contains("signature check failed"), "expected signature failure, got: {}", err);
+}
