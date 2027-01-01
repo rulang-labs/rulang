@@ -3088,8 +3088,10 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 merge_types(key_kind, "int");
                 push(stack, "int");
             } else if container == "any" {
-                // 动态 any 容器：运行时按标签分派，结果仍是动态值。
-                merge_types(key_kind, "int");
+                // 动态 any 容器：运行时按标签分派（列表/字符串/字节用整数下标，映射用字符串键）。
+                if key_kind != "int" && key_kind != "str" {
+                    panic("dynamic index key must be int or str, got " + key_kind + ", at " + merge_context);
+                }
                 push(stack, "any");
             } else {
                 merge_types(key_kind, "int");
@@ -3795,7 +3797,7 @@ fn emit_integer_parse(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 137, 208, 195]); // mov rax,rdx; ret
 }
 
-fn emit_function(program: map, id: int, code: bytes, relocations: list, string_relocations: list, global_slots: map, signatures: map) -> unit {
+fn emit_function(program: map, id: int, code: bytes, relocations: list, string_relocations: list, global_slots: map, signatures: map, global_types: map) -> unit {
     let f = get(get(program, "funcs"), id);
     let bytecode = get(f, "code");
     let consts = get(program, "consts");
@@ -3866,12 +3868,23 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 slot_address(code, [72, 137, 133], -8 * (a + 1));
             }
             else if op == 4 || op == 5 {
-                let slot = get(global_slots, get(get(consts, b), "text"));
+                let global_name = get(get(consts, b), "text");
+                let slot = get(global_slots, global_name);
                 if op == 4 {
                     slot_address(code, [73, 139, 135], slot * 8); // mov rax,[r15+disp32]
                     push(code, 80);
                 } else {
+                    let store_stack = normalize_stack(get(reachable, str(pc)));
+                    let store_kind = get(store_stack, len(store_stack) - 1);
+                    let global_kind = get(global_types, global_name);
                     push(code, 88);
+                    if store_kind == "any" && global_kind != "any" {
+                        // 动态值写入具体类型全局槽：按标签拆箱，标签不符走统一失败出口。
+                        emit_bytes(code, [72, 129, 56]);
+                        write_integer(code, any_tag_for(global_kind), 4);
+                        add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+                        emit_bytes(code, [72, 139, 64, 8]);
+                    }
                     slot_address(code, [73, 137, 135], slot * 8);
                 }
             }
@@ -3895,9 +3908,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 if container_elem_is_any(container) && value_kind != "any" {
                     emit_bytes(code, [80, 81]);              // push rax; push rcx
                     emit_bytes(code, [72, 137, 208]);        // mov rax, rdx
-                    emit_bytes(code, [185]);
-                    write_integer(code, any_tag_for(value_kind), 4);
-                    add_relocation(relocations, emit_branch(code, [232]), -72);
+                    emit_box_any_value(code, relocations, value_kind, -72);
                     emit_bytes(code, [72, 137, 194]);        // mov rdx, rax
                     emit_bytes(code, [89, 88]);              // pop rcx; pop rax
                 }
@@ -4067,9 +4078,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                         if get(formal_types, box_index) == "any" && actual_kind != "any" {
                             let offset = (c - 1 - box_index) * 8;
                             emit_bytes(code, [72, 139, 68, 36, offset]);   // mov rax, [rsp+offset]
-                            emit_bytes(code, [72, 199, 193]);              // mov rcx, 标签
-                            write_integer(code, any_tag_for(actual_kind), 4);
-                            add_relocation(relocations, emit_branch(code, [232]), -72);
+                            emit_box_any_value(code, relocations, actual_kind, -72);
                             emit_bytes(code, [72, 137, 68, 36, offset]);   // mov [rsp+offset], rax
                         }
                         box_index = box_index + 1;
@@ -4172,9 +4181,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                         && container_elem_is_any(container_kind) && value_kind != "any" {
                         emit_bytes(code, [80, 81]);              // push rax; push rcx
                         emit_bytes(code, [72, 137, 208]);        // mov rax, rdx
-                        emit_bytes(code, [185]);
-                        write_integer(code, any_tag_for(value_kind), 4);
-                        add_relocation(relocations, emit_branch(code, [232]), -72);
+                        emit_box_any_value(code, relocations, value_kind, -72);
                         emit_bytes(code, [72, 137, 194]);        // mov rdx, rax
                         emit_bytes(code, [89, 88]);              // pop rcx; pop rax
                     }
@@ -4208,9 +4215,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                         if container_elem_is_any(container_kind) && value_kind != "any" {
                             emit_bytes(code, [80]);              // push rax（列表）
                             emit_bytes(code, [72, 137, 200]);    // mov rax, rcx（值）
-                            emit_bytes(code, [185]);             // mov ecx, 标签
-                            write_integer(code, any_tag_for(value_kind), 4);
-                            add_relocation(relocations, emit_branch(code, [232]), -72);
+                            emit_box_any_value(code, relocations, value_kind, -72);
                             emit_bytes(code, [72, 137, 193]);    // mov rcx, rax（盒）
                             emit_bytes(code, [88]);              // pop rax（列表）
                         }
@@ -4451,11 +4456,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     let type_stack = normalize_stack(get(reachable, str(pc)));
                     let kind = get(type_stack, len(type_stack) - 1);
                     push(code, 88);
-                    if kind != "any" {
-                        emit_bytes(code, [72, 199, 193]);
-                        write_integer(code, any_tag_for(kind), 4);
-                        add_relocation(relocations, emit_branch(code, [232]), -72);
-                    }
+                    if kind != "any" { emit_box_any_value(code, relocations, kind, -72); }
                     add_relocation(relocations, emit_branch(code, [232]), -88);
                     push(code, 80);
                 } else if name == "tcp_connect" || name == "std::net::tcp_connect" {
@@ -4690,9 +4691,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 let sig_return = get(get(signatures, str(id)), "return");
                 emit_bytes(code, [88]);                                   // pop rax
                 if sig_return == "any" && return_kind != "any" {
-                    emit_bytes(code, [72, 199, 193]);                     // mov rcx, 标签
-                    write_integer(code, any_tag_for(return_kind), 4);
-                    add_relocation(relocations, emit_branch(code, [232]), -72);
+                    emit_box_any_value(code, relocations, return_kind, -72);
                 }
                 emit_bytes(code, [201, 195]);                              // leave; ret
             }
@@ -6238,7 +6237,7 @@ fn emit_any_len(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 139, 2, 72, 209, 232, 195]);               // mov rax,[rdx]; shr rax,1; ret
 }
 
-// dynamic any 的下标读取：入参 rax=容器盒，rcx=整数下标；返回 rax=元素盒。
+// dynamic any 的下标读取：入参 rax=容器盒，rcx=下标（列表/字符串/字节为整数，映射为字符串键）；返回 rax=盒元素。
 fn emit_any_index(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 139, 16]);                                 // rdx = 标签
     emit_bytes(code, [72, 131, 250, 4]);                             // cmp rdx, 4（list）
@@ -6247,7 +6246,73 @@ fn emit_any_index(code: bytes, relocations: list) -> unit {
     add_relocation(relocations, emit_branch(code, [232]), -9);       // list_get(rax, rcx)
     emit_bytes(code, [195]);                                         // ret
     patch_branch(code, not_list, len(code));
+    emit_bytes(code, [72, 131, 250, 3]);                             // cmp rdx, 3（bytes）
+    let not_bytes = emit_branch(code, [15, 133]);
+    emit_bytes(code, [72, 139, 64, 8]);                              // rax = 字节列表指针
+    add_relocation(relocations, emit_branch(code, [232]), -9);       // list_get → 字节整数
+    emit_bytes(code, [185]);                                         // mov ecx, 0（int 标签）
+    write_integer(code, 0, 4);
+    add_relocation(relocations, emit_branch(code, [232]), -72);      // any_box
+    emit_bytes(code, [195]);
+    patch_branch(code, not_bytes, len(code));
+    emit_bytes(code, [72, 131, 250, 2]);                             // cmp rdx, 2（str）
+    let not_str = emit_branch(code, [15, 133]);
+    emit_bytes(code, [72, 139, 64, 8]);                              // rax = 字符串指针
+    emit_bytes(code, [72, 141, 81, 1]);                              // lea rdx, [rcx+1]（结束位置）
+    add_relocation(relocations, emit_branch(code, [232]), -27);      // char_slice(rax, rcx, rdx)
+    emit_bytes(code, [185]);                                         // mov ecx, 2（str 标签）
+    write_integer(code, 2, 4);
+    add_relocation(relocations, emit_branch(code, [232]), -72);      // any_box
+    emit_bytes(code, [195]);
+    patch_branch(code, not_str, len(code));
+    emit_bytes(code, [72, 131, 250, 5]);                             // cmp rdx, 5（map）
+    let not_map = emit_branch(code, [15, 133]);
+    emit_bytes(code, [72, 139, 64, 8]);                              // rax = 映射指针
+    add_relocation(relocations, emit_branch(code, [232]), -15);      // map_get(rax, rcx=字符串键)
+    emit_bytes(code, [195]);
+    patch_branch(code, not_map, len(code));
     add_relocation(relocations, emit_branch(code, [233]), -2);       // jmp fail
+}
+
+// 把值为 rax 的具体类型数据装箱为 any 盒；异构列表（tuple）先转成盒元素列表再装箱。
+fn emit_box_any_value(code: bytes, relocations: list, kind: str, box_target: int) -> unit {
+    if starts_with(kind, "tuple:") {
+        emit_tuple_to_any_list(code, relocations, kind, box_target);
+        return;
+    }
+    emit_bytes(code, [185]);                                         // mov ecx, 标签
+    write_integer(code, any_tag_for(kind), 4);
+    add_relocation(relocations, emit_branch(code, [232]), box_target);
+}
+
+// 把 tuple 列表（裸元素）复制成盒元素列表并装箱。入参 rax=tuple 列表指针，返回 rax=any 盒。
+fn emit_tuple_to_any_list(code: bytes, relocations: list, kind: str, box_target: int) -> unit {
+    let field = get(tuple_type, int(slice(kind, 6, len(kind))));
+    let count = len(field);
+    push(code, 80);                                                  // push rax（tuple）
+    emit_bytes(code, [72, 199, 192]);                                // mov rax, count
+    write_integer(code, count, 4);
+    add_relocation(relocations, emit_branch(code, [232]), -11);      // new_list(count)
+    push(code, 80);                                                  // push rax（新列表）
+    var i = 0;
+    while i < count {
+        emit_bytes(code, [72, 139, 84, 36, 8]);                      // mov rdx, [rsp+8]（tuple）
+        emit_bytes(code, [72, 139, 82, 16]);                         // mov rdx, [rdx+16]（数据区）
+        emit_bytes(code, [72, 139, 138]);                            // mov rcx, [rdx+disp32]
+        write_integer(code, i * 8, 4);
+        emit_bytes(code, [72, 137, 200]);                            // mov rax, rcx（原始元素）
+        emit_box_any_value(code, relocations, base_type(get(field, i)), box_target);
+        emit_bytes(code, [76, 139, 4, 36]);                          // mov r8, [rsp]（新列表）
+        emit_bytes(code, [77, 139, 64, 16]);                         // mov r8, [r8+16]（数据区）
+        emit_bytes(code, [73, 137, 128]);                            // mov [r8+disp32], rax
+        write_integer(code, i * 8, 4);
+        i = i + 1;
+    }
+    emit_bytes(code, [88]);                                          // pop rax（新列表）
+    emit_bytes(code, [72, 131, 196, 8]);                             // add rsp, 8（丢弃 tuple）
+    emit_bytes(code, [185]);                                         // mov ecx, 4（list 标签）
+    write_integer(code, 4, 4);
+    add_relocation(relocations, emit_branch(code, [232]), box_target);
 }
 
 // 动态 any 算术：入参 rax=左盒，rcx=右盒，返回 rax=结果盒。
@@ -8708,7 +8773,7 @@ fn nx_compile_program(program: map) -> bytes {
     while i < len(funcs) {
         push(address, len(code));
         if has(signatures, str(i)) {
-            emit_function(program, i, code, relocations, string_relocations, global_slots, signatures);
+            emit_function(program, i, code, relocations, string_relocations, global_slots, signatures, global_types);
         }
         i = i + 1;
     }
@@ -8844,7 +8909,17 @@ fn nx_compile_program(program: map) -> bytes {
     let integer_parse = len(code);
     emit_integer_parse(code, relocations);
     let fail = len(code);
+    let fail_bytes = bytes_of("runtime error: invalid argument\n");
+    emit_bytes(code, [184, 1, 0, 0, 0]);                      // mov eax, 1（write）
+    emit_bytes(code, [191, 2, 0, 0, 0]);                      // mov edi, 2（stderr）
+    let fail_lea = emit_branch(code, [72, 141, 53]);          // lea rsi, [rip+disp]
+    emit_bytes(code, [186]);                                  // mov edx, 长度
+    write_integer(code, len(fail_bytes), 4);
+    emit_bytes(code, [15, 5]);                                // syscall
     emit_bytes(code, [184, 60, 0, 0, 0, 191, 1, 0, 0, 0, 15, 5]); // exit(1)
+    patch_branch(code, fail_lea, len(code));
+    var fail_index = 0;
+    while fail_index < len(fail_bytes) { push(code, get(fail_bytes, fail_index)); fail_index = fail_index + 1; }
     i = 0;
     while i < len(relocations) {
         let item = get(relocations, i);
