@@ -26,8 +26,20 @@ Windows 下载 `ruc-windows-x86_64.zip`，macOS（Apple Silicon）下载 `ruc-ma
 ```bash
 git clone https://github.com/rulang-labs/rulang.git
 cd rulang
+
+# debug 版（编译快，产物在 target/debug/ruc）
+cargo build --offline
+./target/debug/ruc --version
+
+# release 版（优化 + lto + strip，产物在 target/release/ruc）
 cargo build --release --offline
 ./target/release/ruc --version
+```
+
+也可以把 debug 版二进制拷进 PATH 直接用：
+
+```bash
+cp target/debug/ruc ~/.local/bin/ruc     # 或 sudo cp target/release/ruc /usr/local/bin/ruc
 ```
 
 ## 编译器是用什么写的
@@ -95,13 +107,23 @@ fn test_sum() {
 保存为 `sum.ru` 后：
 
 ```bash
-ruc run sum.ru                    # 1..=10 = 55
+ruc run sum.ru                    # 直接运行（不留下文件）：1..=10 = 55
 ruc check sum.ru                  # 静态检查（诊断带错误码，可加 --json）
 ruc test sum.ru                   # 运行 #[test]
-ruc build sum.ru -o sum.rubc      # 生成字节码
-ruc build --native sum.ru -o sum  # 原生 AOT 可执行文件（零外部工具链）
+
+# 生成字节码：-o 可省略，默认写到 sum.rubc
+ruc build sum.ru -o sum.rubc
+ruc run-bc sum.rubc               # 也可以直接跑字节码文件
+
+# 原生 AOT 可执行文件（零外部工具链，默认写到 sum.out / sum.exe）
+ruc build --native sum.ru -o sum
+chmod +x sum
 ./sum
 ```
+
+> 说明：`ruc build` 是**生成产物**的命令（字节码或原生可执行文件，用 `-o` 指定输出路径）；
+> `ruc run` 只在内存里编译并执行，不会写出文件。`--native` 默认扩展名随目标平台变化：
+> Linux/macOS 为 `.out`，Windows 为 `.exe`，裸机为 `.elf`，wasm 为 `.wasm`。
 
 一条命令跑示例与自举检查：
 
