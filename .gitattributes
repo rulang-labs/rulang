@@ -1,0 +1,2 @@
+# GitHub Linguist：.ru 是 rulang 源码，不按 Ruby 统计
+*.ru linguist-detectable=false
