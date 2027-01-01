@@ -35,6 +35,7 @@
 3. **P9-8** 构建配置档 `--profile dev|release`（安全语义不变）
 4. **P5 剩余** HTTPS/TLS 拉包与 HTTP 包内容下载
 5. **P9-9 函数值 / 闭包**（现在只能用函数名字符串 + if 链或 `task::spawn`）
+6. **P11 语言对比借鉴**（`P11-1` 增量缓存、`P11-3` 轻量契约、`P11-8` daemon 升级、`P11-7` 受限泛型等，见 P11 节）
 
 ### 第三档：平台与嵌入式（P4-1 剩余）
 
@@ -386,6 +387,47 @@
   - 已完成：官方注册表入口 `manifest::DEFAULT_REGISTRY = "https://rulanglabs.com/registry"`（`~/.ruc/config.toml` 未配置 default 时回落到它，仍可用 `--registry` 覆盖）；注册表索引拉取支持 `https://`（经系统 `curl`），不再因无 TLS 直接拒绝。
   - 测试：单测 `default_registry_is_rulanglabs`；集成测试 `域名站点与默认注册表`（CNAME、落地页链接、Pages 工作流）。
   - 待用户侧：在 Cloudflare DNS 把 `rulanglabs.com` CNAME 指向 `rulang-labs.github.io`，并在 GitHub 仓库 Settings → Pages 选择 GitHub Actions；注册表内容（`index/*.idx` + `store/<sha256>/`）后续按需发布到该路径。
+
+---
+
+## P11 语言对比借鉴（2027-01-02，变体化落地）
+
+> 依据 `docs/语言对比与借鉴.md`（对比 `temp/blood`、`temp/rattle-main`、`temp/gpucc`）。
+> **原则：只借思想、不照搬形态**——每一项都按 rulang「无宏、确定性、可自省、零依赖」的约束做变体。
+> 参考：Blood 的增量/服务注入/所有权，Rattle 的契约/小可信核心，gpucc 的 daemon/定长 IR/函数级调度。
+
+- [ ] **P11-1 增量构建缓存（Blood 增量检查的变体）**：`ruc build/check/test` 默认读写 `.ruc/target/`
+  内容哈希缓存（key = 源文件内容哈希 + 编译器版本指纹 + 目标三元组 + profile）；
+  `ruc test` 按「被测试函数的依赖指纹」跳过不可能变化的测试；`ruc clean` 清空。
+  **不同点**：不做语言级 PCH，缓存只是 .rubc/对象文件的纯内容寻址存储，可随时删除、零正确性风险。
+- [ ] **P11-2 显式 `#[derive(...)]`（Blood `@derive` 的无宏变体）**：属性只允许一个固定白名单
+  （`json` / `eq` / `hash`），编译期展开为**可见的普通函数**（`ruc ir --symbols` 能列出、可被覆盖），
+  不做任意代码生成。**不同点**：保持「无宏」，展开物可审计、可 diff。
+- [ ] **P11-3 轻量契约（Rattle `requires/ensures` 的变体）**：函数体前可写
+  `contract { requires <expr>; ensures <expr>; }`，在 **dev** 下插入运行时断言，编译期对常量实参可折叠，
+  **不做形式化证明**；`ruc test` 必开。**不同点**：把证明降级为「断言 + 可测」，零依赖、零学习成本。
+- [ ] **P11-4 结构化并发补强（Blood 的 race/parallel/timeout）**：`std::task` 增加
+  `race(t1, t2)`、`timeout(n_ms, task)`、作用域块自动等待；保持「通道按值快照」的现有语义。
+  **不同点**：不引入 async/await，任务仍是线程 + 通道。
+- [ ] **P11-5 测试注入（Blood `provide` 的变体）**：`std::testing::stub("clock", fn)` 级别的最小替身，
+  只覆盖 `std::time::now_ms` / `std::rand::int` / `std::env::get`；配合 `needs` 与 `--sandbox` 使用。
+  **不同点**：不做完整服务层（layer/di）体系，避免引入隐式全局状态。
+- [ ] **P11-6 无生命周期所有权（Blood view/mut/move 的变体）**：在 P1-2 区域/arena 之上补
+  `view` 参数语义与「最后一次使用即结束借用」，明确文档化与 VM 的差异；
+  **不同点**：不追求完全静态借用检查，保留动态标签作为兜底。
+- [ ] **P11-7 受限泛型（不做 trait 的最小版）**：`fn map<T>(xs: list<T>, f: ...)` 仅支持
+  「单态化 + 内建约束（整数/字符串/字节）」，无 trait 求解、无关联类型；为闭包（P9-9）铺路。
+- [ ] **P11-8 daemon 升级（gpucc 思路的变体）**：`ruc serve` 增加内存 VFS + 函数级指纹缓存 +
+  并行前端/后端（LPT 调度已有 `bench` 骨架）；客户端 `ruc remote` 只传哈希。
+  **不同点**：仍单机、单进程；不依赖 GPU，先把「函数级独立编译单元」跑满 CPU。
+- [ ] **P11-9 内置属性测试（Blood property-based testing 的变体）**：`#[property]` 标注函数，
+  `ruc test` 自动用确定性随机输入跑 N 轮并在失败时做 shrinking；随机源走 `std::testing::seed` 保证可复现。
+- [ ] **P11-10 `ruc fmt` 与 `ruc check --fix`（Go 的工具化体验）**：固定风格格式化（不改语义），
+  `--fix` 只修可安全自动修复的诊断（未使用 `let`、可省略的类型标注等）。**不同点**：格式化不依赖外部工具、不改 AST 以外的东西。
+- [ ] **P11-11 wasm32 体积目标（Blood 的 wasm 优势对照）**：`--target wasm32-wasi` 产物 gzip 后目标 < 30 KB
+  （hello world）；只做静态段裁剪与共用运行时表，不做 LTO。
+- [ ] **P11-12 可信核心清单（Rattle 的思路）**：在 `docs/可信核心.md` 记录「哪些代码产出的产物可被信任」：
+  种子哈希、自举不动点、差分测试（VM vs 原生 vs 六平台）矩阵；CI 里做成可查询的表格。
 
 ---
 
