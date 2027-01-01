@@ -2358,6 +2358,105 @@ fn default_out_path(in_path: str) -> str {
     return in_path + ".rubc";
 }
 
+// 构造一次编译使用的初始状态。
+fn fresh_stage1_state(src: str, toks: list) -> map {
+    return {
+        "src": src,
+        "toks": toks,
+        "pos": 0,
+        "consts": [],
+        "const_bytes": bytes_of(""),
+        "funcs": [],
+        "code": bytes_of(""),
+        "slots": 0,
+        "scopes": [],
+        "globals": {},
+        "uses": {},
+        "loops": [],
+        "diags": [],
+        "sema_funcs": {},
+        "sema_globals": {},
+        "builtins": init_builtins(),
+        "tscopes": [],
+        "cur_ret": "",
+        "has_return": false
+    };
+}
+
+// 把编译后的状态序列化为 .rubc 字节流（RUBC0001 格式）。
+fn serialize_bytecode(st: map) -> bytes {
+    let out = bytes_of("RUBC0001");
+    push_u32(out, len(get(st, "consts")));
+    append_bytes(out, get(st, "const_bytes"));
+    let funcs = get(st, "funcs");
+    push_u32(out, len(funcs));
+    var fi = 0;
+    var entry = find_entry(st);
+    while fi < len(funcs) {
+        let f = get(funcs, fi);
+        push_u32(out, get(f, "idx"));
+        push_u16(out, get(f, "params"));
+        push_u16(out, get(f, "locals"));
+        let code = get(f, "code");
+        push_u32(out, len(code) / 16);
+        append_bytes(out, code);
+        fi = fi + 1;
+    }
+    push_u32(out, entry);
+    // 副作用元数据：按函数顺序、函数内声明顺序写入 (func_idx, name_const_idx)
+    var neff = 0;
+    fi = 0;
+    while fi < len(funcs) {
+        neff = neff + len(get(get(funcs, fi), "effects"));
+        fi = fi + 1;
+    }
+    push_u32(out, neff);
+    fi = 0;
+    while fi < len(funcs) {
+        let effs = get(get(funcs, fi), "effects");
+        var ei = 0;
+        while ei < len(effs) {
+            push_u32(out, fi);
+            push_u32(out, find_const(st, get(effs, ei)));
+            ei = ei + 1;
+        }
+        fi = fi + 1;
+    }
+    return out;
+}
+
+// 编译目录下所有 .ru 文件并统计产物字节数与耗时（不递归子目录）。
+fn bench_directory(dir: str) -> unit {
+    needs { std::io, std::fs, std::time }
+    let entries = std::fs::list_dir(dir);
+    let files = [];
+    var i = 0;
+    while i < len(entries) {
+        let name = get(entries, i);
+        if ends_with(name, ".ru") { push(files, dir + "/" + name); }
+        i = i + 1;
+    }
+    if len(files) == 0 {
+        println("error: no .ru files found in directory `" + dir + "`");
+        exit(1);
+    }
+    let start = std::time::now_ms();
+    var total = 0;
+    i = 0;
+    while i < len(files) {
+        let path = get(files, i);
+        let src = read_file(path);
+        let toks = tokenize(src);
+        let st = fresh_stage1_state(src, toks);
+        compile_program(st);
+        let out = serialize_bytecode(st);
+        total = total + len(out);
+        i = i + 1;
+    }
+    let elapsed = std::time::now_ms() - start;
+    println("bench: " + str(len(files)) + " files, " + str(total) + " bytecode bytes, " + str(elapsed) + " ms");
+}
+
 // ─────────────────────────── 程序入口 ───────────────────────────
 
 fn create_project(name: str) -> unit {
@@ -2375,10 +2474,10 @@ fn create_project(name: str) -> unit {
 }
 
 fn main() {
-    needs { std::io, std::fs }
+    needs { std::io, std::fs, std::time }
     let argv = args();
     if len(argv) == 0 {
-        println("usage: stage1 <build|check|ir|new|self-host> <file.ru> ...");
+        println("usage: stage1 <build|check|ir|new|self-host|bench> <file.ru> ...");
         exit(1);
     }
     let first = get(argv, 0);
@@ -2414,6 +2513,13 @@ fn main() {
             }
             si = si + 1;
         }
+    } else if first == "bench" {
+        if len(argv) < 2 {
+            println("error: usage: stage1 bench <directory>");
+            exit(1);
+        }
+        bench_directory(get(argv, 1));
+        return;
     } else if first == "build" || first == "check" || first == "ir" {
         mode = first;
         if len(argv) < 2 {
@@ -2459,27 +2565,7 @@ fn main() {
     }
     let src = read_file(in_path);
     let toks = tokenize(src);
-    let st = {
-        "src": src,
-        "toks": toks,
-        "pos": 0,
-        "consts": [],
-        "const_bytes": bytes_of(""),
-        "funcs": [],
-        "code": bytes_of(""),
-        "slots": 0,
-        "scopes": [],
-        "globals": {},
-        "uses": {},
-        "loops": [],
-        "diags": [],
-        "sema_funcs": {},
-        "sema_globals": {},
-        "builtins": init_builtins(),
-        "tscopes": [],
-        "cur_ret": "",
-        "has_return": false
-    };
+    let st = fresh_stage1_state(src, toks);
     compile_program(st);
     if mode == "ir" {
         if ir_symbols {
@@ -2499,43 +2585,7 @@ fn main() {
         return;
     }
 
-    let out = bytes_of("RUBC0001");
-    push_u32(out, len(get(st, "consts")));
-    append_bytes(out, get(st, "const_bytes"));
-    let funcs = get(st, "funcs");
-    push_u32(out, len(funcs));
-    var fi = 0;
-    var entry = find_entry(st);
-    while fi < len(funcs) {
-        let f = get(funcs, fi);
-        push_u32(out, get(f, "idx"));
-        push_u16(out, get(f, "params"));
-        push_u16(out, get(f, "locals"));
-        let code = get(f, "code");
-        push_u32(out, len(code) / 16);
-        append_bytes(out, code);
-        fi = fi + 1;
-    }
-    push_u32(out, entry);
-    // 副作用元数据：按函数顺序、函数内声明顺序写入 (func_idx, name_const_idx)
-    var neff = 0;
-    fi = 0;
-    while fi < len(funcs) {
-        neff = neff + len(get(get(funcs, fi), "effects"));
-        fi = fi + 1;
-    }
-    push_u32(out, neff);
-    fi = 0;
-    while fi < len(funcs) {
-        let effs = get(get(funcs, fi), "effects");
-        var ei = 0;
-        while ei < len(effs) {
-            push_u32(out, fi);
-            push_u32(out, find_const(st, get(effs, ei)));
-            ei = ei + 1;
-        }
-        fi = fi + 1;
-    }
+    let out = serialize_bytecode(st);
     write_bytes(out_path, out);
     println(version_label + " built " + out_path + " (" + str(len(out)) + " bytes)");
 }

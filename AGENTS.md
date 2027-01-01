@@ -140,7 +140,7 @@ temp/                    # blood / rattle / gpucc 参考源码（只读，不要
 **修改编译器时的自举纪律**：
 1. `src/opcode.rs` 的操作码编号与 16B 布局是 Rust 编译器与 `.ru` 自编译器的共同契约，**任何改动必须同步两边**。
 2. `src/bc.rs` 的 `.rubc` 序列化顺序、常量池首次出现去重规则不可随意更改；改格式要提升 magic 版本号。
-3. 每次改动后运行 `ruc self-host` 验证 `stage1.rubc == stage2.rubc == stage3.rubc`（逐字节不动点），并确认 Stage 1 与 Stage 0 对 `examples/`、`std/collections.ru` 的字节码逐字节一致；当前已达成（Stage 1 自举产物 165,948 B，指纹 `2b173bf843fc8eeb`）。Stage 1 已包含与 Stage 0 对齐的语义检查与行列诊断；词法诊断现已使用英文 ASCII；词法、语法和语义诊断正文现为英文 ASCII；部分 CLI 错误仍待迁移。Stage 1 自托管 `build` / `check` / `ir --symbols` / `ir --json` 子命令（输出与 Stage 0 逐字节一致），改语言语义或工具链输出时须同步 `bootstrap/stage1/main.ru`。
+3. 每次改动后运行 `ruc self-host` 验证 `stage1.rubc == stage2.rubc == stage3.rubc`（逐字节不动点），并确认 Stage 1 与 Stage 0 对 `examples/`、`std/collections.ru` 的字节码逐字节一致；当前已达成（Stage 1 自举产物 165,948 B，指纹 `2b173bf843fc8eeb`）。Stage 1 已包含与 Stage 0 对齐的语义检查与行列诊断；词法诊断现已使用英文 ASCII；词法、语法和语义诊断正文现为英文 ASCII；部分 CLI 错误仍待迁移。Stage 1 自托管 `build` / `check` / `ir --symbols` / `ir --json` / `bench` 子命令（`build`/`check`/`ir` 输出与 Stage 0 逐字节一致），改语言语义或工具链输出时须同步 `bootstrap/stage1/main.ru`。
 4. 安全基线：`--sandbox` 默认只允许纯计算与 `std::io`，副作用须同时在 `needs` 声明并由 `--allow` 授权。
 5. 修改 `src/` 后运行 `cargo test --offline` 与 `ruc test examples std`；不要修改 `temp/` 下参考仓库。
 

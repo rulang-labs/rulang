@@ -145,6 +145,7 @@
   - 待做：真 OS 线程调度。
 - [ ] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
   - 已完成：Stage 1 支持 `build/check/ir/new/self-host`。
+  - 已完成：Stage 1 新增 `bench <directory>`（`bootstrap/stage1/main.ru` 抽出 `fresh_stage1_state`/`serialize_bytecode`/`bench_directory`，对目录内的 `.ru` 文件逐个编译并统计字节码字节数与耗时）；种子 `bootstrap/seed_py/stage1.rubc` 重建（SHA-256 `d8f83202…`），`ruc self-host` 不动点通过；测试 `Stage1支持bench子命令`。
   - 已回退（为恢复 CI）：`bench`（依赖 `std::fs::list_dir`，native_x64 未支持）、`serve/remote`（依赖 `std::net::*`，原生后端拒绝）、`run/run-bc/test`（内嵌 VM 动态 `any` 超出 native_x64 静态分析）。
   - 待做：先让 native_x64/native 后端支持这些内建与动态类型，再把 Stage 1 的 `run/run-bc/test/bench/serve/remote` 加回来。
   - 种子：`bootstrap/seed_py/stage1.rubc` 221793 字节，SHA-256 `c0e79f23…`。

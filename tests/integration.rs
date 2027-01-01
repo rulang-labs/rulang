@@ -1455,6 +1455,22 @@ fn 自编译不动点() {
 }
 
 #[test]
+fn Stage1支持bench子命令() {
+    let stage1 = root().join(".ruc").join("test").join("stage1_bench.rubc");
+    let (ok, _, err) = run_cli(&["build", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]);
+    assert!(ok, "构建 Stage1 失败：{}", err);
+    let (ok, out, err) = run_cli(&["run-bc", stage1.to_str().unwrap(), "--", "bench", "examples"]);
+    assert!(ok, "Stage1 bench 失败：{}", err);
+    assert!(out.contains("bench:"), "{}", out);
+    assert!(out.contains("files"), "{}", out);
+    let empty = root().join(".ruc").join("test").join("bench_empty");
+    fs::create_dir_all(&empty).unwrap();
+    let (ok, out, err) = run_cli(&["run-bc", stage1.to_str().unwrap(), "--", "bench", empty.to_str().unwrap()]);
+    assert!(!ok, "空目录应报错退出：{}", out);
+    assert!(out.contains("no .ru files found"), "{} {}", out, err);
+}
+
+#[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生列表字面量每次求值独立() {
     let src = temp_file("native_list_literal_fresh.ru", r#"
