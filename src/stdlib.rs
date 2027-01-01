@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::env as std_env;
 use std::fs as std_fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -93,6 +93,10 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::net::http_get", 1, 1), ("std::net::http_post", 2, 2),
     ("std::net::tcp_connect", 3, 3),
     ("std::net::tcp_serve", 3, 4),
+    ("std::net::tcp_listen", 2, 2), ("std::net::tcp_accept", 1, 1), ("std::net::tcp_open", 2, 2),
+    ("std::net::tcp_read", 2, 2), ("std::net::tcp_write", 2, 2),
+    ("std::net::udp_bind", 2, 2), ("std::net::udp_send", 4, 4), ("std::net::udp_recv", 2, 2),
+    ("std::net::close", 1, 1), ("std::net::set_timeout", 2, 2), ("std::net::local_port", 1, 1),
     // std::task
     ("std::task::spawn", 2, 2), ("std::task::join", 1, 1), ("std::task::wait_all", 0, 0),
     ("std::task::chan", 0, 0), ("std::task::send", 2, 2), ("std::task::recv", 1, 1),
@@ -1033,6 +1037,146 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             Ok(Value::str(resp))
         }
 
+        // ── std::net：socket 级 API 与 UDP ──
+        "std::net::tcp_listen" => {
+            let host = a[0].as_str()?;
+            let port = a[1].as_int()? as u16;
+            let listener = TcpListener::bind((host.as_str(), port))
+                .map_err(|e| format!("cannot listen on {}:{}: {}", host, port, e))?;
+            let id = next_net_handle();
+            net_handles().lock().map_err(|_| "net handle table poisoned".to_string())?
+                .insert(id, NetHandle::Listener(listener));
+            Ok(Value::Int(id))
+        }
+        "std::net::tcp_accept" => {
+            let id = a[0].as_int()?;
+            let stream = {
+                let table = net_handles().lock().map_err(|_| "net handle table poisoned".to_string())?;
+                match table.get(&id) {
+                    Some(NetHandle::Listener(l)) => l.accept().map_err(|e| format!("tcp_accept failed: {}", e))?.0,
+                    _ => return Err(format!("tcp_accept: handle {} is not a listener", id)),
+                }
+            };
+            let cid = next_net_handle();
+            net_handles().lock().map_err(|_| "net handle table poisoned".to_string())?
+                .insert(cid, NetHandle::Stream(stream));
+            Ok(Value::Int(cid))
+        }
+        "std::net::tcp_open" => {
+            let host = a[0].as_str()?;
+            let port = a[1].as_int()? as u16;
+            let stream = TcpStream::connect((host.as_str(), port))
+                .map_err(|e| format!("failed to connect to TCP {}:{}: {}", host, port, e))?;
+            let id = next_net_handle();
+            net_handles().lock().map_err(|_| "net handle table poisoned".to_string())?
+                .insert(id, NetHandle::Stream(stream));
+            Ok(Value::Int(id))
+        }
+        "std::net::tcp_read" => {
+            let id = a[0].as_int()?;
+            let max_bytes = a[1].as_int()?;
+            if max_bytes < 0 { return Err("tcp_read: max_bytes must be non-negative".to_string()); }
+            let mut buf = vec![0u8; max_bytes as usize];
+            let n = {
+                let mut table = net_handles().lock().map_err(|_| "net handle table poisoned".to_string())?;
+                match table.get_mut(&id) {
+                    Some(NetHandle::Stream(s)) => s.read(&mut buf).map_err(|e| format!("tcp_read failed: {}", e))?,
+                    _ => return Err(format!("tcp_read: handle {} is not a stream", id)),
+                }
+            };
+            Ok(Value::str(String::from_utf8_lossy(&buf[..n]).to_string()))
+        }
+        "std::net::tcp_write" => {
+            let id = a[0].as_int()?;
+            let data = a[1].to_display().into_bytes();
+            let mut table = net_handles().lock().map_err(|_| "net handle table poisoned".to_string())?;
+            match table.get_mut(&id) {
+                Some(NetHandle::Stream(s)) => {
+                    s.write_all(&data).map_err(|e| format!("tcp_write failed: {}", e))?;
+                    Ok(Value::Int(data.len() as i64))
+                }
+                _ => Err(format!("tcp_write: handle {} is not a stream", id)),
+            }
+        }
+        "std::net::udp_bind" => {
+            let host = a[0].as_str()?;
+            let port = a[1].as_int()? as u16;
+            let sock = UdpSocket::bind((host.as_str(), port))
+                .map_err(|e| format!("cannot bind UDP {}:{}: {}", host, port, e))?;
+            let id = next_net_handle();
+            net_handles().lock().map_err(|_| "net handle table poisoned".to_string())?
+                .insert(id, NetHandle::Udp(sock));
+            Ok(Value::Int(id))
+        }
+        "std::net::udp_send" => {
+            let id = a[0].as_int()?;
+            let host = a[1].as_str()?;
+            let port = a[2].as_int()? as u16;
+            let data = a[3].to_display().into_bytes();
+            let table = net_handles().lock().map_err(|_| "net handle table poisoned".to_string())?;
+            match table.get(&id) {
+                Some(NetHandle::Udp(s)) => {
+                    let n = s.send_to(&data, (host.as_str(), port))
+                        .map_err(|e| format!("udp_send failed: {}", e))?;
+                    Ok(Value::Int(n as i64))
+                }
+                _ => Err(format!("udp_send: handle {} is not a UDP socket", id)),
+            }
+        }
+        "std::net::udp_recv" => {
+            let id = a[0].as_int()?;
+            let max_bytes = a[1].as_int()?;
+            if max_bytes < 0 { return Err("udp_recv: max_bytes must be non-negative".to_string()); }
+            let mut buf = vec![0u8; max_bytes as usize];
+            let (n, addr) = {
+                let table = net_handles().lock().map_err(|_| "net handle table poisoned".to_string())?;
+                match table.get(&id) {
+                    Some(NetHandle::Udp(s)) => s.recv_from(&mut buf).map_err(|e| format!("udp_recv failed: {}", e))?,
+                    _ => return Err(format!("udp_recv: handle {} is not a UDP socket", id)),
+                }
+            };
+            Ok(Value::map(vec![
+                ("data".to_string(), Value::str(String::from_utf8_lossy(&buf[..n]).to_string())),
+                ("host".to_string(), Value::str(addr.ip().to_string())),
+                ("port".to_string(), Value::Int(addr.port() as i64)),
+            ]))
+        }
+        "std::net::local_port" => {
+            let id = a[0].as_int()?;
+            let table = net_handles().lock().map_err(|_| "net handle table poisoned".to_string())?;
+            match table.get(&id) {
+                Some(NetHandle::Listener(l)) => Ok(Value::Int(l.local_addr().map_err(|e| e.to_string())?.port() as i64)),
+                Some(NetHandle::Stream(s)) => Ok(Value::Int(s.local_addr().map_err(|e| e.to_string())?.port() as i64)),
+                Some(NetHandle::Udp(s)) => Ok(Value::Int(s.local_addr().map_err(|e| e.to_string())?.port() as i64)),
+                None => Err(format!("invalid net handle {}", id)),
+            }
+        }
+        "std::net::close" => {
+            let id = a[0].as_int()?;
+            net_handles().lock().map_err(|_| "net handle table poisoned".to_string())?
+                .remove(&id).ok_or_else(|| format!("invalid net handle {}", id))?;
+            Ok(Value::Unit)
+        }
+        "std::net::set_timeout" => {
+            let id = a[0].as_int()?;
+            let ms = a[1].as_int()?;
+            let dur = if ms <= 0 { None } else { Some(std::time::Duration::from_millis(ms as u64)) };
+            let table = net_handles().lock().map_err(|_| "net handle table poisoned".to_string())?;
+            match table.get(&id) {
+                Some(NetHandle::Stream(s)) => {
+                    s.set_read_timeout(dur).map_err(|e| e.to_string())?;
+                    s.set_write_timeout(dur).map_err(|e| e.to_string())?;
+                    Ok(Value::Unit)
+                }
+                Some(NetHandle::Udp(s)) => {
+                    s.set_read_timeout(dur).map_err(|e| e.to_string())?;
+                    s.set_write_timeout(dur).map_err(|e| e.to_string())?;
+                    Ok(Value::Unit)
+                }
+                _ => Err(format!("set_timeout: handle {} has no timeout support", id)),
+            }
+        }
+
         // ── std::task（结构化并发） ──
         "std::task::spawn" => {
             let fname = a[0].as_str()?;
@@ -1382,6 +1526,22 @@ fn proc_handles() -> &'static std::sync::Mutex<HashMap<i64, std::process::Child>
 }
 
 fn next_proc_handle() -> i64 {
+    static N: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+    N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+}
+
+enum NetHandle {
+    Listener(TcpListener),
+    Stream(TcpStream),
+    Udp(UdpSocket),
+}
+
+fn net_handles() -> &'static std::sync::Mutex<HashMap<i64, NetHandle>> {
+    static T: OnceLock<std::sync::Mutex<HashMap<i64, NetHandle>>> = OnceLock::new();
+    T.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn next_net_handle() -> i64 {
     static N: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
     N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }

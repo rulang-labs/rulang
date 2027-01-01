@@ -740,7 +740,14 @@ fn infer_type(
                     "std::path::is_absolute" => Some("bool".to_string()),
                     "std::io::read_line" | "std::fs::read_line" => Some("str".to_string()),
                     "std::fs::read_all" | "std::encoding::utf16_encode" => Some("bytes".to_string()),
-                    "std::fs::open" | "std::time::parse_utc" | "std::core::sum" => Some("int".to_string()),
+                    "std::fs::open" | "std::time::parse_utc" | "std::core::sum"
+                    | "std::net::tcp_listen" | "std::net::tcp_accept" | "std::net::tcp_open"
+                    | "std::net::tcp_write" | "std::net::udp_bind" | "std::net::udp_send"
+                    => Some("int".to_string()),
+                    "std::net::tcp_read" => Some("str".to_string()),
+                    "std::net::local_port" => Some("int".to_string()),
+                    "std::net::udp_recv" => Some("map".to_string()),
+                    "std::net::close" | "std::net::set_timeout" => Some("unit".to_string()),
                     "std::core::to_int" | "std::str::len" | "std::str::find" | "std::str::ord"
                     | "std::time::now_ms" | "std::time::now_sec" | "std::math::sqrt"
                     | "std::testing::arena_used"

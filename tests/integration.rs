@@ -5794,3 +5794,63 @@ fn main() {{
     assert_eq!(got, req.len(), "handler should receive the full request (headers + body): {}", resp);
     let _ = child.wait_with_output();
 }
+
+#[test]
+fn udp套接字收发() {
+    let src = temp_file("udp_basic.ru", r#"
+use std::io;
+use std::net;
+
+fn main() {
+    needs { std::io, std::net }
+    let srv = net::udp_bind("127.0.0.1", 0);
+    let port = net::local_port(srv);
+    let cli = net::udp_bind("127.0.0.1", 0);
+    net::set_timeout(srv, 3000);
+    println(str(net::udp_send(cli, "127.0.0.1", port, "ping-udp")));
+    let m = net::udp_recv(srv, 1024);
+    println(m["data"] + " from " + m["host"]);
+    net::close(srv);
+    net::close(cli);
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "udp test failed: {}{}", out, err);
+    assert!(out.contains("8"), "{}", out);
+    assert!(out.contains("ping-udp from 127.0.0.1"), "{}", out);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn tcp_socket级listen_accept_open() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let src = temp_file("tcp_socket_api.ru", &format!(r#"
+use std::io;
+use std::net;
+
+fn main() {{
+    needs {{ std::io, std::net }}
+    let l = net::tcp_listen("127.0.0.1", {});
+    let c = net::tcp_accept(l);
+    let req = net::tcp_read(c, 1024);
+    net::tcp_write(c, "echo:" + req);
+    net::close(c);
+    net::close(l);
+}}
+"#, port));
+    let mut child = Command::new(bin()).current_dir(root())
+        .args(["run", src.to_str().unwrap()])
+        .stdout(std::process::Stdio::piped())
+        .spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(b"hi-socket").unwrap();
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).unwrap();
+    assert_eq!(resp, "echo:hi-socket");
+    let _ = child.wait_with_output();
+}
