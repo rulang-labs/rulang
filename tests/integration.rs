@@ -5705,6 +5705,37 @@ fn 原生种子支持add_remove() {
 }
 
 #[test]
+fn 原生编译器模块展开() {
+    // native 种子（rulang 版编译器）也要能展开多文件 mod（与 Stage 0 一致）
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let dir = root().join(".ruc").join("test").join("native_mod");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("calc.ru"), "pub fn add(a: int, b: int) -> int { return a + b; }\nfn secret() -> int { return 7; }\npub fn with_secret(x: int) -> int { return x + self::secret(); }\n").unwrap();
+    fs::write(dir.join("words.ru"), "pub fn shout(s: str) -> str { return std::str::upper(s) + \"!\"; }\n").unwrap();
+    let main_ru = dir.join("main.ru");
+    fs::write(&main_ru, "use std::io;\nmod calc;\nmod words;\nmod inner {\n    pub fn thrice(x: int) -> int { return x * 3; }\n}\nuse calc::add as plus;\nuse words::shout;\nfn main() {\n    needs { std::io }\n    println(str(plus(1, 2)));\n    println(str(calc::with_secret(1)));\n    println(str(inner::thrice(4)));\n    println(shout(\"hi\"));\n}\n").unwrap();
+
+    let (ok, expected, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
+    assert!(ok, "stage0 run failed: {}{}", expected, err);
+    let out = Command::new(&seed).current_dir(root())
+        .args(["run", main_ru.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "seed run failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "seed run output mismatch");
+
+    // 再经 native 后端编译成可执行文件并运行
+    let exe = dir.join("mod_main.elf");
+    let st = Command::new(&seed).current_dir(root())
+        .args(["build", main_ru.to_str().unwrap(), "-o", exe.to_str().unwrap()]).output().unwrap();
+    assert!(st.status.success(), "seed build failed: {}", String::from_utf8_lossy(&st.stderr));
+    make_executable(&exe);
+    let out = Command::new(&exe).output().unwrap();
+    assert!(out.status.success(), "built mod binary failed");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "built mod output mismatch");
+}
+
+#[test]
 fn 原生种子支持manifest_tree_why() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);

@@ -23,6 +23,8 @@
    `use std::collections;` 可用；path 依赖按包名命名空间化。设计见 `docs/模块系统设计.md`。
    示例工程 `examples/mod_demo/`（mod/use/pub/as 的真实用法）；顺带修复 sema 对 `upper`/`lower`/`trim`/`replace`
    的返回类型推断（此前回落 `any`，导致 `upper(s) + "!"` 被误判成 `int`）。
+   native_compiler / Stage 1 也已移植 `expand_modules`（`em_expand`）；测试 `原生编译器模块展开`
+   （多文件 + 内联 mod + as 别名 + 构造原生 ELF 运行）；native 种子重建 `9de9e2bc…`、stage1 种子 `0537c7d7…`。
 2. **P10-1 剩余**：native_compiler CLI 对齐 —— `self-update`（`build --interface/--lib/--target`、`serve/remote`、`keygen/sign/verify`、`doc`/`explain`/`targets`/`ar`/`spec`/`bindgen`/`manifest`/`tree`/`why`/`add`/`remove`/`fetch`/`update`/`vendor`/`publish`/`yank` 已完成）
 3. **P10-2** 新语义对齐：`.rui` 闭源依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希在 rulang 编译器里重做
 4. **P10-3** 六平台原生种子（windows/macos/linux × x86_64/aarch64）

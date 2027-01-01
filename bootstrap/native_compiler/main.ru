@@ -13003,7 +13003,7 @@ fn mf_load(path: str) -> map {
 fn mf_contains(xs: list, s: str) -> bool {
     var i = 0;
     while i < len(xs) {
-        if str(get(xs, i)) == s { return true; }
+        if get(xs, i) == s { return true; }
         i = i + 1;
     }
     return false;
@@ -13845,6 +13845,463 @@ fn cmd_yank(argv: list) -> unit {
     println("yanked " + name + "@" + version);
 }
 
+// ── `mod` 展开（与 Stage 0 `src/main.rs` 的 expand_modules 对齐）──
+
+fn em_rfind(s: str, sub: str) -> int {
+    let n = len(sub);
+    var i = len(s) - n;
+    while i >= 0 {
+        if slice(s, i, i + n) == sub { return i; }
+        i = i - 1;
+    }
+    return -1;
+}
+
+fn em_is_ident(s: str) -> bool {
+    if s == "" { return false; }
+    let cs = chars(s);
+    var i = 0;
+    while i < len(cs) {
+        let c = str(get(cs, i));
+        let o = ord(c);
+        let ok = (o >= 48 && o <= 57) || (o >= 65 && o <= 90) || (o >= 97 && o <= 122) || c == "_" || o >= 128;
+        if !ok { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn em_is_std_short(name: str) -> bool {
+    if name == "io" || name == "fs" || name == "str" || name == "bytes" || name == "math" { return true; }
+    if name == "rand" || name == "testing" || name == "hash" || name == "encoding" || name == "json" { return true; }
+    if name == "time" || name == "env" || name == "net" || name == "task" || name == "assert" { return true; }
+    if name == "mmio" || name == "option" || name == "result" || name == "atomic" { return true; }
+    if name == "path" || name == "process" || name == "regex" || name == "collections" { return true; }
+    return false;
+}
+
+fn em_parse_mod_head(line: str) -> list {
+    let t = trim(line);
+    if !starts_with(t, "mod ") { return []; }
+    let rest = trim(slice(t, 4, len(t)));
+    if ends_with(rest, ";") {
+        let name = trim(slice(rest, 0, len(rest) - 1));
+        if em_is_ident(name) { return [name, 0]; }
+        return [];
+    }
+    let i = find(rest, "{");
+    if i >= 0 {
+        let name = trim(slice(rest, 0, i));
+        if em_is_ident(name) { return [name, 1]; }
+    }
+    return [];
+}
+
+fn em_is_word_char(c: str) -> bool {
+    let o = ord(c);
+    return (o >= 48 && o <= 57) || (o >= 65 && o <= 90) || (o >= 97 && o <= 122) || c == "_" || c == ":";
+}
+
+fn em_replace_ident_call(line: str, name: str, repl: str) -> str {
+    let cs = chars(line);
+    let ns = chars(name);
+    let n = len(ns);
+    var out = "";
+    var i = 0;
+    while i < len(cs) {
+        var boundary = true;
+        if i > 0 && em_is_word_char(str(get(cs, i - 1))) { boundary = false; }
+        var hit = false;
+        if boundary && i + n < len(cs) {
+            hit = true;
+            var k = 0;
+            while k < n {
+                if str(get(cs, i + k)) != str(get(ns, k)) { hit = false; break; }
+                k = k + 1;
+            }
+            if hit && str(get(cs, i + n)) != "(" { hit = false; }
+        }
+        if hit {
+            out = out + repl;
+            i = i + n;
+            continue;
+        }
+        out = out + str(get(cs, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn em_replace_module_ref(line: str, name: str, repl: str) -> str {
+    let cs = chars(line);
+    let pat = chars(name + "::");
+    let n = len(pat);
+    var out = "";
+    var i = 0;
+    while i < len(cs) {
+        var boundary = true;
+        if i > 0 && em_is_word_char(str(get(cs, i - 1))) { boundary = false; }
+        var hit = false;
+        if boundary && i + n <= len(cs) {
+            hit = true;
+            var k = 0;
+            while k < n {
+                if str(get(cs, i + k)) != str(get(pat, k)) { hit = false; break; }
+                k = k + 1;
+            }
+        }
+        if hit {
+            out = out + repl;
+            i = i + n;
+            continue;
+        }
+        out = out + str(get(cs, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn em_contains(xs: list, s: str) -> bool {
+    var i = 0;
+    while i < len(xs) {
+        if get(xs, i) == s { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn em_fn_names(text: str) -> list {
+    let names = [];
+    let pubs = [];
+    let lines = split(text, "\n");
+    var i = 0;
+    while i < len(lines) {
+        let t = trim(str(get(lines, i)));
+        i = i + 1;
+        var is_pub = false;
+        var rest = t;
+        if starts_with(t, "pub ") {
+            is_pub = true;
+            rest = trim(slice(t, 4, len(t)));
+        }
+        if starts_with(rest, "fn ") {
+            let after = slice(rest, 3, len(rest));
+            let lp = find(after, "(");
+            var nm = after;
+            if lp >= 0 { nm = slice(after, 0, lp); }
+            nm = trim(nm);
+            if nm != "" && !contains(nm, "::") && !em_contains(names, nm) {
+                push(names, nm);
+                if is_pub { push(pubs, nm); }
+            }
+        }
+    }
+    return [names, pubs];
+}
+
+fn em_parent_prefix(prefix: str) -> str {
+    var t = prefix;
+    while ends_with(t, "::") { t = slice(t, 0, len(t) - 2); }
+    let i = em_rfind(t, "::");
+    if i < 0 { return ""; }
+    return slice(t, 0, i + 2);
+}
+
+fn em_trim_start(s: str) -> str {
+    let cs = chars(s);
+    var i = 0;
+    while i < len(cs) {
+        let c = str(get(cs, i));
+        if c == " " || c == "\t" { i = i + 1; } else { break; }
+    }
+    return slice(s, i, len(s));
+}
+
+fn em_mangle(text: str, prefix: str, force_pub: bool) -> map {
+    let info = em_fn_names(text);
+    let names = get(info, 0);
+    var pubs = get(info, 1);
+    if force_pub { pubs = names; }
+    let parent = em_parent_prefix(prefix);
+    var super_target = parent;
+    if parent == "std::" { super_target = ""; }
+    var out = "";
+    let lines = split(text, "\n");
+    var i = 0;
+    while i < len(lines) {
+        let line = str(get(lines, i));
+        i = i + 1;
+        let t = em_trim_start(line);
+        if starts_with(t, "//") || starts_with(t, "use ") {
+            out = out + line + "\n";
+            continue;
+        }
+        var l = line;
+        if starts_with(t, "pub ") {
+            var indent = "";
+            if len(line) > len(t) { indent = slice(line, 0, len(line) - len(t)); }
+            l = indent + trim(slice(t, 4, len(t)));
+        }
+        l = replace(l, "super::", super_target);
+        l = replace(l, "self::", "");
+        var ni = 0;
+        while ni < len(names) {
+            let nm = str(get(names, ni));
+            ni = ni + 1;
+            var mangled = prefix + "__p__" + nm;
+            if em_contains(pubs, nm) { mangled = prefix + nm; }
+            l = em_replace_ident_call(l, nm, mangled);
+        }
+        out = out + l + "\n";
+    }
+    return {"text": out, "pubs": pubs};
+}
+
+fn em_dirname(path: str) -> str {
+    let idx = em_rfind(path, "/");
+    if idx < 0 { return "."; }
+    if idx == 0 { return "/"; }
+    return slice(path, 0, idx);
+}
+
+fn em_take_inline_block(lines: list, start_idx: int) -> list {
+    let first = str(get(lines, start_idx));
+    var depth = 0;
+    var content = "";
+    var idx = start_idx;
+    var start_col = 0;
+    let lp = find(first, "{");
+    if lp >= 0 { start_col = lp + 1; }
+    while true {
+        let s = str(get(lines, idx));
+        var from = 0;
+        if idx == start_idx { from = start_col; }
+        var k = from;
+        while k < len(s) {
+            let ch = slice(s, k, k + 1);
+            if ch == "{" {
+                depth = depth + 1;
+                content = content + ch;
+            } else if ch == "}" {
+                if depth == 0 { return [content, idx]; }
+                depth = depth - 1;
+                content = content + ch;
+            } else {
+                content = content + ch;
+            }
+            k = k + 1;
+        }
+        content = content + "\n";
+        idx = idx + 1;
+        if idx >= len(lines) { break; }
+        start_col = 0;
+    }
+    var e = idx;
+    if e > len(lines) - 1 { e = len(lines) - 1; }
+    return [content, e];
+}
+
+fn em_std_source_dir(entry: str) -> str {
+    var dir = em_dirname(entry);
+    while true {
+        if std::fs::exists(dir + "/std/collections.ru") { return dir + "/std"; }
+        if dir == "." || dir == "/" { break; }
+        let i = em_rfind(dir, "/");
+        if i < 0 { dir = "."; }
+        else if i == 0 { dir = "/"; }
+        else { dir = slice(dir, 0, i); }
+    }
+    if std::fs::exists("std/collections.ru") { return "std"; }
+    return "";
+}
+
+fn em_expand_prefixed(entry: str, src: str, prefix: str) -> str {
+    let base = em_dirname(entry);
+    var prefix_text = "";
+    let body = [];
+    let seen = [];
+    let exports = [];
+    let aliases = [];
+    var has_std_collections = false;
+    let lines = split(src, "\n");
+    let declared = [];
+    var i = 0;
+    while i < len(lines) {
+        let head = em_parse_mod_head(str(get(lines, i)));
+        if len(head) > 0 {
+            let nm = str(get(head, 0));
+            if !em_contains(declared, nm) { push(declared, nm); }
+        }
+        i = i + 1;
+    }
+    let pending_uses = [];
+    i = 0;
+    while i < len(lines) {
+        let line = str(get(lines, i));
+        let head = em_parse_mod_head(line);
+        if len(head) > 0 {
+            let name = str(get(head, 0));
+            let is_block = get(head, 1) == 1;
+            if em_is_std_short(name) {
+                println("error: module name `" + name + "` conflicts with the standard library module `std::" + name + "`; rename the module");
+                exit(1);
+            }
+            if !is_block && em_contains(seen, name) {
+                i = i + 1;
+                continue;
+            }
+            let module_prefix = prefix + name + "::";
+            var text = "";
+            var child_entry = entry;
+            if is_block {
+                let blk = em_take_inline_block(lines, i);
+                text = str(get(blk, 0));
+                i = int(get(blk, 1));
+            } else {
+                let path = base + "/" + name + ".ru";
+                if !std::fs::exists(path) {
+                    println("error: failed to load module `" + name + "` from `" + path + "`");
+                    exit(1);
+                }
+                text = read_file(path);
+                child_entry = path;
+            }
+            let inner = em_expand_prefixed(child_entry, text, module_prefix);
+            let mangled = em_mangle(inner, module_prefix, false);
+            prefix_text = prefix_text + str(get(mangled, "text")) + "\n";
+            push(seen, name);
+            push(exports, {"name": name, "pubs": get(mangled, "pubs")});
+            i = i + 1;
+            continue;
+        }
+        let trimmed = trim(line);
+        if trimmed == "use std::collections;" { has_std_collections = true; }
+        if starts_with(trimmed, "use ") && ends_with(trimmed, ";") {
+            let path0 = trim(slice(trimmed, 4, len(trimmed) - 1));
+            var path = path0;
+            var alias = "";
+            let as_idx = find(path0, " as ");
+            if as_idx >= 0 {
+                path = trim(slice(path0, 0, as_idx));
+                alias = trim(slice(path0, as_idx + 4, len(path0)));
+            }
+            let segs = split(path, "::");
+            if len(segs) == 2 && em_contains(declared, str(get(segs, 0))) {
+                let module = str(get(segs, 0));
+                let sym = str(get(segs, 1));
+                var alias_name = alias;
+                if alias_name == "" { alias_name = sym; }
+                if em_contains(seen, module) {
+                    var known = false;
+                    var ei = 0;
+                    while ei < len(exports) {
+                        let ex = get(exports, ei);
+                        ei = ei + 1;
+                        if str(get(ex, "name")) == module && em_contains(get(ex, "pubs"), sym) { known = true; }
+                    }
+                    if known {
+                        push(aliases, [alias_name, module + "::" + sym]);
+                        i = i + 1;
+                        continue;
+                    }
+                    println("error: `use " + module + "::" + sym + "` refers to a missing or private symbol (only `pub fn` are exported)");
+                    exit(1);
+                }
+                push(pending_uses, [module, sym, alias_name]);
+                i = i + 1;
+                continue;
+            }
+        }
+        push(body, line);
+        i = i + 1;
+    }
+    var pi = 0;
+    while pi < len(pending_uses) {
+        let pu = get(pending_uses, pi);
+        pi = pi + 1;
+        let module = str(get(pu, 0));
+        let sym = str(get(pu, 1));
+        let alias_name = str(get(pu, 2));
+        var known = false;
+        var ei = 0;
+        while ei < len(exports) {
+            let ex = get(exports, ei);
+            ei = ei + 1;
+            if str(get(ex, "name")) == module && em_contains(get(ex, "pubs"), sym) { known = true; }
+        }
+        if known {
+            push(aliases, [alias_name, module + "::" + sym]);
+        } else {
+            println("error: `use " + module + "::" + sym + "` refers to a missing or private symbol (only `pub fn` are exported)");
+            exit(1);
+        }
+    }
+    if has_std_collections && !em_contains(seen, "collections") && prefix == "" {
+        let std_dir = em_std_source_dir(entry);
+        if std_dir != "" {
+            let ctext = read_file(std_dir + "/collections.ru");
+            let mangled = em_mangle(ctext, "std::collections::", false);
+            prefix_text = prefix_text + str(get(mangled, "text")) + "\n";
+        }
+    }
+    // 单符号 import 与本地同名函数冲突时的明确诊断
+    let local_fns = [];
+    var bi = 0;
+    while bi < len(body) {
+        var t = trim(str(get(body, bi)));
+        bi = bi + 1;
+        if starts_with(t, "pub ") { t = trim(slice(t, 4, len(t))); }
+        if starts_with(t, "fn ") {
+            let after = slice(t, 3, len(t));
+            let lp = find(after, "(");
+            var nm = after;
+            if lp >= 0 { nm = slice(after, 0, lp); }
+            nm = trim(nm);
+            if nm != "" { push(local_fns, nm); }
+        }
+    }
+    var ai = 0;
+    while ai < len(aliases) {
+        let al = get(aliases, ai);
+        ai = ai + 1;
+        let sym = str(get(al, 0));
+        let target = str(get(al, 1));
+        if em_contains(local_fns, sym) {
+            println("error: `use " + target + "` imports `" + sym + "`, which conflicts with the local function `" + sym + "`; rename one of them or use `use " + target + " as <alias>;`");
+            exit(1);
+        }
+    }
+    var body_text = "";
+    var li = 0;
+    while li < len(body) {
+        var l = str(get(body, li));
+        li = li + 1;
+        var si = 0;
+        while si < len(seen) {
+            let n = str(get(seen, si));
+            si = si + 1;
+            l = em_replace_module_ref(l, n, prefix + n + "::");
+        }
+        var aj = 0;
+        while aj < len(aliases) {
+            let al = get(aliases, aj);
+            aj = aj + 1;
+            l = em_replace_ident_call(l, str(get(al, 0)), str(get(al, 1)));
+        }
+        body_text = body_text + l + "\n";
+    }
+    if prefix_text == "" && len(aliases) == 0 { return src; }
+    return prefix_text + "\n" + body_text;
+}
+
+fn em_expand(entry: str, src: str) -> str {
+    // 快速路径：没有 mod 声明与 std::collections 导入时原样返回（避免对超大源码做逐行切分）
+    if find(src, "\nmod ") < 0 && !starts_with(src, "mod ") && find(src, "\nuse std::collections;") < 0 && !starts_with(src, "use std::collections;") {
+        return src;
+    }
+    return em_expand_prefixed(entry, src, "");
+}
+
 fn default_native_out_path(in_path: str) -> str {
     var i = len(in_path);
     while i > 0 {
@@ -14144,7 +14601,7 @@ fn bench_directory(dir: str) -> unit {
     i = 0;
     while i < len(files) {
         let path = get(files, i);
-        let src = read_file(path);
+        let src = em_expand(path, read_file(path));
         let toks = tokenize(src);
         let st = make_stage_state(src, toks);
         compile_program(st);
@@ -14189,7 +14646,7 @@ fn serve_compile_text(path: str) -> str {
     if !std::fs::exists(path) {
         return "ERR cannot read `" + path + "`";
     }
-    let src = read_file(path);
+    let src = em_expand(path, read_file(path));
     let fp = fnv1a(src);
     if has(serve_cache, fp) {
         set(serve_state, "hits", get(serve_state, "hits") + 1);
@@ -15017,7 +15474,7 @@ fn run_tests(path: str) -> unit {
     var fi = 0;
     while fi < len(files) {
         let file = get(files, fi);
-        let src = read_file(file);
+        let src = em_expand(file, read_file(file));
         let toks = tokenize(src);
         let st = make_stage_state(src, toks);
         compile_program(st);
@@ -15104,7 +15561,7 @@ fn main() {
         vm_run(program, []);
         return;
     }
-    let src = read_file(in_path);
+    let src = em_expand(in_path, read_file(in_path));
     let toks = tokenize(src);
     let st = make_stage_state(src, toks);
     compile_program(st);
