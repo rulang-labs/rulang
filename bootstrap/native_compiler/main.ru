@@ -9766,7 +9766,14 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
         push(stack, 0);
     } else if name == "keys" || name == "std::core::keys" {
         let c = pop(stack);
-        push(stack, keys(c));
+        let ks = keys(c);
+        let out = [];
+        var ki = 0;
+        while ki < len(ks) {
+            push(out, vm_any(ks[ki]));
+            ki = ki + 1;
+        }
+        push(stack, out);
     } else if name == "some" || name == "option::some" || name == "std::option::some" || name == "ok" || name == "result::ok" || name == "std::result::ok" {
         let v = pop(stack);
         push(stack, [1, v]);

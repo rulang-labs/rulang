@@ -155,7 +155,7 @@
   - 待做：`test`/`serve`/`remote` 子命令与更大范围的内建覆盖。
   - 已完成：解释器补齐 map 字面量（op 30）、`?`/option/result（op 35 + option/result 内建）、index_set（op 22）、push/pop/get/set/keys/has/del 容器内建；`native_x64`/`native_compiler` 新增 any 下标写入助手 `any_set`（-100/-95）与 any 容器内建分派（按标签拆箱/分派）；测试 `原生编译器内嵌解释器容器与option支持`（与 `ruc run` 输出差分；option/`?` 因为 Stage 0 VM 未实现对应内建，用固定期望校验）。
   - 已完成：`any_to_str`（-73/-81）补齐 tag 4/5（list/map）分派，新增 `any_list_str(-101/-96)` 与 `any_map_str(-102/-97)` 通用盒值转字符串助手，原生种子解释器的 `str([1,2])`/`str([true,false])` 与 `ruc run` 输出一致；测试 `原生种子解释器容器显示与VM一致`。
-  - 已知限制：`str(keys(m))` 这类“元素为裸值（list:str）”的列表经 any 动态转字符串仍会把裸元素当盒元素（`keys()` 返回 raw `list:str`，而 any 列表元素是 box），留待统一容器元素表示后处理。
+  - 进行中：解释器 `keys()` 结果用 `vm_any` 装箱，单键用例已与 VM 一致；多键 `str(keys(m))` 仍出现裸元素被当盒元素（原生种子），待下一轮修复。
   - 种子：`bootstrap/seed_py/stage1.rubc` 258666 字节，SHA-256 `658b0c3a…`。
 - [x] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
   - 已完成：仅用 Python 标准库（`python bootstrap/seed_py/verify.py`）完成字节码自举不动点验证（`stage1.rubc` SHA-256 `c0e79f23b7f5fc5707cf0212eca22691814dc61ed346b09dbe5df1ed1ecd21ab`）；`python bootstrap/seed_py/runner.py` 可在无 Rust 环境编译并运行示例；原生种子链 `bootstrap/native_seed/linux-x86_64/ruc` 亦无需 cargo。
