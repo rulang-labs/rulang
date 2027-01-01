@@ -5578,6 +5578,41 @@ fn main() {
 }
 
 #[test]
+fn 原生种子支持manifest_tree_why() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let dir = root().join(".ruc").join("test").join("manifest_proj");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("foo").join("bar")).unwrap();
+    fs::write(dir.join("ru.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"ru0.1\"\nentry = \"main.ru\"\n\n[dependencies]\nfoo = { path = \"foo\" }\n").unwrap();
+    fs::write(dir.join("foo").join("ru.toml"), "[package]\nname = \"foo\"\nversion = \"0.2.0\"\n\n[dependencies]\nbar = { path = \"bar\" }\n").unwrap();
+    fs::write(dir.join("foo").join("bar").join("ru.toml"), "[package]\nname = \"bar\"\nversion = \"0.3.0\"\n").unwrap();
+    let d = dir.to_str().unwrap().replace('\\', "/");
+
+    let cases: Vec<Vec<String>> = vec![
+        vec!["manifest".to_string(), d.clone()],
+        vec!["manifest".to_string(), d.clone(), "--json".to_string()],
+        vec!["tree".to_string(), d.clone()],
+        vec!["why".to_string(), "foo".to_string(), d.clone()],
+        vec!["why".to_string(), "bar".to_string(), d.clone()],
+    ];
+    for args in cases {
+        let out = Command::new(&seed).current_dir(root()).args(&args).output().unwrap();
+        assert!(out.status.success(), "{:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let (ok, expected, err) = run_cli(&refs);
+        assert!(ok, "stage0 failed for {:?}: {}", args, err);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "output mismatch for {:?}", args);
+    }
+
+    let out = Command::new(&seed).current_dir(root())
+        .args(["why", "nope", &d]).output().unwrap();
+    assert!(!out.status.success(), "unknown package must fail");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("not in the dependency graph"), "{}",
+        String::from_utf8_lossy(&out.stdout));
+}
+
+#[test]
 fn 原生种子支持bindgen子命令() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);

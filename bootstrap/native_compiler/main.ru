@@ -675,7 +675,7 @@ fn init_builtins() -> map {
         ["std::fs::read_file", 1, 1], ["std::fs::write_file", 2, 2],
         ["std::fs::read_bytes", 1, 1],
         ["std::fs::write_bytes", 2, 2], ["std::fs::append_file", 2, 2],
-        ["std::fs::exists", 1, 1], ["std::fs::list_dir", 1, 1],
+        ["std::fs::exists", 1, 1], ["std::fs::is_dir", 1, 1], ["std::fs::list_dir", 1, 1],
         ["std::fs::mkdir", 1, 1], ["std::fs::remove", 1, 1],
         ["std::str::len", 1, 1], ["std::str::split", 2, 2], ["std::str::join", 2, 2],
         ["std::str::trim", 1, 1], ["std::str::contains", 2, 2], ["std::str::find", 2, 2],
@@ -743,6 +743,7 @@ fn init_builtins() -> map {
         ["read_file", "std::fs::read_file"], ["write_file", "std::fs::write_file"],
         ["write_bytes", "std::fs::write_bytes"], ["append_file", "std::fs::append_file"],
         ["file_exists", "std::fs::exists"], ["list_dir", "std::fs::list_dir"],
+        ["is_dir", "std::fs::is_dir"],
         ["mkdir", "std::fs::mkdir"], ["remove_file", "std::fs::remove"],
         ["len", "std::str::len"], ["split", "std::str::split"], ["join", "std::str::join"],
         ["trim", "std::str::trim"], ["contains", "std::str::contains"],
@@ -815,7 +816,7 @@ fn builtin_ret_type(name: str) -> str {
         return "int";
     }
     if name == "std::core::to_bool" || name == "std::str::contains"
-        || name == "std::fs::exists" {
+        || name == "std::fs::exists" || name == "std::fs::is_dir" {
         return "bool";
     }
     if name == "std::core::to_i8" { return "i8"; }
@@ -4172,6 +4173,10 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 if c != 1 { panic("file existence check expects one argument"); }
                 take_type(stack, "str");
                 push(stack, "bool");
+            } else if name == "is_dir" || name == "std::fs::is_dir" {
+                if c != 1 { panic("is_dir expects one argument"); }
+                take_type(stack, "str");
+                push(stack, "bool");
             } else if name == "append_file" || name == "std::fs::append_file" {
                 if c != 2 { panic("file append expects two arguments"); }
                 take_type(stack, "str");
@@ -5242,6 +5247,10 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 } else if name == "file_exists" || name == "std::fs::exists" {
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -48);
+                    push(code, 80);
+                } else if name == "is_dir" || name == "std::fs::is_dir" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -105);
                     push(code, 80);
                 } else if name == "append_file" || name == "std::fs::append_file" {
                     emit_bytes(code, [89, 88]);
@@ -9153,6 +9162,25 @@ fn emit_list_dir(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [195]);                                 // ret
 }
 
+// std::fs::is_dir(path)：用 openat(O_DIRECTORY) 判断路径是否为目录（成功返回 1）。
+fn emit_is_dir(code: bytes, relocations: list) -> unit {
+    add_relocation(relocations, emit_branch(code, [232]), -34); // path -> 以零结尾字节串
+    emit_bytes(code, [184, 1, 1, 0, 0]);                        // mov eax, 257 (openat)
+    emit_bytes(code, [191, 156, 255, 255, 255]);                // mov edi, -100 (AT_FDCWD)
+    emit_bytes(code, [186, 0, 0, 9, 0]);                        // mov edx, 0x90000 (O_RDONLY|O_DIRECTORY|O_CLOEXEC)
+    emit_bytes(code, [69, 49, 210]);                            // xor r10d, r10d
+    emit_bytes(code, [15, 5]);                                  // syscall
+    emit_bytes(code, [72, 133, 192]);                           // test rax, rax
+    let not_dir = emit_branch(code, [15, 136]);                 // js not_dir
+    emit_bytes(code, [72, 137, 199]);                           // mov rdi, rax (fd)
+    emit_bytes(code, [184, 3, 0, 0, 0]);                        // mov eax, 3 (close)
+    emit_bytes(code, [15, 5]);                                  // syscall
+    emit_bytes(code, [184, 1, 0, 0, 0]);                        // mov eax, 1
+    emit_bytes(code, [195]);                                    // ret
+    patch_branch(code, not_dir, len(code));
+    emit_bytes(code, [49, 192, 195]);                           // xor eax, eax; ret
+}
+
 // 在堆上构造一个常量字符串对象，结果放入 rax。
 fn emit_json_literal_bytes(code: bytes, relocations: list, text: str) -> unit {
     let n = len(text);
@@ -10294,6 +10322,8 @@ fn nx_compile_program(program: map) -> bytes {
     emit_rand_bytes(code, relocations);
     let list_dir_entry = len(code);
     emit_list_dir(code, relocations);
+    let is_dir_entry = len(code);
+    emit_is_dir(code, relocations);
     let json_parse_entry = len(code);
     emit_json_parse(code, relocations);
     let json_stringify_entry = len(code);
@@ -10470,6 +10500,7 @@ fn nx_compile_program(program: map) -> bytes {
         else if target == -102 { offset = any_map_str_entry; }
         else if target == -103 { offset = upper_entry; }
         else if target == -104 { offset = lower_entry; }
+        else if target == -105 { offset = is_dir_entry; }
         else if target <= -1000 { offset = extern_data_rel + (0 - target - 1000) * 8; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
@@ -12515,32 +12546,32 @@ fn spec_chunks() -> list {
         "    {\"name\": \"abs\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"append_file\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"args\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"assert\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"base64_decode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"base64_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"bool\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"bytes_of\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"chars\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"chr\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"clamp\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"clone\", \"min_args\": 1, \"max_args\": 1},\n",
         "    {\"name\": \"concat\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"contains\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"count\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"cstr\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"cwd\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"del\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"ends_with\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"env_get\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"env_set\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"eprint\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"eprintln\", \"min_args\": 0, \"max_args\": null},\n    {\"name\": \"err\", \"min_args\": 1, \"max_args\": 1},\n",
         "    {\"name\": \"exit\", \"min_args\": 0, \"max_args\": 1},\n    {\"name\": \"file_exists\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"find\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"fnv1a\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"format\", \"min_args\": 1, \"max_args\": null},\n    {\"name\": \"format_local\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"format_utc\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"free\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"gcd\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"get\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"has\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"hex_decode\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"hex_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"http_get\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"http_post\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"i16\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"i32\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"i64\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"i8\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"index_of\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"input\", \"min_args\": 0, \"max_args\": 1},\n    {\"name\": \"insert\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"int\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"is_err\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"is_none\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"is_ok\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"is_some\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"items\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"join\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"json_parse\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"json_stringify\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"keys\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"len\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"lines\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"list_dir\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"list_max\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"list_min\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"lower\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"malloc\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"max\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"merge\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"min\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"mkdir\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"mmio_barrier\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"mmio_read16\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"mmio_read32\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"mmio_read64\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"mmio_read8\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"mmio_write16\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"mmio_write32\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"mmio_write64\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"mmio_write8\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"none\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"now_ms\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"now_sec\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"null_ptr\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"ok\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"ord\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"pad_left\", \"min_args\": 2, \"max_args\": 3},\n    {\"name\": \"pad_right\", \"min_args\": 2, \"max_args\": 3},\n",
-        "    {\"name\": \"panic\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"parse_utc\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"pick\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"pop\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"pow\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"print\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"println\", \"min_args\": 0, \"max_args\": null},\n    {\"name\": \"push\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"rand_bytes\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"rand_int\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"read_file\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"read_line\", \"min_args\": 0, \"max_args\": 0},\n",
-        "    {\"name\": \"remove_at\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"remove_file\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"repeat\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"replace\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"reverse\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"set\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"sha256\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"shuffle\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"sleep_ms\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"slice\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"some\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"sort\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"split\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"split_whitespace\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"sqrt\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"starts_with\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::assert::eq\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::assert::fail\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::assert::that\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::atomic::compare_exchange\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::atomic::fence\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::atomic::fetch_add\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::atomic::load\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::atomic::new\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"std::atomic::store\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::bytes::concat\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::bytes::from_str\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::bytes::get\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::bytes::push\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::bytes::set\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::bytes::slice\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::bytes::to_str\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::clone\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::concat\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::cstr\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::del\", \"min_args\": 2, \"max_args\": 2},\n",
-        "    {\"name\": \"std::core::format\", \"min_args\": 1, \"max_args\": null},\n    {\"name\": \"std::core::free\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::get\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::has\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::index_of\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::insert\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::core::items\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::keys\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::list_max\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::list_min\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::malloc\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::merge\", \"min_args\": 2, \"max_args\": 2},\n",
-        "    {\"name\": \"std::core::null_ptr\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::core::panic\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::pop\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::push\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::remove_at\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::reverse\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::set\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::core::slice\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::core::sort\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::sum\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_bool\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_i16\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"std::core::to_i32\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_i64\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_i8\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_int\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_str\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_u16\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_u32\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_u64\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_u8\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::type_of\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::values\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::base64_decode\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"std::encoding::base64_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::hex_decode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::hex_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::url_decode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::url_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::utf16_decode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::utf16_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::env::all\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::env::cwd\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::env::get\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::env::set\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::fs::append_file\", \"min_args\": 2, \"max_args\": 2},\n",
-        "    {\"name\": \"std::fs::close\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::copy\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::fs::exists\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::list_dir\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::metadata\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::mkdir\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::open\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::fs::read_all\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::read_bytes\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::read_file\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::read_line\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::remove\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"std::fs::rename\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::fs::write\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::fs::write_bytes\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::fs::write_file\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::hash::fnv1a\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::hash::sha256\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::io::args\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::io::eprint\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::io::eprintln\", \"min_args\": 0, \"max_args\": null},\n    {\"name\": \"std::io::exit\", \"min_args\": 0, \"max_args\": 1},\n    {\"name\": \"std::io::input\", \"min_args\": 0, \"max_args\": 1},\n    {\"name\": \"std::io::print\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"std::io::println\", \"min_args\": 0, \"max_args\": null},\n    {\"name\": \"std::io::read_line\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::json::parse\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::json::stringify\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::math::abs\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::math::clamp\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::math::gcd\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::math::max\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::math::min\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::math::pow\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::math::sqrt\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::mmio::barrier\", \"min_args\": 0, \"max_args\": 0},\n",
-        "    {\"name\": \"std::mmio::read16\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::mmio::read32\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::mmio::read64\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::mmio::read8\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::mmio::write16\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::mmio::write32\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::mmio::write64\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::mmio::write8\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::close\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::net::http_get\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::net::http_post\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::local_port\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"std::net::parse_http_header\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::net::set_timeout\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::tcp_accept\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::net::tcp_connect\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::net::tcp_listen\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::tcp_open\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::tcp_read\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::tcp_serve\", \"min_args\": 3, \"max_args\": 4},\n    {\"name\": \"std::net::tcp_write\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::udp_bind\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::udp_recv\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::udp_send\", \"min_args\": 4, \"max_args\": 4},\n",
-        "    {\"name\": \"std::option::is_none\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::option::is_some\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::option::none\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::option::some\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::option::unwrap\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::option::unwrap_or\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::path::basename\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::path::dirname\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::path::extension\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::path::is_absolute\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::path::join\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::path::normalize\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"std::process::read_line\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::process::run\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::process::start\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::process::wait\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::rand::bytes\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::rand::int\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::rand::pick\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::rand::shuffle\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::regex::find\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::regex::find_all\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::regex::is_match\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::regex::replace\", \"min_args\": 3, \"max_args\": 3},\n",
-        "    {\"name\": \"std::result::err\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::result::is_err\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::result::is_ok\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::result::ok\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::result::unwrap\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::result::unwrap_err\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::result::unwrap_or\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::chars\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::chr\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::contains\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::count\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::ends_with\", \"min_args\": 2, \"max_args\": 2},\n",
-        "    {\"name\": \"std::str::find\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::join\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::len\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::lines\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::lower\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::ord\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::pad_left\", \"min_args\": 2, \"max_args\": 3},\n    {\"name\": \"std::str::pad_right\", \"min_args\": 2, \"max_args\": 3},\n    {\"name\": \"std::str::repeat\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::replace\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::str::slice\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::str::split\", \"min_args\": 2, \"max_args\": 2},\n",
-        "    {\"name\": \"std::str::split_whitespace\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::starts_with\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::trim\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::trim_end\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::trim_start\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::upper\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::task::chan\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::task::join\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::task::recv\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::task::send\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::task::spawn\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::task::wait_all\", \"min_args\": 0, \"max_args\": 0},\n",
-        "    {\"name\": \"std::testing::arena_used\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::testing::seed\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::time::format_local\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::time::format_utc\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::time::now_ms\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::time::now_sec\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::time::parse_utc\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::time::sleep_ms\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"str\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"sum\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"task_chan\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"task_join\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"task_recv\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"task_send\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"task_spawn\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"text_of\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"trim\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"trim_end\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"trim_start\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"type_of\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"u16\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"u32\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"u64\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"u8\", \"min_args\": 1, \"max_args\": 1},\n",
-        "    {\"name\": \"unwrap\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"unwrap_err\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"unwrap_or\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"upper\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"url_decode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"url_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"utf16_decode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"utf16_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"values\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"wait_all\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"write_bytes\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"write_file\", \"min_args\": 2, \"max_args\": 2}\n",
-        "  ],\n",
+        "    {\"name\": \"hex_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"http_get\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"http_post\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"i16\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"i32\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"i64\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"i8\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"index_of\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"input\", \"min_args\": 0, \"max_args\": 1},\n    {\"name\": \"insert\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"int\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"is_dir\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"is_err\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"is_none\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"is_ok\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"is_some\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"items\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"join\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"json_parse\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"json_stringify\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"keys\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"len\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"lines\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"list_dir\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"list_max\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"list_min\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"lower\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"malloc\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"max\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"merge\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"min\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"mkdir\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"mmio_barrier\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"mmio_read16\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"mmio_read32\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"mmio_read64\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"mmio_read8\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"mmio_write16\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"mmio_write32\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"mmio_write64\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"mmio_write8\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"none\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"now_ms\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"now_sec\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"null_ptr\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"ok\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"ord\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"pad_left\", \"min_args\": 2, \"max_args\": 3},\n",
+        "    {\"name\": \"pad_right\", \"min_args\": 2, \"max_args\": 3},\n    {\"name\": \"panic\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"parse_utc\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"pick\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"pop\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"pow\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"print\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"println\", \"min_args\": 0, \"max_args\": null},\n    {\"name\": \"push\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"rand_bytes\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"rand_int\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"read_file\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"read_line\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"remove_at\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"remove_file\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"repeat\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"replace\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"reverse\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"set\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"sha256\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"shuffle\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"sleep_ms\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"slice\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"some\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"sort\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"split\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"split_whitespace\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"sqrt\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"starts_with\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::assert::eq\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::assert::fail\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::assert::that\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::atomic::compare_exchange\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::atomic::fence\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::atomic::fetch_add\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::atomic::load\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"std::atomic::new\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::atomic::store\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::bytes::concat\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::bytes::from_str\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::bytes::get\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::bytes::push\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::bytes::set\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::bytes::slice\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::bytes::to_str\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::clone\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::concat\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::cstr\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"std::core::del\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::format\", \"min_args\": 1, \"max_args\": null},\n    {\"name\": \"std::core::free\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::get\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::has\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::index_of\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::insert\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::core::items\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::keys\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::list_max\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::list_min\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::malloc\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"std::core::merge\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::null_ptr\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::core::panic\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::pop\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::push\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::remove_at\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::core::reverse\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::set\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::core::slice\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::core::sort\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::sum\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_bool\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"std::core::to_i16\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_i32\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_i64\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_i8\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_int\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_str\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_u16\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_u32\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_u64\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::to_u8\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::type_of\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::core::values\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"std::encoding::base64_decode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::base64_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::hex_decode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::hex_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::url_decode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::url_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::utf16_decode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::encoding::utf16_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::env::all\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::env::cwd\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::env::get\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::env::set\", \"min_args\": 2, \"max_args\": 2},\n",
+        "    {\"name\": \"std::fs::append_file\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::fs::close\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::copy\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::fs::exists\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::is_dir\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::list_dir\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::metadata\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::mkdir\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::open\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::fs::read_all\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::read_bytes\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::read_file\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"std::fs::read_line\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::remove\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::fs::rename\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::fs::write\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::fs::write_bytes\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::fs::write_file\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::hash::fnv1a\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::hash::sha256\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::io::args\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::io::eprint\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::io::eprintln\", \"min_args\": 0, \"max_args\": null},\n    {\"name\": \"std::io::exit\", \"min_args\": 0, \"max_args\": 1},\n",
+        "    {\"name\": \"std::io::input\", \"min_args\": 0, \"max_args\": 1},\n    {\"name\": \"std::io::print\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::io::println\", \"min_args\": 0, \"max_args\": null},\n    {\"name\": \"std::io::read_line\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::json::parse\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::json::stringify\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::math::abs\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::math::clamp\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::math::gcd\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::math::max\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::math::min\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::math::pow\", \"min_args\": 2, \"max_args\": 2},\n",
+        "    {\"name\": \"std::math::sqrt\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::mmio::barrier\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::mmio::read16\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::mmio::read32\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::mmio::read64\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::mmio::read8\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::mmio::write16\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::mmio::write32\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::mmio::write64\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::mmio::write8\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::close\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::net::http_get\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"std::net::http_post\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::local_port\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::net::parse_http_header\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::net::set_timeout\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::tcp_accept\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::net::tcp_connect\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::net::tcp_listen\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::tcp_open\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::tcp_read\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::tcp_serve\", \"min_args\": 3, \"max_args\": 4},\n    {\"name\": \"std::net::tcp_write\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::udp_bind\", \"min_args\": 2, \"max_args\": 2},\n",
+        "    {\"name\": \"std::net::udp_recv\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::net::udp_send\", \"min_args\": 4, \"max_args\": 4},\n    {\"name\": \"std::option::is_none\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::option::is_some\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::option::none\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::option::some\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::option::unwrap\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::option::unwrap_or\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::path::basename\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::path::dirname\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::path::extension\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::path::is_absolute\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"std::path::join\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::path::normalize\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::process::read_line\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::process::run\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::process::start\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::process::wait\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::rand::bytes\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::rand::int\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::rand::pick\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::rand::shuffle\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::regex::find\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::regex::find_all\", \"min_args\": 2, \"max_args\": 2},\n",
+        "    {\"name\": \"std::regex::is_match\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::regex::replace\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::result::err\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::result::is_err\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::result::is_ok\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::result::ok\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::result::unwrap\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::result::unwrap_err\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::result::unwrap_or\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::chars\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::chr\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::contains\", \"min_args\": 2, \"max_args\": 2},\n",
+        "    {\"name\": \"std::str::count\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::ends_with\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::find\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::join\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::len\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::lines\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::lower\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::ord\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::pad_left\", \"min_args\": 2, \"max_args\": 3},\n    {\"name\": \"std::str::pad_right\", \"min_args\": 2, \"max_args\": 3},\n    {\"name\": \"std::str::repeat\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::replace\", \"min_args\": 3, \"max_args\": 3},\n",
+        "    {\"name\": \"std::str::slice\", \"min_args\": 3, \"max_args\": 3},\n    {\"name\": \"std::str::split\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::split_whitespace\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::starts_with\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::str::trim\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::trim_end\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::trim_start\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::str::upper\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::task::chan\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::task::join\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::task::recv\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::task::send\", \"min_args\": 2, \"max_args\": 2},\n",
+        "    {\"name\": \"std::task::spawn\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"std::task::wait_all\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::testing::arena_used\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::testing::seed\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::time::format_local\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::time::format_utc\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::time::now_ms\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::time::now_sec\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"std::time::parse_utc\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"std::time::sleep_ms\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"str\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"sum\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"task_chan\", \"min_args\": 0, \"max_args\": 0},\n    {\"name\": \"task_join\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"task_recv\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"task_send\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"task_spawn\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"text_of\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"trim\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"trim_end\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"trim_start\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"type_of\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"u16\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"u32\", \"min_args\": 1, \"max_args\": 1},\n",
+        "    {\"name\": \"u64\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"u8\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"unwrap\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"unwrap_err\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"unwrap_or\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"upper\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"url_decode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"url_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"utf16_decode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"utf16_encode\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"values\", \"min_args\": 1, \"max_args\": 1},\n    {\"name\": \"wait_all\", \"min_args\": 0, \"max_args\": 0},\n",
+        "    {\"name\": \"write_bytes\", \"min_args\": 2, \"max_args\": 2},\n    {\"name\": \"write_file\", \"min_args\": 2, \"max_args\": 2}\n  ],\n",
         "  \"host_target\": \"@HOST@\",\n",
         "  \"targets\": [\n    {\"name\": \"windows-x86_64\", \"arch\": \"x86_64\", \"format\": \"PE64\", \"os\": \"windows\", \"ext\": \"exe\", \"aliases\": [\"windows\", \"win\", \"pe\", \"pe64\"], \"rejected\": [\"std::net\", \"std::mmio\"]},\n    {\"name\": \"linux-x86_64\", \"arch\": \"x86_64\", \"format\": \"ELF64\", \"os\": \"linux\", \"ext\": \"out\", \"aliases\": [\"linux\", \"elf\", \"elf64\"], \"rejected\": [\"std::net\", \"std::mmio\"]},\n    {\"name\": \"linux-aarch64\", \"arch\": \"aarch64\", \"format\": \"ELF64\", \"os\": \"linux\", \"ext\": \"out\", \"aliases\": [\"linux-arm64\", \"aarch64-linux\", \"arm64-linux\"], \"rejected\": [\"std::net\", \"std::mmio\"]},\n    {\"name\": \"windows-aarch64\", \"arch\": \"aarch64\", \"format\": \"PE64\", \"os\": \"windows\", \"ext\": \"exe\", \"aliases\": [\"windows-arm64\", \"aarch64-windows\", \"arm64-windows\"], \"rejected\": [\"std::net\", \"std::mmio\"]},\n    {\"name\": \"macos-x86_64\", \"arch\": \"x86_64\", \"format\": \"Mach-O\", \"os\": \"macos\", \"ext\": \"out\", \"aliases\": [\"macos-x64\", \"darwin-x86_64\"], \"rejected\": [\"std::net\", \"std::mmio\"]},\n    {\"name\": \"macos-aarch64\", \"arch\": \"aarch64\", \"format\": \"Mach-O\", \"os\": \"macos\", \"ext\": \"out\", \"aliases\": [\"macos-arm64\", \"darwin-aarch64\", \"darwin-arm64\"], \"rejected\": [\"std::net\", \"std::mmio\"]},\n    {\"name\": \"aarch64-unknown-none\", \"arch\": \"aarch64\", \"format\": \"ELF64\", \"os\": \"none (bare metal)\", \"ext\": \"elf\", \"aliases\": [\"aarch64-none\", \"arm64-none\"], \"rejected\": [\"std::task\", \"std::rand\", \"std::testing\", \"std::fs\", \"std::net\", \"std::env\", \"std::time\"]},\n    {\"name\": \"wasm32-wasi\", \"arch\": \"wasm32\", \"format\": \"wasm\", \"os\": \"wasi\", \"ext\": \"wasm\", \"aliases\": [\"wasm\", \"wasi\", \"wasm32\"], \"rejected\": [\"std::net\", \"std::task\", \"std::mmio\"]}\n  ],\n  \"cpu_levels\": [\n    {\"name\": \"x86-64\", \"arch\": \"x86_64\", \"features\": [\"sse2\"]},\n",
         "    {\"name\": \"x86-64-v2\", \"arch\": \"x86_64\", \"features\": [\"sse2\", \"sse4_2\", \"popcnt\"]},\n    {\"name\": \"x86-64-v3\", \"arch\": \"x86_64\", \"features\": [\"sse2\", \"sse4_2\", \"popcnt\", \"avx\", \"avx2\", \"bmi2\"]},\n    {\"name\": \"armv8-a\", \"arch\": \"aarch64\", \"features\": [\"neon\"]},\n    {\"name\": \"armv8.2-a\", \"arch\": \"aarch64\", \"features\": [\"neon\", \"lse\"]}\n  ],\n  \"diagnostics\": [\n    {\"code\": \"L001\", \"category\": \"lexer\", \"help\": \"block comments can nest at most 64 levels\", \"fix\": \"reduce nesting depth\"},\n    {\"code\": \"L002\", \"category\": \"lexer\", \"help\": \"every `/*` needs a matching `*/`\", \"fix\": \"close the block comment with `*/`\"},\n    {\"code\": \"L003\", \"category\": \"lexer\", \"help\": \"string literals are single-line\", \"fix\": \"use `\\\\n` for a newline\"},\n    {\"code\": \"L004\", \"category\": \"lexer\", \"help\": \"an escape sequence is `\\\\` followed by a character\", \"fix\": \"complete or remove the trailing backslash\"},\n    {\"code\": \"L005\", \"category\": \"lexer\", \"help\": \"Unicode escapes use `\\\\u{hex}`\", \"fix\": \"write `\\\\u{1F600}` style escapes\"},\n    {\"code\": \"L006\", \"category\": \"lexer\", \"help\": \"Unicode escapes use `\\\\u{hex}`\", \"fix\": \"add the closing `}`\"},\n",
@@ -12901,6 +12932,391 @@ fn cmd_bindgen(argv: list) -> unit {
     }
 }
 
+// ── `ruc manifest` / `tree` / `why`：ru.toml 解析与 path 依赖解析（对齐 Stage 0 manifest.rs）──
+
+fn mf_unquote(s: str) -> str {
+    let t = trim(s);
+    if len(t) >= 2 && starts_with(t, "\"") && ends_with(t, "\"") {
+        return slice(t, 1, len(t) - 1);
+    }
+    return t;
+}
+
+fn mf_parse_dep(name: str, val: str) -> map {
+    let dep = {"name": name, "kind": "registry", "version": "*", "path": "", "url": "", "rev": "main", "registry": ""};
+    let v = trim(val);
+    if starts_with(v, "{") {
+        let inner = slice(v, 1, len(v) - 1);
+        let fields = split(inner, ",");
+        var fi = 0;
+        while fi < len(fields) {
+            let f = trim(str(get(fields, fi)));
+            fi = fi + 1;
+            if f == "" { continue; }
+            let eq = find(f, "=");
+            if eq < 0 { continue; }
+            let k = trim(slice(f, 0, eq));
+            let vv = mf_unquote(slice(f, eq + 1, len(f)));
+            if k == "path" { set(dep, "kind", "path"); set(dep, "path", vv); }
+            else if k == "git" { set(dep, "kind", "git"); set(dep, "url", vv); }
+            else if k == "rev" { set(dep, "rev", vv); }
+            else if k == "version" { set(dep, "version", vv); }
+            else if k == "registry" { set(dep, "registry", vv); }
+        }
+    } else {
+        set(dep, "version", mf_unquote(v));
+    }
+    return dep;
+}
+
+fn mf_load(path: str) -> map {
+    let text = read_file(path);
+    let lines = split(text, "\n");
+    var section = "";
+    let pkg = {"name": "", "version": "", "edition": "", "entry": ""};
+    let deps = [];
+    var i = 0;
+    while i < len(lines) {
+        let t = trim(str(get(lines, i)));
+        i = i + 1;
+        if t == "" || starts_with(t, "#") { continue; }
+        if starts_with(t, "[") && ends_with(t, "]") {
+            section = trim(slice(t, 1, len(t) - 1));
+            continue;
+        }
+        let eq = find(t, "=");
+        if eq < 0 { continue; }
+        let key = trim(slice(t, 0, eq));
+        let val = trim(slice(t, eq + 1, len(t)));
+        if section == "package" {
+            set(pkg, key, mf_unquote(val));
+        } else if section == "dependencies" {
+            push(deps, mf_parse_dep(key, val));
+        }
+    }
+    return {"name": get(pkg, "name"), "version": get(pkg, "version"),
+        "edition": get(pkg, "edition"), "entry": get(pkg, "entry"), "deps": deps};
+}
+
+fn mf_contains(xs: list, s: str) -> bool {
+    var i = 0;
+    while i < len(xs) {
+        if str(get(xs, i)) == s { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// 字符串列表按字节序插入排序。
+fn mf_sort_strs(xs: list) -> list {
+    let out = [];
+    var i = 0;
+    while i < len(xs) {
+        let v = str(get(xs, i));
+        i = i + 1;
+        var j = len(out);
+        push(out, v);
+        while j > 0 && str_lt(v, str(get(out, j - 1))) {
+            set(out, j, get(out, j - 1));
+            j = j - 1;
+        }
+        set(out, j, v);
+    }
+    return out;
+}
+
+fn mf_dep_names(deps: list) -> list {
+    let names = [];
+    var i = 0;
+    while i < len(deps) {
+        push(names, str(get(get(deps, i), "name")));
+        i = i + 1;
+    }
+    return mf_sort_strs(names);
+}
+
+fn mf_collect_files(dir: str, out: list) -> unit {
+    let entries = std::fs::list_dir(dir);
+    var i = 0;
+    while i < len(entries) {
+        let name = str(get(entries, i));
+        i = i + 1;
+        if name == ".git" || name == "target" || name == ".ruc" || name == "ru.lock" { continue; }
+        let full = dir + "/" + name;
+        if std::fs::is_dir(full) {
+            mf_collect_files(full, out);
+        } else {
+            push(out, full);
+        }
+    }
+}
+
+/// 包内容哈希：按相对路径排序后依次哈希 `路径\0<len:u64 LE><内容>`。
+fn mf_checksum(dir: str) -> str {
+    let files = [];
+    mf_collect_files(dir, files);
+    let buf = bytes_of("");
+    var i = 0;
+    while i < len(files) {
+        let full = str(get(files, i));
+        let rel = slice(full, len(dir) + 1, len(full));
+        let data = std::fs::read_bytes(full);
+        append_bytes(buf, bytes_of(rel));
+        push(buf, 0);
+        var n = len(data);
+        var k = 0;
+        while k < 8 { push(buf, n % 256); n = n / 256; k = k + 1; }
+        append_bytes(buf, data);
+        i = i + 1;
+    }
+    return hex_of(sha256_bytes(buf));
+}
+
+fn mf_dirname(path: str) -> str {
+    let idx = bg_rfind(path, "/");
+    if idx < 0 { return "."; }
+    if idx == 0 { return "/"; }
+    return slice(path, 0, idx);
+}
+
+fn mf_manifest_path(target: str) -> str {
+    if std::fs::is_dir(target) { return target + "/ru.toml"; }
+    return target;
+}
+
+fn mf_relpath(root: str, dir: str) -> str {
+    var r = root;
+    while len(r) > 1 && ends_with(r, "/") { r = slice(r, 0, len(r) - 1); }
+    var d = dir;
+    while len(d) > 1 && ends_with(d, "/") { d = slice(d, 0, len(d) - 1); }
+    if d == r { return "."; }
+    if starts_with(d, r + "/") { return slice(d, len(r) + 1, len(d)); }
+    if r == "." { return d; }
+    return d;
+}
+
+fn mf_resolve_deps(root_dir: str, parent_dir: str, deps: list, out: list, seen: list, depth: int) -> unit {
+    if depth > 16 {
+        println("error: dependency graph too deep");
+        exit(1);
+    }
+    var i = 0;
+    while i < len(deps) {
+        let d = get(deps, i);
+        i = i + 1;
+        let kind = str(get(d, "kind"));
+        if kind != "path" {
+            println("error: native compiler only supports path dependencies (`" + str(get(d, "name")) + "` is " + kind + ")");
+            exit(1);
+        }
+        let child_dir = parent_dir + "/" + str(get(d, "path"));
+        let child = mf_load(child_dir + "/ru.toml");
+        let source = "path:" + mf_relpath(root_dir, child_dir);
+        if mf_contains(seen, source) { continue; }
+        push(seen, source);
+        push(out, {"name": get(child, "name"), "version": get(child, "version"),
+            "source": source, "checksum": "sha256:" + mf_checksum(child_dir),
+            "deps": mf_dep_names(get(child, "deps"))});
+        mf_resolve_deps(root_dir, child_dir, get(child, "deps"), out, seen, depth + 1);
+    }
+}
+
+fn mf_sort_pkgs(pkgs: list) -> list {
+    let out = [];
+    var i = 0;
+    while i < len(pkgs) {
+        let p = get(pkgs, i);
+        i = i + 1;
+        var j = len(out);
+        push(out, p);
+        while j > 0 {
+            let prev = get(out, j - 1);
+            let an = str(get(p, "name"));
+            let bn = str(get(prev, "name"));
+            var swap = false;
+            if str_lt(an, bn) { swap = true; }
+            else if an == bn && str_lt(str(get(p, "source")), str(get(prev, "source"))) { swap = true; }
+            if !swap { break; }
+            set(out, j, prev);
+            j = j - 1;
+        }
+        set(out, j, p);
+    }
+    return out;
+}
+
+fn mf_resolve(root_dir: str, root: map) -> list {
+    let out = [];
+    let seen = [];
+    push(seen, "path:.");
+    push(out, {"name": get(root, "name"), "version": get(root, "version"),
+        "source": "path:.", "checksum": "sha256:" + mf_checksum(root_dir),
+        "deps": mf_dep_names(get(root, "deps"))});
+    mf_resolve_deps(root_dir, root_dir, get(root, "deps"), out, seen, 1);
+    return mf_sort_pkgs(out);
+}
+
+fn cmd_manifest(argv: list) -> unit {
+    needs { std::io, std::fs }
+    var want_json = false;
+    var target = ".";
+    var i = 1;
+    while i < len(argv) {
+        let a = str(get(argv, i));
+        if a == "--json" { want_json = true; }
+        else if starts_with(a, "-") {
+            println("error: unknown manifest option `" + a + "`");
+            exit(1);
+        } else { target = a; }
+        i = i + 1;
+    }
+    let mpath = mf_manifest_path(target);
+    let root = mf_load(mpath);
+    let dir = mf_dirname(mpath);
+    let pkgs = mf_resolve(dir, root);
+    if want_json {
+        var js = "{\"name\":\"" + ar_json_esc(str(get(root, "name"))) + "\",\"version\":\"" + ar_json_esc(str(get(root, "version"))) + "\",\"edition\":\"" + ar_json_esc(str(get(root, "edition"))) + "\",\"entry\":\"" + ar_json_esc(str(get(root, "entry"))) + "\",\"dependencies\":{";
+        let deps = mf_sort_deps(get(root, "deps"));
+        var di = 0;
+        while di < len(deps) {
+            let d = get(deps, di);
+            if di > 0 { js = js + ","; }
+            let kind = str(get(d, "kind"));
+            js = js + "\"" + ar_json_esc(str(get(d, "name"))) + "\":";
+            if kind == "path" {
+                js = js + "{\"path\":\"" + ar_json_esc(str(get(d, "path"))) + "\"}";
+            } else if kind == "git" {
+                js = js + "{\"git\":\"" + ar_json_esc(str(get(d, "url"))) + "\",\"rev\":\"" + ar_json_esc(str(get(d, "rev"))) + "\"}";
+            } else {
+                let reg = str(get(d, "registry"));
+                js = js + "{\"version\":\"" + ar_json_esc(str(get(d, "version"))) + "\"";
+                if reg != "" { js = js + ",\"registry\":\"" + ar_json_esc(reg) + "\""; }
+                js = js + "}";
+            }
+            di = di + 1;
+        }
+        js = js + "},\"packages\":[";
+        var pi = 0;
+        while pi < len(pkgs) {
+            if pi > 0 { js = js + ","; }
+            let p = get(pkgs, pi);
+            js = js + "{\"name\":\"" + ar_json_esc(str(get(p, "name"))) + "\",\"version\":\"" + ar_json_esc(str(get(p, "version"))) + "\",\"source\":\"" + ar_json_esc(str(get(p, "source"))) + "\",\"checksum\":\"" + ar_json_esc(str(get(p, "checksum"))) + "\"}";
+            pi = pi + 1;
+        }
+        js = js + "]}";
+        println(js);
+        return;
+    }
+    println("name = " + str(get(root, "name")));
+    println("version = " + str(get(root, "version")));
+    if str(get(root, "edition")) != "" { println("edition = " + str(get(root, "edition"))); }
+    if str(get(root, "entry")) != "" { println("entry = " + str(get(root, "entry"))); }
+    let deps2 = mf_sort_deps(get(root, "deps"));
+    var di2 = 0;
+    while di2 < len(deps2) {
+        let d = get(deps2, di2);
+        di2 = di2 + 1;
+        let dm = str(get(d, "name"));
+        let kind = str(get(d, "kind"));
+        if kind == "path" {
+            println("dependency " + dm + " = path " + str(get(d, "path")));
+        } else if kind == "git" {
+            println("dependency " + dm + " = git " + str(get(d, "url")) + " rev " + str(get(d, "rev")));
+        } else {
+            var reg = str(get(d, "registry"));
+            if reg == "" { reg = "default"; }
+            println("dependency " + dm + " = version " + str(get(d, "version")) + " (registry " + reg + ")");
+        }
+    }
+    var pi2 = 0;
+    while pi2 < len(pkgs) {
+        let p = get(pkgs, pi2);
+        println("package " + str(get(p, "name")) + " " + str(get(p, "version")) + " [" + str(get(p, "source")) + "]");
+        pi2 = pi2 + 1;
+    }
+}
+
+fn mf_sort_deps(deps: list) -> list {
+    let out = [];
+    var i = 0;
+    while i < len(deps) {
+        let d = get(deps, i);
+        i = i + 1;
+        var j = len(out);
+        push(out, d);
+        while j > 0 && str_lt(str(get(d, "name")), str(get(get(out, j - 1), "name"))) {
+            set(out, j, get(out, j - 1));
+            j = j - 1;
+        }
+        set(out, j, d);
+    }
+    return out;
+}
+
+fn cmd_tree(argv: list) -> unit {
+    needs { std::io, std::fs }
+    var dir = ".";
+    if len(argv) > 1 { dir = str(get(argv, 1)); }
+    let root = mf_load(dir + "/ru.toml");
+    let pkgs = mf_resolve(dir, root);
+    println(str(get(root, "name")) + " " + str(get(root, "version")) + " [root]");
+    var i = 0;
+    while i < len(pkgs) {
+        let p = get(pkgs, i);
+        i = i + 1;
+        if str(get(p, "source")) == "path:." && str(get(p, "name")) == str(get(root, "name")) { continue; }
+        println("  " + str(get(p, "name")) + " " + str(get(p, "version")) + " [" + str(get(p, "source")) + "]");
+        let deps = get(p, "deps");
+        if len(deps) > 0 { println("    deps: " + join(deps, ", ")); }
+    }
+}
+
+fn cmd_why(argv: list) -> unit {
+    needs { std::io, std::fs }
+    if len(argv) < 2 {
+        println("usage: ruc why <package> [dir]");
+        exit(1);
+    }
+    let want = str(get(argv, 1));
+    var dir = ".";
+    if len(argv) > 2 { dir = str(get(argv, 2)); }
+    let root = mf_load(dir + "/ru.toml");
+    let pkgs = mf_resolve(dir, root);
+    let edges = {};
+    set(edges, str(get(root, "name")), mf_dep_names(get(root, "deps")));
+    var i = 0;
+    while i < len(pkgs) {
+        let p = get(pkgs, i);
+        i = i + 1;
+        set(edges, str(get(p, "name")), get(p, "deps"));
+    }
+    let queue = [];
+    push(queue, {"cur": str(get(root, "name")), "path": str(get(root, "name"))});
+    let visited = [];
+    var qi = 0;
+    while qi < len(queue) {
+        let item = get(queue, qi);
+        qi = qi + 1;
+        let cur = str(get(item, "cur"));
+        if cur == want {
+            println(str(get(item, "path")));
+            return;
+        }
+        if mf_contains(visited, cur) { continue; }
+        push(visited, cur);
+        if has(edges, cur) {
+            let nexts = get(edges, cur);
+            var ni = 0;
+            while ni < len(nexts) {
+                push(queue, {"cur": str(get(nexts, ni)), "path": str(get(item, "path")) + " -> " + str(get(nexts, ni))});
+                ni = ni + 1;
+            }
+        }
+    }
+    println("error: package `" + want + "` is not in the dependency graph");
+    exit(1);
+}
+
 fn default_native_out_path(in_path: str) -> str {
     var i = len(in_path);
     while i > 0 {
@@ -13005,6 +13421,9 @@ fn usage() -> unit {
     println("       ruc ar <file.a> [--json]");
     println("       ruc spec [--json]");
     println("       ruc bindgen <header.h> [-o out.ru] [--json]");
+    println("       ruc manifest [--json] <dir|ru.toml>");
+    println("       ruc tree [dir]");
+    println("       ruc why <package> [dir]");
 }
 
 fn create_project(name: str) -> unit {
@@ -13635,6 +14054,8 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
         push(stack, 0);
     } else if name == "file_exists" || name == "std::fs::exists" {
         push(stack, std::fs::exists(str(pop(stack))));
+    } else if name == "is_dir" || name == "std::fs::is_dir" {
+        push(stack, std::fs::is_dir(str(pop(stack))));
     } else if name == "list_dir" || name == "std::fs::list_dir" {
         push(stack, std::fs::list_dir(str(pop(stack))));
     } else if name == "mkdir" || name == "std::fs::mkdir" {
@@ -14105,6 +14526,9 @@ fn main() {
         if cmd0 == "ar" { cmd_ar(argv); return; }
         if cmd0 == "spec" { cmd_spec(argv); return; }
         if cmd0 == "bindgen" { cmd_bindgen(argv); return; }
+        if cmd0 == "manifest" { cmd_manifest(argv); return; }
+        if cmd0 == "tree" { cmd_tree(argv); return; }
+        if cmd0 == "why" { cmd_why(argv); return; }
     }
     let opts = parse_native_args(argv);
     let mode: str = get(opts, "mode");

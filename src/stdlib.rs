@@ -28,6 +28,7 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::fs::read_bytes", 1, 1),
     ("std::fs::write_bytes", 2, 2),
     ("std::fs::append_file", 2, 2), ("std::fs::exists", 1, 1),
+    ("std::fs::is_dir", 1, 1),
     ("std::fs::list_dir", 1, 1), ("std::fs::mkdir", 1, 1), ("std::fs::remove", 1, 1),
     ("std::fs::rename", 2, 2), ("std::fs::copy", 2, 2), ("std::fs::metadata", 1, 1),
     ("std::fs::open", 2, 2), ("std::fs::read_line", 1, 1), ("std::fs::read_all", 1, 1),
@@ -158,6 +159,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("read_file", "std::fs::read_file"), ("write_file", "std::fs::write_file"),
     ("write_bytes", "std::fs::write_bytes"),
     ("append_file", "std::fs::append_file"), ("file_exists", "std::fs::exists"),
+    ("is_dir", "std::fs::is_dir"),
     ("list_dir", "std::fs::list_dir"), ("mkdir", "std::fs::mkdir"), ("remove_file", "std::fs::remove"),
     ("len", "std::str::len"), ("split", "std::str::split"), ("join", "std::str::join"),
     ("trim", "std::str::trim"), ("contains", "std::str::contains"), ("find", "std::str::find"),
@@ -384,6 +386,7 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             Ok(Value::Int(s.len() as i64))
         }
         "std::fs::exists" => Ok(Value::Bool(Path::new(&a[0].as_str()?).exists())),
+        "std::fs::is_dir" => Ok(Value::Bool(Path::new(&a[0].as_str()?).is_dir())),
         "std::fs::list_dir" => {
             let p = a[0].as_str()?;
             let mut names: Vec<String> = std_fs::read_dir(&p)
