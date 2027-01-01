@@ -292,7 +292,7 @@ impl Bytecode {
         for (pkg, dep) in deps {
             dep.validate().map_err(|e| format!("dependency `{}`: {}", pkg, e))?;
             let rename: Vec<(String, String)> = dep.funcs.iter()
-                .map(|f| (f.name.clone(), format!("std::{}::{}", pkg, f.name)))
+                .map(|f| (f.name.clone(), format!("{}::{}", pkg, f.name)))
                 .collect();
             let mut const_remap: Vec<u32> = Vec::with_capacity(dep.consts.len());
             for c in &dep.consts {
@@ -313,7 +313,7 @@ impl Bytecode {
             }
             for f in &dep.funcs {
                 let mut nf = f.clone();
-                nf.name = format!("std::{}::{}", pkg, f.name);
+                nf.name = format!("{}::{}", pkg, f.name);
                 nf.name_const_idx = const_remap[nf.name_const_idx as usize];
                 for ins in &mut nf.code {
                     match ins.op {

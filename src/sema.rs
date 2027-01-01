@@ -87,7 +87,11 @@ pub fn check_with_externs(
                 ext_modules.insert(pkg.to_string());
             }
         }
-        funcs.insert(key, (0, f.params.clone(), f.ret.clone()));
+        funcs.insert(key.clone(), (0, f.params.clone(), f.ret.clone()));
+        // P9-2：用户闭源包名不是 std 模块，resolve_callee 不再加 std:: 前缀，故同时登记未加前缀的名字。
+        if key != f.name {
+            funcs.insert(f.name.clone(), (0, f.params.clone(), f.ret.clone()));
+        }
     }
 
     // 第一遍：收集 use、全局量、函数签名
