@@ -1781,7 +1781,11 @@ fn scan_needs(st: map) -> list {
                     full = full + "::" + get(get(toks, q), "t");
                     q = q + 1;
                 }
-                push(out, full);
+                if full == "ffi" && q < len(toks) && get(get(toks, q), "k") == 3 {
+                    q = q + 1;
+                } else {
+                    push(out, full);
+                }
                 if q < len(toks) && get(get(toks, q), "k") == 31 {
                     q = q + 1;
                 } else {
@@ -1801,7 +1805,12 @@ fn skip_needs(st: map) -> unit {
     expect_kw(st, "needs");
     expect_op(st, "{");
     while !at_op(st, "}") {
-        parse_path_name(st);
+        if at_kw(st, "ffi") {
+            bump(st);
+            if kind(st) == 3 { bump(st); }
+        } else {
+            parse_path_name(st);
+        }
         if at_op(st, ",") { bump(st); } else { break; }
     }
     expect_op(st, "}");
@@ -2492,6 +2501,80 @@ fn write_integer(out: bytes, value: int, byte_count: int) -> unit {
 }
 
 /// 生成单个只读可执行段，入口位于机器码首字节。
+// 判断名字是否为 extern 声明（外部 C 函数）。
+fn is_extern_func(program: map, name: str) -> bool {
+    if !has(program, "extern_funcs") { return false; }
+    return has(get(program, "extern_funcs"), name);
+}
+
+// extern 函数的返回类型（"unit" 表示无返回值）。
+fn extern_return_kind(program: map, name: str) -> str {
+    if has(program, "sema_funcs") {
+        let sema = get(program, "sema_funcs");
+        if has(sema, name) {
+            let desc = get(sema, name);
+            if has(desc, "ret") {
+                let r = get(desc, "ret");
+                if r == "int" || r == "str" || r == "bool" || r == "bytes" { return r; }
+            }
+        }
+    }
+    return "unit";
+}
+
+// extern 符号占用的 GOT 槽序号（同一名字复用同一槽）。
+let extern_got_names = [];
+let extern_got_index = {};
+
+fn extern_slot(name: str) -> int {
+    if has(extern_got_index, name) { return get(extern_got_index, name); }
+    let idx = len(extern_got_names);
+    push(extern_got_names, name);
+    set(extern_got_index, name, idx);
+    return idx;
+}
+
+// 把 rax 指向的字符串复制为 NUL 结尾的 C 串（堆上分配），结果放回 rax。
+fn emit_cstr_convert(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [76, 139, 0]);                    // mov r8, [rax]（长度）
+    emit_bytes(code, [77, 137, 235]);                  // mov r11, r13
+    emit_bytes(code, [77, 1, 195]);                    // add r11, r8
+    emit_bytes(code, [73, 131, 195, 1]);               // add r11, 1
+    emit_bytes(code, [77, 57, 243]);                   // cmp r11, r14
+    let oom = emit_branch(code, [15, 135]);            // ja fail
+    add_relocation(relocations, oom, -2);
+    emit_bytes(code, [73, 141, 125, 0]);               // lea rdi, [r13]
+    emit_bytes(code, [72, 141, 112, 8]);               // lea rsi, [rax+8]
+    emit_bytes(code, [76, 137, 193]);                  // mov rcx, r8
+    emit_bytes(code, [243, 164]);                      // rep movsb
+    emit_bytes(code, [198, 7, 0]);                     // mov byte [rdi], 0
+    emit_bytes(code, [76, 137, 232]);                  // mov rax, r13
+    emit_bytes(code, [77, 137, 221]);                  // mov r13, r11
+}
+
+// x86-64 SysV 前 6 个整型参数寄存器对应的 pop 指令：rdi, rsi, rdx, rcx, r8, r9。
+fn emit_pop_arg(code: bytes, index: int) -> unit {
+    if index == 0 { emit_bytes(code, [95]); }
+    else if index == 1 { emit_bytes(code, [94]); }
+    else if index == 2 { emit_bytes(code, [90]); }
+    else if index == 3 { emit_bytes(code, [89]); }
+    else if index == 4 { emit_bytes(code, [65, 88]); }
+    else if index == 5 { emit_bytes(code, [65, 89]); }
+    else { panic("extern call supports at most 6 integer registers"); }
+}
+
+// 写一个 56 字节的程序头（p_paddr 与 p_offset 相同）。
+fn write_program_header(out: bytes, ptype: int, flags: int, off: int, vaddr: int, filesz: int, memsz: int, align: int) -> unit {
+    write_integer(out, ptype, 4);
+    write_integer(out, flags, 4);
+    write_integer(out, off, 8);
+    write_integer(out, vaddr, 8);
+    write_integer(out, off, 8);
+    write_integer(out, filesz, 8);
+    write_integer(out, memsz, 8);
+    write_integer(out, align, 8);
+}
+
 fn wrap_elf_image(code: bytes) -> bytes {
     let out = bytes_of("");
     for b in [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0] {
@@ -2520,7 +2603,140 @@ fn wrap_elf_image(code: bytes) -> bytes {
     write_integer(out, 120 + len(code), 8);
     write_integer(out, 4096, 8);
     var i = 0;
-    while i < len(code) { push(out, get(code, i)); i = i + 1; }
+    while i < len(code) {
+        push(out, get(code, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+// 带 extern 符号的动态链接映像：PT_INTERP + 第二段 PT_LOAD（GOT 槽 + .dynstr/.dynsym/.rela/.dynamic）。
+fn wrap_elf_image_dynamic(code: bytes, externs: list) -> bytes {
+    let code_base = 344;
+    let code_len = len(code);
+    let interp = "/lib64/ld-linux-x86-64.so.2";
+    let interp_len = len(interp) + 1;
+    let interp_off = code_base + code_len;
+    var data_off = interp_off + interp_len;
+    while data_off % 16 != 0 { data_off = data_off + 1; }
+    let slot_count = len(externs);
+
+    // 1) GOT 槽（每个 extern 8 字节，动态链接器回填函数地址）
+    let data = bytes_of("");
+    var i = 0;
+    var k = 0;
+    while i < slot_count {
+        k = 0;
+        while k < 8 { push(data, 0); k = k + 1; }
+        i = i + 1;
+    }
+
+    // 2) 动态字符串表
+    let dynstr = bytes_of("");
+    push(dynstr, 0);
+    let libc_pos = len(dynstr);
+    append_bytes(dynstr, bytes_of("libc.so.6"));
+    push(dynstr, 0);
+    let name_pos = [];
+    i = 0;
+    while i < slot_count {
+        push(name_pos, len(dynstr));
+        append_bytes(dynstr, bytes_of(get(externs, i)));
+        push(dynstr, 0);
+        i = i + 1;
+    }
+    let dynstr_off = len(data);
+    append_bytes(data, dynstr);
+
+    // 3) 动态符号表
+    while len(data) % 8 != 0 { push(data, 0); }
+    let dynsym_off = len(data);
+    k = 0;
+    while k < 24 { push(data, 0); k = k + 1; }
+    i = 0;
+    while i < slot_count {
+        write_integer(data, get(name_pos, i), 4);
+        push(data, 18);
+        k = 0;
+        while k < 19 { push(data, 0); k = k + 1; }
+        i = i + 1;
+    }
+    let sym_count = slot_count + 1;
+
+    // 4) 哈希表（占位，仅满足动态链接器结构检查）
+    while len(data) % 8 != 0 { push(data, 0); }
+    let hash_off = len(data);
+    write_integer(data, 1, 4);
+    write_integer(data, sym_count, 4);
+    write_integer(data, 0, 4);
+    i = 0;
+    while i < sym_count { write_integer(data, 0, 4); i = i + 1; }
+
+    // 5) 重定位表：每个 GOT 槽一个 R_X86_64_JUMP_SLOT
+    while len(data) % 8 != 0 { push(data, 0); }
+    let rela_off = len(data);
+    i = 0;
+    while i < slot_count {
+        write_integer(data, data_off + i * 8, 8);
+        write_integer(data, ((i + 1) * 4294967296) + 7, 8);
+        write_integer(data, 0, 8);
+        i = i + 1;
+    }
+    let rela_len = slot_count * 24;
+
+    // 6) 动态段
+    while len(data) % 8 != 0 { push(data, 0); }
+    let dyn_off = len(data);
+    let entries = [
+        [1, libc_pos], [5, data_off + dynstr_off], [6, data_off + dynsym_off],
+        [10, len(dynstr)], [11, 24], [4, data_off + hash_off],
+        [23, data_off + rela_off], [2, rela_len], [20, 7],
+        [7, data_off + rela_off], [8, rela_len], [9, 24],
+        [0x6ffffffb, 1], [0, 0]
+    ];
+    var ei = 0;
+    while ei < len(entries) {
+        let e = get(entries, ei);
+        write_integer(data, get(e, 0), 8);
+        write_integer(data, get(e, 1), 8);
+        ei = ei + 1;
+    }
+    let dyn_len = len(entries) * 16;
+    let data_len = len(data);
+
+    let out = bytes_of("");
+    for b in [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0] { push(out, b); }
+    write_integer(out, 3, 2);
+    write_integer(out, 62, 2);
+    write_integer(out, 1, 4);
+    write_integer(out, code_base, 8);
+    write_integer(out, 64, 8);
+    write_integer(out, 0, 8);
+    write_integer(out, 0, 4);
+    write_integer(out, 64, 2);
+    write_integer(out, 56, 2);
+    write_integer(out, 5, 2);
+    write_integer(out, 0, 2);
+    write_integer(out, 0, 2);
+    write_integer(out, 0, 2);
+
+    var text_filesz = interp_off + interp_len;
+    var text_memsz = text_filesz;
+    while text_memsz % 4096 != 0 { text_memsz = text_memsz + 1; }
+    var data_memsz = data_len;
+    while data_memsz % 4096 != 0 { data_memsz = data_memsz + 1; }
+    write_program_header(out, 6, 4, 64, 64, 280, 280, 8);
+    write_program_header(out, 1, 5, 0, 0, text_filesz, text_memsz, 4096);
+    write_program_header(out, 1, 6, data_off, data_off, data_len, data_memsz, 4096);
+    write_program_header(out, 3, 4, interp_off, interp_off, interp_len, interp_len, 1);
+    write_program_header(out, 2, 6, data_off + dyn_off, data_off + dyn_off, dyn_len, dyn_len, 8);
+
+    i = 0;
+    while i < code_len { push(out, get(code, i)); i = i + 1; }
+    append_bytes(out, bytes_of(interp));
+    push(out, 0);
+    while len(out) < data_off { push(out, 0); }
+    append_bytes(out, data);
     return out;
 }
 
@@ -3604,6 +3820,12 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 if c != 1 { panic("task::recv expects one argument"); }
                 take_type(stack, "int");
                 push(stack, "int");
+            } else if is_extern_func(program, name) {
+                if c > 6 { panic("extern call supports at most 6 arguments"); }
+                var ei = 0;
+                while ei < c { take_type(stack, "any"); ei = ei + 1; }
+                let rk = extern_return_kind(program, name);
+                push(stack, rk);
             } else { panic("integer backend does not support call " + name); }
         }
         else if op == 28 {
@@ -4801,6 +5023,36 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     push(code, 88);
                     add_relocation(relocations, emit_branch(code, [232]), -80);
                     push(code, 80);
+                } else if is_extern_func(program, name) {
+                    // extern "C" 调用：str 实参先转 C 串，再按 SysV 寄存器传参，经 GOT 槽间接调用。
+                    let ext_stack = normalize_stack(get(reachable, str(pc)));
+                    var xi = 0;
+                    while xi < c {
+                        let arg_kind = get(ext_stack, len(ext_stack) - c + xi);
+                        if arg_kind == "str" {
+                            let off = (c - 1 - xi) * 8;
+                            if off < 128 {
+                                emit_bytes(code, [72, 139, 68, 36, off]);
+                                emit_cstr_convert(code, relocations);
+                                emit_bytes(code, [72, 137, 68, 36, off]);
+                            } else {
+                                emit_bytes(code, [72, 139, 132, 36]);
+                                write_integer(code, off, 4);
+                                emit_cstr_convert(code, relocations);
+                                emit_bytes(code, [72, 137, 132, 36]);
+                                write_integer(code, off, 4);
+                            }
+                        }
+                        xi = xi + 1;
+                    }
+                    var ri = c;
+                    while ri > 0 {
+                        ri = ri - 1;
+                        emit_pop_arg(code, ri);
+                    }
+                    let slot = extern_slot(name);
+                    add_relocation(relocations, emit_branch(code, [255, 21]), -1000 - slot);
+                    push(code, 80);
                 } else {
                     let type_stack = normalize_stack(get(reachable, str(pc)));
                     let kind = get(type_stack, len(type_stack) - 1);
@@ -4878,12 +5130,12 @@ fn emit_string_print(code: bytes, newline: bool) -> unit {
 // r13 为堆游标，r14 为堆末地址。字符串布局为长度与 UTF-8 字节。
 fn initialize_heap(code: bytes, relocations: list, global_count: int) -> unit {
     emit_bytes(code, [73, 137, 228]); // 保存进程初始栈
-    emit_bytes(code, [184, 9, 0, 0, 0, 49, 255, 190, 0, 0, 0, 16]);
+    emit_bytes(code, [184, 9, 0, 0, 0, 49, 255, 190, 0, 0, 0, 32]);
     emit_bytes(code, [186, 3, 0, 0, 0, 65, 186, 34, 0, 0, 0]);
     emit_bytes(code, [73, 199, 192, 255, 255, 255, 255, 69, 49, 201, 15, 5]);
     emit_bytes(code, [72, 61, 1, 240, 255, 255]); // mmap 错误范围
     add_relocation(relocations, emit_branch(code, [15, 131]), -2);
-    emit_bytes(code, [73, 137, 197, 77, 141, 181, 0, 0, 0, 16]);
+    emit_bytes(code, [73, 137, 197, 77, 141, 181, 0, 0, 0, 32]);
     emit_bytes(code, [73, 137, 199, 73, 129, 197]); // r15 保存全局槽起点
     write_integer(code, (global_count + 3) * 8, 4);
     emit_bytes(code, [77, 137, 167]); // mov [r15+disp32],r12
@@ -9391,6 +9643,10 @@ fn nx_compile_program(program: map) -> bytes {
     patch_branch(code, fail_lea, len(code));
     var fail_index = 0;
     while fail_index < len(fail_bytes) { push(code, get(fail_bytes, fail_index)); fail_index = fail_index + 1; }
+    let elf_code_base = 344;
+    var elf_data_vaddr = elf_code_base + len(code) + 28;
+    while elf_data_vaddr % 16 != 0 { elf_data_vaddr = elf_data_vaddr + 1; }
+    let extern_data_rel = elf_data_vaddr - elf_code_base;
     i = 0;
     while i < len(relocations) {
         let item = get(relocations, i);
@@ -9475,6 +9731,7 @@ fn nx_compile_program(program: map) -> bytes {
         else if target == -102 { offset = any_map_str_entry; }
         else if target == -103 { offset = upper_entry; }
         else if target == -104 { offset = lower_entry; }
+        else if target <= -1000 { offset = extern_data_rel + (0 - target - 1000) * 8; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
@@ -9489,7 +9746,24 @@ fn nx_compile_program(program: map) -> bytes {
         while j < len(content) { push(code, get(content, j)); j = j + 1; }
         i = i + 1;
     }
-    return wrap_elf_image(code);
+    if len(extern_got_names) > 0 {
+        // 字符串常量追加后代码长度才最终确定：此处按最终长度重算 GOT 槽相对地址。
+        var final_data_vaddr = elf_code_base + len(code) + 28;
+        while final_data_vaddr % 16 != 0 { final_data_vaddr = final_data_vaddr + 1; }
+        let final_data_rel = final_data_vaddr - elf_code_base;
+        i = 0;
+        while i < len(relocations) {
+            let item = get(relocations, i);
+            let target = get(item, 1);
+            if target <= -1000 {
+                patch_branch(code, get(item, 0), final_data_rel + (0 - target - 1000) * 8);
+            }
+            i = i + 1;
+        }
+        return wrap_elf_image_dynamic(code, extern_got_names);
+    }
+    let img_static = wrap_elf_image(code);
+    return img_static;
 }
 
 
@@ -10714,6 +10988,7 @@ fn main() {
     let bc = serialize_bytecode(st);
     let program = decode_program(bc);
     set(program, "sema_funcs", get(st, "sema_funcs"));
+    set(program, "extern_funcs", get(st, "extern_funcs"));
     let image = nx_compile_program(program);
     let out_path: str = get(opts, "out_path");
     write_bytes(out_path, image);

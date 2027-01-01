@@ -1466,3 +1466,38 @@ fn main() {
     assert_eq!(native.stdout, reference.stdout);
     assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "49\n3\n3");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子支持extern调用() {
+    use std::os::unix::fs::PermissionsExt;
+    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.exists() { return; }
+    let _ = fs::set_permissions(&seed, fs::Permissions::from_mode(0o755));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_extern");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    let bin = dir.join("out.bin");
+    fs::write(&src, r#"use std::io;
+
+extern "C" {
+    fn strlen(s: str) -> int;
+    fn atoi(s: str) -> int;
+}
+
+fn main() {
+    needs { std::io, ffi "libc" }
+    unsafe {
+        println(str(strlen("hello")));
+        println(str(atoi("42")));
+    }
+}
+"#).unwrap();
+    let out = Command::new(&seed).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", src.to_str().unwrap(), "-o", bin.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let native = Command::new(&bin).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "5\n42");
+}

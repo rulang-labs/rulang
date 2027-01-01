@@ -2413,12 +2413,12 @@ fn emit_string_print(code: bytes, newline: bool) -> unit {
 // r13 为堆游标，r14 为堆末地址。字符串布局为长度与 UTF-8 字节。
 fn initialize_heap(code: bytes, relocations: list, global_count: int) -> unit {
     emit_bytes(code, [73, 137, 228]); // 保存进程初始栈
-    emit_bytes(code, [184, 9, 0, 0, 0, 49, 255, 190, 0, 0, 0, 16]);
+    emit_bytes(code, [184, 9, 0, 0, 0, 49, 255, 190, 0, 0, 0, 32]);
     emit_bytes(code, [186, 3, 0, 0, 0, 65, 186, 34, 0, 0, 0]);
     emit_bytes(code, [73, 199, 192, 255, 255, 255, 255, 69, 49, 201, 15, 5]);
     emit_bytes(code, [72, 61, 1, 240, 255, 255]); // mmap 错误范围
     add_relocation(relocations, emit_branch(code, [15, 131]), -2);
-    emit_bytes(code, [73, 137, 197, 77, 141, 181, 0, 0, 0, 16]);
+    emit_bytes(code, [73, 137, 197, 77, 141, 181, 0, 0, 0, 32]);
     emit_bytes(code, [73, 137, 199, 73, 129, 197]); // r15 保存全局槽起点
     write_integer(code, (global_count + 3) * 8, 4);
     emit_bytes(code, [77, 137, 167]); // mov [r15+disp32],r12

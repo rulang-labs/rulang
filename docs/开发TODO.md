@@ -110,7 +110,7 @@
 
 ## P3 自举完整化
 
-- [ ] **P3-1 同步语义**：`bootstrap/native_x64/main.ru`、`bootstrap/native_compiler/main.ru` 支持 P1/P2 新语义。
+- [x] **P3-1 同步语义**：`bootstrap/native_x64/main.ru`、`bootstrap/native_compiler/main.ru` 支持 P1/P2 新语义。
   - 已完成：Stage 1 与 native_compiler 的前端支持 `?` 与 option/result（`?` token、`OP_TRY`、option/result 内建表与返回类型、`option`/`result` 类型名与 `std::option`/`std::result` 能力名）；`tests/benchmark/t6.ru`、`t7.ru` 的 Stage 0/Stage 1 字节码逐字节一致（并入 `原生Stage1字节码与Stage0一致` 测试）。
   - 已完成：`native_compiler` 后端支持 `OP_TRY` 与 option/result 运行时（二元组 (tag,payload) 表示、some/none/ok/err/is_*/unwrap*/unwrap_or 代码生成、`?` 提前返回）；重建原生种子 `bootstrap/native_seed/linux-x86_64/ruc` + SHA256SUMS，新增测试 `原生编译器支持问号与option`。
   - 已完成：native_compiler 前端同步所有权 move 检查（`let y = x` / `y = x` / `free(x)` / `task::send` 后使用报 `use of moved value`）与 P2 FFI 前端（`extern "C"` 声明、`unsafe { ... }` 块、`*T` 指针类型、`#[repr(C)]`、`null_ptr`/`cstr`/`malloc`/`free` 内建、unsafe 外调用 extern 报错）；重建原生种子；测试 `原生编译器所有权与FFI前端`。
@@ -137,7 +137,7 @@
   - 已完成（部分）：两个后端补齐 `println`/`print` 多参输出（各实参空格分隔，`println` 末尾换行）、`str(list)`/`str(map)`（列表 `[a, b]`、映射按键排序 `{k: v}`、遍历用排序键）、`now_ms`/`now_sec`/`sleep_ms` 裸别名；修复 `analyze_function` 构造调用实参类型串时多出空元素导致的 `function signature parameter count mismatch`（`let formal_params = [];`）。至此 `examples/` 全部 22 个 `.ru` 文件均可由 `native_compiler` 原生编译且输出与 VM 一致（`algo.ru`、`native_bench.ru`、`native_env_time.ru`、`tests.ru` 均已对照）；测试 `自托管整数后端支持容器显示与多参输出`；重建原生种子（SHA-256 `4605afe8…`）。
   - 已完成：native_x64 补齐 option/result（`some`/`none`/`ok`/`err`/`is_some`/`is_none`/`is_ok`/`is_err`/`unwrap`/`unwrap_err`/`unwrap_or`，二元组表示 + `emit_pair_make` 助手）与 `assert::fail` 别名；此前已含 `json`/`list_dir`/`net`/`env`/`time`/`hash`/`encoding` 等；测试 `自托管整数后端支持option与result`。
   - 已完成：native_x64 任务/通道——分析 `task::spawn` 调用时按被调函数名记录实参类型（`task_param_hints`），预分析未静态调用的函数时据此推断形参类型（此前只能用 `str` 兜底）；移植 `emit_task_run/spawn/chan/send/recv/wait_all/dispatch` 与 6 个内建分支（-98..-104）；测试 `自托管整数后端支持任务与通道`（与 `ruc run-bc` 输出比对）。
-  - 待做：native_compiler 后端的 extern 调用代码生成（GOT/动态链接、PT_INTERP、`.dynsym`/`.rela` 等动态段）。
+  - 已完成：`native_compiler` 后端支持 `extern "C"` 调用——按 `extern_funcs` 识别外部函数并取返回类型；代码生成按 SysV 寄存器 ABI（rdi/rsi/rdx/rcx/r8/r9）传参、`str` 实参经 `emit_cstr_convert` 转 C 串、经 GOT 槽间接调用（`call [rip+disp]`）；新增 `wrap_elf_image_dynamic`（PT_INTERP、PT_PHDR、第二 PT_LOAD、`.dynstr`/`.dynsym`/哈希/`.rela`/`.dynamic`、R_X86_64_JUMP_SLOT）；`skip_needs`/`scan_needs` 接受 `ffi "lib"` 能力声明；堆上限 256MB → 512MB（编译大工程时 arena 不足）；测试 `原生种子支持extern调用`；原生种子 `c71ea4c0…`。P3-1 全部完成。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
   - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。
   - 已完成：`std::testing::seed` 后端 no-op 支持，重建原生种子。
@@ -165,7 +165,7 @@
   - 已完成：解释器补齐 map 字面量（op 30）、`?`/option/result（op 35 + option/result 内建）、index_set（op 22）、push/pop/get/set/keys/has/del 容器内建；`native_x64`/`native_compiler` 新增 any 下标写入助手 `any_set`（-100/-95）与 any 容器内建分派（按标签拆箱/分派）；测试 `原生编译器内嵌解释器容器与option支持`（与 `ruc run` 输出差分；option/`?` 因为 Stage 0 VM 未实现对应内建，用固定期望校验）。
   - 已完成：`any_to_str`（-73/-81）补齐 tag 4/5（list/map）分派，新增 `any_list_str(-101/-96)` 与 `any_map_str(-102/-97)` 通用盒值转字符串助手，原生种子解释器的 `str([1,2])`/`str([true,false])` 与 `ruc run` 输出一致；测试 `原生种子解释器容器显示与VM一致`。
   - 已完成：解释器 `keys()` 结果显式按 any 装箱（先压入一个 any 值绑定元素类型再填充），并在 `native_compiler`/`native_x64` 的下标读/写路径统一拆箱 any 键（映射字面量 op 30 的键不再把盒指针当字符串存）；多键 `str(keys(m))`、`str(m)` 在原生种子 `run` 与 `ruc run` 逐字节一致；测试 `原生种子解释器容器显示与VM一致` 扩展为多键用例；原生种子重建（SHA-256 `e9a60108…`），Stage 1 字节码种子重建（`2a207642…`）。
-  - 种子：`bootstrap/seed_py/stage1.rubc` 304245 字节，SHA-256 `5387240d…`；原生种子 SHA-256 `cd9eb46b…`。
+  - 种子：`bootstrap/seed_py/stage1.rubc` 304245 字节，SHA-256 `5387240d…`；原生种子 SHA-256 `c71ea4c0…`。
 - [x] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
   - 已完成：仅用 Python 标准库（`python bootstrap/seed_py/verify.py`）完成字节码自举不动点验证（`stage1.rubc` SHA-256 `c0e79f23b7f5fc5707cf0212eca22691814dc61ed346b09dbe5df1ed1ecd21ab`）；`python bootstrap/seed_py/runner.py` 可在无 Rust 环境编译并运行示例；原生种子链 `bootstrap/native_seed/linux-x86_64/ruc` 亦无需 cargo。
   - 说明：六平台原生种子发布仍属后续工作（P4-1）。
