@@ -2013,7 +2013,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     add_relocation(relocations, oom, -2);
                     emit_bytes(code, [73, 137, 69, 0]);
                     emit_bytes(code, [73, 141, 125, 8, 72, 137, 230, 72, 137, 193, 243, 164]);
-                    emit_bytes(code, [76, 137, 233, 76, 137, 235, 72, 137, 200]);
+                    emit_bytes(code, [76, 137, 233, 73, 137, 213, 72, 137, 200]);
                     emit_bytes(code, [72, 129, 196, 0, 16, 0, 0]);
                     push(code, 80);
                 } else if name == "env_get" || name == "std::env::get" {

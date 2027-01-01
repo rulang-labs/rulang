@@ -1203,7 +1203,7 @@ fn main() {
     println(str(len(decoded)));
     println(text_of(decoded));
     println(str(now_ms() > 0));
-    println(str(now_sec() > 0));
+    println(str(len(env::cwd()) > 0));
 }
 "#).unwrap();
     let vm = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
