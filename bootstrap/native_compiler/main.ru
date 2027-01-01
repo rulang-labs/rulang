@@ -3912,9 +3912,11 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 let container = get(type_stack, len(type_stack) - 2);
                 let key_kind = get(type_stack, len(type_stack) - 1);
                 emit_bytes(code, [89, 88]);
+                // 动态 any 键在进入具体容器前统一拆箱（int/str 负载），
+                // 否则映射键会把盒指针当成字符串存进去。
+                if key_kind == "any" { emit_any_key_unbox(code, relocations); }
                 if is_map_type(container) { add_relocation(relocations, emit_branch(code, [232]), -15); }
                 else if container == "any" {
-                    if key_kind == "any" { emit_any_key_unbox(code, relocations); }
                     add_relocation(relocations, emit_branch(code, [232]), -99);
                 }
                 else { add_relocation(relocations, emit_branch(code, [232]), -9); }
@@ -3932,14 +3934,14 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     emit_bytes(code, [72, 137, 194]);        // mov rdx, rax
                     emit_bytes(code, [89, 88]);              // pop rcx; pop rax
                 }
+                // dynamic any 键统一拆箱后再写入具体容器。
+                if get(type_stack, len(type_stack) - 2) == "any" { emit_any_key_unbox(code, relocations); }
                 if is_map_type(container) {
                     push(code, 82);
                     add_relocation(relocations, emit_branch(code, [232]), -16);
                     push(code, 88);
                 } else if container == "bytes" { add_relocation(relocations, emit_branch(code, [232]), -21); }
                 else if container == "any" {
-                    let set_key_kind = get(type_stack, len(type_stack) - 2);
-                    if set_key_kind == "any" { emit_any_key_unbox(code, relocations); }
                     add_relocation(relocations, emit_branch(code, [232]), -100);
                 }
                 else { add_relocation(relocations, emit_branch(code, [232]), -10); }
@@ -9767,7 +9769,11 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     } else if name == "keys" || name == "std::core::keys" {
         let c = pop(stack);
         let ks = keys(c);
+        // keys() 的结果必须显式按 any 装箱：先压入一个 any 值再弹出，
+        // 让 out 在首次绑定时就成为 list:any，避免被推断成 list:str 后按裸元素解引用。
         let out = [];
+        push(out, c);
+        pop(out);
         var ki = 0;
         while ki < len(ks) {
             push(out, vm_any(ks[ki]));

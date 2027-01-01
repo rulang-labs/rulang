@@ -2597,7 +2597,11 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     } else if name == "keys" || name == "std::core::keys" {
         let c = pop(stack);
         let ks = keys(c);
+        // keys() 的结果必须显式按 any 装箱：先压入一个 any 值再弹出，
+        // 让 out 在首次绑定时就成为 list:any，避免被推断成 list:str 后按裸元素解引用。
         let out = [];
+        push(out, c);
+        pop(out);
         var ki = 0;
         while ki < len(ks) {
             push(out, vm_any(ks[ki]));

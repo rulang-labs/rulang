@@ -1011,6 +1011,10 @@ fn main() {
     needs { std::io }
     println(str([1, 2]));
     println(str([true, false]));
+    let m = {"a": 1, "b": 2};
+    println(str(keys(m)));
+    println(str(get(keys(m), 0)));
+    println(str(m));
 }
 "#).unwrap();
     let vm = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -1020,5 +1024,5 @@ fn main() {
         .args(["run", src.to_str().unwrap()]).output().unwrap();
     assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
     assert_eq!(native.stdout, vm.stdout);
-    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "[1, 2]\n[true, false]");
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "[1, 2]\n[true, false]\n[a, b]\na\n{a: 1, b: 2}");
 }
