@@ -4500,6 +4500,41 @@ fn 原生编译器aarch64最小后端() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器aarch64后端子集() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.exists() {
+        return;
+    }
+    make_executable(&seed);
+    let dir = root().join(".ruc").join("test").join("a64_subset");
+    fs::create_dir_all(&dir).unwrap();
+    let cases: Vec<(&str, &str, &str)> = vec![
+        ("arith", "use std::io;\nfn main() {\n    needs { std::io }\n    println(1 + 2 * 3);\n    println(10 - 3);\n    println(20 / 4);\n    println(17 % 5);\n    println(0 - 7);\n}\n", "7\n7\n5\n2\n-7\n"),
+        ("locals", "use std::io;\nfn main() {\n    needs { std::io }\n    var a = 5;\n    let b = a + 3;\n    a = b * 2;\n    println(a);\n    println(b);\n}\n", "16\n8\n"),
+        ("branch", "use std::io;\nfn main() {\n    needs { std::io }\n    var i = 0;\n    var hits = 0;\n    while i < 10 {\n        if i % 2 == 0 { hits = hits + 1; }\n        i = i + 1;\n    }\n    if hits == 5 { println(\"even-five\"); } else { println(\"other\"); }\n}\n", "even-five\n"),
+        ("calls", "use std::io;\nfn add(a: int, b: int) -> int { return a + b; }\nfn fib(n: int) -> int { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\nfn main() {\n    needs { std::io }\n    println(add(3, 4));\n    println(fib(10));\n}\n", "7\n55\n"),
+    ];
+    let have_qemu = Command::new("qemu-aarch64").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+    for (name, src, expect) in &cases {
+        let path = dir.join(format!("{}.ru", name));
+        fs::write(&path, src).unwrap();
+        let out = dir.join(format!("{}.a64", name));
+        let res = Command::new(&seed).current_dir(root())
+            .args(["build", path.to_str().unwrap(), "-o", out.to_str().unwrap(), "--target", "linux-aarch64"])
+            .output().unwrap();
+        assert!(res.status.success(), "{}: {}{}", name, String::from_utf8_lossy(&res.stdout), String::from_utf8_lossy(&res.stderr));
+        let bytes = fs::read(&out).unwrap();
+        assert_eq!(u16::from_le_bytes(bytes[18..20].try_into().unwrap()), 183, "{}", name);
+        if have_qemu {
+            let run = Command::new("qemu-aarch64").arg(&out).output().unwrap();
+            assert!(run.status.success(), "{}: {}", name, String::from_utf8_lossy(&run.stderr));
+            assert_eq!(String::from_utf8_lossy(&run.stdout), *expect, "{}", name);
+        }
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn elf节头表含链接段布局() {
     let src = temp_file("elf_sections.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    println(\"sections\");\n}\n");
     let out = root().join(".ruc").join("test").join("elf_sections.bin");

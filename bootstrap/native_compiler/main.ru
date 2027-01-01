@@ -2627,13 +2627,62 @@ fn a64_patch_word(code: bytes, off: int, word: int) -> unit {
     set(code, off + 3, (word / 16777216) % 256);
 }
 
-/// 用 movz/movk 把 32 位值装入寄存器（地址/小整数）。
-fn a64_mov_imm(code: bytes, reg: int, value: int) -> unit {
-    a64_emit(code, 0xD2800000 + (value % 65536) * 32 + reg);
-    let hi = (value / 65536) % 65536;
-    if hi > 0 {
-        a64_emit(code, 0xF2A00000 + hi * 32 + reg);
+/// 用 movz/movk 把任意 64 位值装入寄存器（支持负数）。
+fn a64_mov_imm64(code: bytes, reg: int, value: int) -> unit {
+    var v = value;
+    var c0 = v % 65536;
+    var r0 = (v - c0) / 65536;
+    if c0 < 0 { c0 = c0 + 65536; r0 = r0 - 1; }
+    var c1 = r0 % 65536;
+    var r1 = (r0 - c1) / 65536;
+    if c1 < 0 { c1 = c1 + 65536; r1 = r1 - 1; }
+    var c2 = r1 % 65536;
+    var r2 = (r1 - c2) / 65536;
+    if c2 < 0 { c2 = c2 + 65536; r2 = r2 - 1; }
+    var c3 = r2 % 65536;
+    a64_emit(code, 0xD2800000 + c0 * 32 + reg);
+    if c1 != 0 || c2 != 0 || c3 != 0 {
+        a64_emit(code, 0xF2A00000 + c1 * 32 + reg);
     }
+    if c2 != 0 || c3 != 0 {
+        a64_emit(code, 0xF2C00000 + c2 * 32 + reg);
+    }
+    if c3 != 0 {
+        a64_emit(code, 0xF2E00000 + c3 * 32 + reg);
+    }
+}
+
+/// 把 x0 压入求值栈（机器栈，16 字节一槽）。
+fn a64_push_x0(code: bytes) -> unit {
+    a64_emit(code, 0xD10043FF);        // sub sp, sp, #16
+    a64_emit(code, 0xF90003E0);        // str x0, [sp]
+}
+
+fn a64_pop_x0(code: bytes) -> unit {
+    a64_emit(code, 0xF94003E0);        // ldr x0, [sp]
+    a64_emit(code, 0x910043FF);        // add sp, sp, #16
+}
+
+fn a64_pop_x1(code: bytes) -> unit {
+    a64_emit(code, 0xF94003E1);        // ldr x1, [sp]
+    a64_emit(code, 0x910043FF);
+}
+
+/// ldr x0, [base, #-mag]（LDUR，负偏移）。
+fn a64_ldur_x0(code: bytes, base: int, mag: int) -> unit {
+    let field = (512 - (mag % 512)) % 512;
+    a64_emit(code, 0xF8400000 + field * 4096 + base * 32);
+}
+
+/// str x0, [base, #-mag]（STUR，负偏移）。
+fn a64_stur_x0(code: bytes, base: int, mag: int) -> unit {
+    let field = (512 - (mag % 512)) % 512;
+    a64_emit(code, 0xF8000000 + field * 4096 + base * 32);
+}
+
+/// ldr x0, [base, #off]（正的无符号偏移）。
+fn a64_ldr_pos_x0(code: bytes, base: int, off: int) -> unit {
+    a64_emit(code, 0xF9400000 + (off / 8) * 1024 + base * 32);
 }
 
 /// 把 AArch64 最小后端生成的代码包装成 Linux ELF64（ET_EXEC，基址 0x400000）。
@@ -2673,30 +2722,48 @@ fn wrap_elf_aarch64(code: bytes) -> bytes {
 
 /// 编译最小子集到 AArch64 Linux ELF：`fn main() { println("..."); }`。
 /// 字符串常量放在代码之后，按 [8 字节长度][UTF-8 字节] 布局，指令里的地址在收尾时回填。
-fn a64_compile_program(program: map) -> bytes {
-    let consts = get(program, "consts");
+/// 发射单个函数：帧建立、参数搬运、逐条指令翻译、函数内跳转回填。
+fn a64_emit_function(program: map, fid: int, code: bytes,
+    call_fixups: list, helper_fixups: list, str_fixups: list, newline_patches: list) -> unit {
     let funcs = get(program, "funcs");
-    let entry = get(program, "entry");
-    let f = get(funcs, entry);
+    let consts = get(program, "consts");
+    let f = get(funcs, fid);
     let bytecode = get(f, "code");
-    let code = bytes_of("");
-    let fixups = [];   // [movz_off, movk_off, const_idx]
-    let pc = 0;
+    let nparams = get(f, "params");
+    let nlocals = get(f, "locals");
+    a64_emit(code, 0xA9BF7BFD);                    // stp x29, x30, [sp, #-16]!
+    a64_emit(code, 0x910003FD);                    // mov x29, sp
+    if nlocals > 0 {
+        a64_emit(code, 0xD10003FF + nlocals * 16 * 1024);   // sub sp, sp, #nlocals*16
+    }
+    var pi = 0;
+    while pi < nparams {
+        let disp = 16 + (nparams - 1 - pi) * 16;
+        a64_ldr_pos_x0(code, 29, disp);            // ldr x0, [x29, #disp]
+        a64_stur_x0(code, 29, (pi + 1) * 16);      // str x0, [x29, #-(pi+1)*16]
+        pi = pi + 1;
+    }
+    let address = [];
+    let branches = [];   // [off, target_pc, kind] 0=b 1=cbz 2=cbnz
+    var pc = 0;
     while pc < len(bytecode) / 16 {
+        push(address, len(code));
         let off = pc * 16;
         let op = get(bytecode, off);
+        let a = read_operand(bytecode, off + 2, 2);
         let b = read_operand(bytecode, off + 4, 4);
-        if op == 1 {
+        let c = read_operand(bytecode, off + 8, 4);
+        if op == 0 {
+        } else if op == 1 {                        // PUSH_CONST
             let record = get(consts, b);
             let tag = get(record, "tag");
             if tag == 2 {
                 let p1 = len(code);
-                a64_emit(code, 0xD2800000);        // movz x0, #0（回填字符串地址）
+                a64_emit(code, 0xD2800000);        // movz x0, #0（回填字符串地址|1）
                 let p2 = len(code);
                 a64_emit(code, 0xF2A00000);        // movk x0, #0, lsl 16
-                a64_emit(code, 0xD10043FF);        // sub sp, sp, #16
-                a64_emit(code, 0xF90003E0);        // str x0, [sp]
-                push(fixups, [p1, p2, b]);
+                push(str_fixups, [p1, p2, b]);
+                a64_push_x0(code);
             } else {
                 let v = 0;
                 if tag == 1 {
@@ -2704,55 +2771,250 @@ fn a64_compile_program(program: map) -> bytes {
                 } else {
                     v = get(record, "integer");
                 }
-                a64_mov_imm(code, 0, v);
-                a64_emit(code, 0xD10043FF);
-                a64_emit(code, 0xF90003E0);
+                a64_mov_imm64(code, 0, v * 2);
+                a64_push_x0(code);
             }
-        } else if op == 27 {
+        } else if op == 2 {                        // LOAD
+            a64_ldur_x0(code, 29, (a + 1) * 16);
+            a64_push_x0(code);
+        } else if op == 3 {                        // STORE
+            a64_pop_x0(code);
+            a64_stur_x0(code, 29, (a + 1) * 16);
+        } else if op == 6 {                        // POP
+            a64_emit(code, 0x910043FF);
+        } else if op == 7 {                        // DUP
+            a64_emit(code, 0xF94003E0);            // ldr x0, [sp]
+            a64_push_x0(code);
+        } else if op == 8 || op == 9 || op == 10 || op == 11 || op == 12 {
+            a64_pop_x1(code);
+            a64_pop_x0(code);
+            if op == 8 {
+                a64_emit(code, 0x8B010000);        // add x0, x0, x1
+            } else if op == 9 {
+                a64_emit(code, 0xCB010000);        // sub x0, x0, x1
+            } else if op == 10 {
+                a64_emit(code, 0x9B017C00);        // mul x0, x0, x1
+                a64_emit(code, 0x9341FC00);        // asr x0, x0, #1（去掉标签位）
+            } else if op == 11 {
+                a64_emit(code, 0x9AC10C00);        // sdiv x0, x0, x1
+                a64_emit(code, 0xD37FF800);        // lsl x0, x0, #1
+            } else {
+                a64_emit(code, 0x9AC10C02);        // sdiv x2, x0, x1
+                a64_emit(code, 0x9B018040);        // msub x0, x2, x1, x0
+            }
+            a64_push_x0(code);
+        } else if op == 13 {                       // NEG
+            a64_pop_x0(code);
+            a64_emit(code, 0xCB0003E0);            // neg x0, x0
+            a64_push_x0(code);
+        } else if op >= 14 && op <= 19 {           // EQ NE LT LE GT GE
+            a64_pop_x1(code);
+            a64_pop_x0(code);
+            a64_emit(code, 0xEB01001F);            // cmp x0, x1
+            var cond = 0;
+            if op == 14 { cond = 1; }
+            else if op == 15 { cond = 0; }
+            else if op == 16 { cond = 10; }
+            else if op == 17 { cond = 12; }
+            else if op == 18 { cond = 11; }
+            else { cond = 13; }
+            a64_emit(code, 0x9A9F07E0 + cond * 4096);  // cset x0, 反向条件
+            a64_emit(code, 0xD37FF800);                // lsl x0, x0, #1
+            a64_push_x0(code);
+        } else if op == 20 {                       // NOT
+            a64_pop_x0(code);
+            a64_emit(code, 0xF100001F);            // cmp x0, #0
+            a64_emit(code, 0x9A9F17E0);            // cset x0, eq
+            a64_emit(code, 0xD37FF800);
+            a64_push_x0(code);
+        } else if op == 24 {                       // JMP
+            push(branches, [len(code), b, 0]);
+            a64_emit(code, 0x14000000);
+        } else if op == 25 {                       // JMP_FALSE
+            a64_pop_x0(code);
+            push(branches, [len(code), b, 1]);
+            a64_emit(code, 0xB4000000);
+        } else if op == 26 {                       // JMP_TRUE
+            a64_pop_x0(code);
+            push(branches, [len(code), b, 2]);
+            a64_emit(code, 0xB5000000);
+        } else if op == 27 {                       // CALL
             let name = get(get(consts, b), "text");
             if name == "println" || name == "std::io::println" || name == "print" || name == "std::io::print" {
-                a64_emit(code, 0xF94003E0);        // ldr x0, [sp]
-                a64_emit(code, 0x910043FF);        // add sp, sp, #16
-                a64_emit(code, 0x91002001);        // add x1, x0, #8（缓冲区）
-                a64_emit(code, 0xF9400002);        // ldr x2, [x0]（长度）
-                a64_emit(code, 0xD2800020);        // movz x0, #1（stdout）
-                a64_emit(code, 0xD2800808);        // movz x8, #64（write）
-                a64_emit(code, 0xD4000001);        // svc #0
+                a64_pop_x0(code);
+                a64_emit(code, 0x92400002);        // and x2, x0, #1
+                let cbz_at = len(code);
+                a64_emit(code, 0xB4000002);        // cbz x2, 整数分支（回填）
+                push(helper_fixups, [len(code), 0]);
+                a64_emit(code, 0x94000000);        // bl print_str
+                let b_at = len(code);
+                a64_emit(code, 0x14000000);        // b done（回填）
+                let int_at = len(code);
+                a64_patch_word(code, cbz_at, 0xB4000000 + ((int_at - cbz_at) / 4) * 32 + 2);
+                push(helper_fixups, [len(code), 1]);
+                a64_emit(code, 0x94000000);        // bl print_int
+                let done_at = len(code);
+                a64_patch_word(code, b_at, 0x14000000 + (done_at - b_at) / 4);
                 if name == "println" || name == "std::io::println" {
-                    a64_emit(code, 0xD2800140);    // movz x0, #10（换行）
-                    a64_emit(code, 0xD10043FF);
-                    a64_emit(code, 0xF90003E0);
-                    a64_emit(code, 0x910003E1);    // mov x1, sp
+                    let np1 = len(code);
+                    a64_emit(code, 0xD2800021);    // movz x1, #0（回填换行地址）
+                    let np2 = len(code);
+                    a64_emit(code, 0xF2A00021);    // movk x1, #0, lsl 16
+                    push(newline_patches, [np1, np2]);
                     a64_emit(code, 0xD2800020);    // movz x0, #1
                     a64_emit(code, 0xD2800022);    // movz x2, #1
                     a64_emit(code, 0xD2800808);    // movz x8, #64
-                    a64_emit(code, 0xD4000001);    // svc #0
-                    a64_emit(code, 0x910043FF);    // add sp, sp, #16
+                    a64_emit(code, 0xD4000001);    // svc
                 }
+                a64_emit(code, 0xD10043FF);        // 返回 unit
+                a64_emit(code, 0xF90003FF);
             } else {
-                panic("aarch64 backend: unsupported call `" + name + "`");
+                push(call_fixups, [len(code), name]);
+                a64_emit(code, 0x94000000);        // bl name（回填）
+                if c > 0 {
+                    a64_emit(code, 0x910003FF + c * 16 * 1024);  // add sp, sp, #c*16
+                }
+                a64_push_x0(code);
             }
-        } else if op == 6 {
-            a64_emit(code, 0x910043FF);            // POP：add sp, sp, #16
-        } else if op == 33 {
-            a64_emit(code, 0xD10043FF);            // PUSH_UNIT
-            a64_emit(code, 0xF90003FF);            // str xzr, [sp]
-        } else if op == 28 {
-            a64_emit(code, 0xD2800000);            // RET：exit(0)
-            a64_emit(code, 0xD2800BA8);            // movz x8, #93
-            a64_emit(code, 0xD4000001);            // svc #0
-        } else if op == 0 {
+        } else if op == 28 {                       // RET
+            a64_emit(code, 0xF94003E0);            // ldr x0, [sp]（返回值）
+            a64_emit(code, 0x910003BF);            // mov sp, x29
+            a64_emit(code, 0xA8C17BFD);            // ldp x29, x30, [sp], #16
+            a64_emit(code, 0xD65F03C0);            // ret
+        } else if op == 31 {                       // PUSH_TRUE
+            a64_mov_imm64(code, 0, 2);
+            a64_push_x0(code);
+        } else if op == 32 {                       // PUSH_FALSE
+            a64_emit(code, 0xD2800000);
+            a64_push_x0(code);
+        } else if op == 33 {                       // PUSH_UNIT
+            a64_emit(code, 0xD10043FF);
+            a64_emit(code, 0xF90003FF);
         } else {
             panic("aarch64 backend: unsupported opcode " + str(op));
         }
         pc = pc + 1;
     }
-    // 把字符串常量放到代码之后，并回填地址到 movz/movk。
+    var bi = 0;
+    while bi < len(branches) {
+        let br = get(branches, bi);
+        let boff = get(br, 0);
+        let target_off = get(address, get(br, 1));
+        let delta = (target_off - boff) / 4;
+        let kind = get(br, 2);
+        if kind == 0 {
+            var d = delta;
+            if d < 0 { d = d + 67108864; }
+            a64_patch_word(code, boff, 0x14000000 + d);
+        } else {
+            var d = delta;
+            if d < 0 { d = d + 524288; }
+            if kind == 1 {
+                a64_patch_word(code, boff, 0xB4000000 + d * 32);
+            } else {
+                a64_patch_word(code, boff, 0xB5000000 + d * 32);
+            }
+        }
+        bi = bi + 1;
+    }
+}
+
+fn a64_compile_program(program: map) -> bytes {
+    let funcs = get(program, "funcs");
+    let consts = get(program, "consts");
+    let entry = get(program, "entry");
+    let code = bytes_of("");
+    let func_offsets = {};
+    let call_fixups = [];
+    let helper_fixups = [];
+    let str_fixups = [];
+    let newline_patches = [];
+    // 入口：调用 main 后 exit(0)
+    push(call_fixups, [len(code), "main"]);
+    a64_emit(code, 0x94000000);
+    a64_emit(code, 0xD2800000);            // movz x0, #0
+    a64_emit(code, 0xD2800BA8);            // movz x8, #93（exit）
+    a64_emit(code, 0xD4000001);            // svc
+    // 入口函数先编，其余按源码顺序
+    let order = [];
+    push(order, entry);
+    var fi = 0;
+    while fi < len(funcs) {
+        if fi != entry { push(order, fi); }
+        fi = fi + 1;
+    }
+    var oi = 0;
+    while oi < len(order) {
+        let fid = get(order, oi);
+        set(func_offsets, get(get(funcs, fid), "name"), len(code));
+        a64_emit_function(program, fid, code, call_fixups, helper_fixups, str_fixups, newline_patches);
+        oi = oi + 1;
+    }
+    // 运行时助手：print_str（x0=带标签的字符串）与 print_int（x0=带标签的整数）
+    let helper_str = len(code);
+    a64_emit(code, 0xD1000401);            // sub x1, x0, #1
+    a64_emit(code, 0xF9400022);            // ldr x2, [x1]
+    a64_emit(code, 0x91002021);            // add x1, x1, #8
+    a64_emit(code, 0xD2800020);            // movz x0, #1
+    a64_emit(code, 0xD2800808);            // movz x8, #64
+    a64_emit(code, 0xD4000001);            // svc
+    a64_emit(code, 0xD65F03C0);            // ret
+    let helper_int = len(code);
+    a64_emit(code, 0x9341FC03);            // asr x3, x0, #1
+    a64_emit(code, 0xD100C3FF);            // sub sp, sp, #48
+    a64_emit(code, 0x9100C3E1);            // add x1, sp, #48
+    a64_emit(code, 0xD2800005);            // movz x5, #0（负号标志）
+    a64_emit(code, 0xF100007F);            // cmp x3, #0
+    a64_emit(code, 0x5400006A);            // b.ge .pos
+    a64_emit(code, 0xD2800025);            // movz x5, #1
+    a64_emit(code, 0xCB0303E3);            // neg x3, x3
+    a64_emit(code, 0xD2800144);            // movz x4, #10
+    a64_emit(code, 0x9AC40C66);            // sdiv x6, x3, x4
+    a64_emit(code, 0x9B048CC7);            // msub x7, x6, x4, x3
+    a64_emit(code, 0x9100C0E7);            // add x7, x7, #48
+    a64_emit(code, 0xD1000421);            // sub x1, x1, #1
+    a64_emit(code, 0x39000027);            // strb w7, [x1]
+    a64_emit(code, 0xAA0603E3);            // mov x3, x6
+    a64_emit(code, 0xB5FFFF43);            // cbnz x3, .loop
+    a64_emit(code, 0xB4000085);            // cbz x5, .nosign
+    a64_emit(code, 0xD1000421);            // sub x1, x1, #1
+    a64_emit(code, 0x528005A7);            // movz w7, #45（'-'）
+    a64_emit(code, 0x39000027);            // strb w7, [x1]
+    a64_emit(code, 0x9100C3E2);            // add x2, sp, #48
+    a64_emit(code, 0xCB010042);            // sub x2, x2, x1
+    a64_emit(code, 0xD2800020);            // movz x0, #1
+    a64_emit(code, 0xD2800808);            // movz x8, #64
+    a64_emit(code, 0xD4000001);            // svc
+    a64_emit(code, 0x9100C3FF);            // add sp, sp, #48
+    a64_emit(code, 0xD65F03C0);            // ret
+    // 回填助手调用与函数调用
+    var i = 0;
+    while i < len(helper_fixups) {
+        let hf = get(helper_fixups, i);
+        let off = get(hf, 0);
+        var target = helper_str;
+        if get(hf, 1) == 1 { target = helper_int; }
+        var hd = (target - off) / 4;
+        if hd < 0 { hd = hd + 67108864; }
+        a64_patch_word(code, off, 0x94000000 + hd);
+        i = i + 1;
+    }
+    i = 0;
+    while i < len(call_fixups) {
+        let cf = get(call_fixups, i);
+        let off = get(cf, 0);
+        let target = get(func_offsets, get(cf, 1));
+        var d = (target - off) / 4;
+        if d < 0 { d = d + 67108864; }
+        a64_patch_word(code, off, 0x94000000 + d);
+        i = i + 1;
+    }
+    // 字符串常量放到代码之后（8 字节对齐），并回填带标签的地址
     let data = bytes_of("");
     let data_start = 120 + len(code);
-    var i = 0;
-    while i < len(fixups) {
-        let fx = get(fixups, i);
+    i = 0;
+    while i < len(str_fixups) {
+        let fx = get(str_fixups, i);
         let idx = get(fx, 2);
         let text = get(get(consts, idx), "text");
         let sbytes = bytes_of(text);
@@ -2766,8 +3028,19 @@ fn a64_compile_program(program: map) -> bytes {
             push(data, get(sbytes, j));
             j = j + 1;
         }
-        a64_patch_word(code, get(fx, 0), 0xD2800000 + (addr % 65536) * 32);
-        a64_patch_word(code, get(fx, 1), 0xF2A00000 + ((addr / 65536) % 65536) * 32);
+        let tagged = addr + 1;
+        a64_patch_word(code, get(fx, 0), 0xD2800000 + (tagged % 65536) * 32);
+        a64_patch_word(code, get(fx, 1), 0xF2A00000 + ((tagged / 65536) % 65536) * 32);
+        i = i + 1;
+    }
+    // 换行字节
+    let nl_addr = 0x400000 + data_start + len(data);
+    push(data, 10);
+    i = 0;
+    while i < len(newline_patches) {
+        let np = get(newline_patches, i);
+        a64_patch_word(code, get(np, 0), 0xD2800000 + (nl_addr % 65536) * 32 + 1);
+        a64_patch_word(code, get(np, 1), 0xF2A00000 + ((nl_addr / 65536) % 65536) * 32 + 1);
         i = i + 1;
     }
     var k = 0;
