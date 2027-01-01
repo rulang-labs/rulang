@@ -38,16 +38,73 @@ cargo build --release --offline
   `bootstrap/native_seed/linux-x86_64/ruc`，可以不依赖 Rust 重建自身。
 - `ruc self-host` 验证 Stage 1 编译自身的三代字节码逐字节一致；`ruc self-host --native` 验证原生种子自举不动点。
 
-## 快速开始
+## Hello World
+
+保存为 `hello.ru`：
+
+```ru
+// hello.ru —— 第一个 rulang 程序
+use std::io;
+
+fn main() {
+    needs { std::io }
+    println("Hello, rulang!");
+}
+```
+
+运行：
 
 ```bash
-cargo build --release --offline           # 构建零外部依赖的编译器 ruc
-./target/release/ruc new demo && cd demo  # 新建工程
-../target/release/ruc run main.ru         # 运行
-../target/release/ruc check main.ru       # 静态检查（诊断带错误码）
-../target/release/ruc test examples std   # 运行 #[test]
-../target/release/ruc build --native examples/native_bench.ru -o out.elf   # 原生 AOT
-../target/release/ruc self-host           # 验证自举不动点
+ruc run hello.ru
+# Hello, rulang!
+```
+
+## 简单使用
+
+```ru
+use std::io;
+
+/// 计算 1 到 n 的和
+fn sum_to(n: int) -> int {
+    var total = 0;
+    var i = 1;
+    while i <= n {
+        total = total + i;
+        i = i + 1;
+    }
+    return total;
+}
+
+fn main() {
+    needs { std::io }
+    println("1..=10 = " + str(sum_to(10)));
+}
+
+#[test]
+fn test_sum() {
+    needs { std::io }
+    assert(sum_to(4) == 10);
+}
+```
+
+保存为 `sum.ru` 后：
+
+```bash
+ruc run sum.ru                    # 1..=10 = 55
+ruc check sum.ru                  # 静态检查（诊断带错误码，可加 --json）
+ruc test sum.ru                   # 运行 #[test]
+ruc build sum.ru -o sum.rubc      # 生成字节码
+ruc build --native sum.ru -o sum  # 原生 AOT 可执行文件（零外部工具链）
+./sum
+```
+
+一条命令跑示例与自举检查：
+
+```bash
+ruc new demo && cd demo           # 新建工程（main.ru + ru.toml）
+ruc test examples std             # 跑仓库自带的 #[test]
+ruc bench examples --threads 8    # 并行编译基准
+ruc self-host                     # 验证自举不动点
 ```
 
 ## 特性一瞥
