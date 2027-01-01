@@ -75,6 +75,8 @@ pub struct MachOBuilder {
     identifier: &'static [u8],
     /// extern "C" 符号：(符号名, GOT 槽在 .data 中的偏移)
     pub externs: Vec<(String, usize)>,
+    /// 零初始化区（__bss）长度：只占虚拟内存，不写入文件。
+    pub bss_len: usize,
 }
 
 const LC_LOAD_DYLIB: u32 = 0x0C;
@@ -91,7 +93,7 @@ impl MachOBuilder {
     pub fn with_cpu(cputype: i32, cpusubtype: i32) -> Self {
         Self {
             text: Vec::new(), data: Vec::new(), entry_offset: 0,
-            cputype, cpusubtype, identifier: b"ruc\0", externs: Vec::new(),
+            cputype, cpusubtype, identifier: b"ruc\0", externs: Vec::new(), bss_len: 0,
         }
     }
 
@@ -120,6 +122,14 @@ impl MachOBuilder {
         off
     }
 
+    /// 零初始化区（__bss / S_ZEROFILL）：只占虚拟内存，不写入文件。
+    pub fn add_bss(&mut self, size: usize) -> usize {
+        let base = align_up(self.data.len(), 8);
+        let off = base + align_up(self.bss_len, 8);
+        self.bss_len = align_up(off - base, 8) + size;
+        off
+    }
+
     pub fn build(&self) -> Result<Vec<u8>, String> {
         if CODE_OFF + self.text.len() > TEXT_VSIZE {
             return Err("Mach-O __TEXT segment exceeds virtual capacity".to_string());
@@ -129,15 +139,17 @@ impl MachOBuilder {
         // 虚拟地址仍占满固定容量，__DATA 紧随其后。
         let text_filesize = align_up(CODE_OFF + self.text.len(), PAGE);
         let data_off = text_filesize;
-        let data_vsize = align_up(self.data.len(), PAGE);
+        let data_filesize = align_up(self.data.len(), PAGE);
+        let data_vsize = align_up(self.data.len() + self.bss_len, PAGE);
         let data_vmaddr = TEXT_VMADDR + text_vsize;
-        let sig_off = data_off + data_vsize;
+        let sig_off = data_off + data_filesize;
         let linkedit_vmaddr = data_vmaddr + data_vsize;
+        let has_bss = self.bss_len > 0;
 
         // load commands 布局：4 个 segment + main + dylinker + build_version + code_signature
         let seg_pagezero_size = 72;
         let seg_text_size = 72 + 80;
-        let seg_data_size = 72 + 80;
+        let seg_data_size = 72 + 80 * (if has_bss { 2 } else { 1 });
         let seg_linkedit_size = 72;
         let dylinker_size = align_up(12 + b"/usr/lib/dyld".len() + 1, 4);
         let dylib_size = align_up(24 + DYLIB_NAME.len(), 8);
@@ -174,10 +186,15 @@ impl MachOBuilder {
             S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS);
         p += seg_text_size;
 
-        write_segment(&mut out, p, b"__DATA", data_vmaddr, data_vsize, data_off, data_vsize,
-            VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, 1, 0);
+        write_segment(&mut out, p, b"__DATA", data_vmaddr, data_vsize, data_off, data_filesize,
+            VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, if has_bss { 2 } else { 1 }, 0);
         write_section(&mut out, p + 72, b"__data", b"__DATA",
             data_vmaddr, self.data.len(), data_off, 3, 0);
+        if has_bss {
+            let bss_vmaddr = data_vmaddr + align_up(self.data.len(), 8);
+            write_section(&mut out, p + 72 + 80, b"__bss", b"__DATA",
+                bss_vmaddr, self.bss_len, 0, 3, 0x1);
+        }
         p += seg_data_size;
 
         // 先填 __LINKEDIT 占位（filesize 在签名生成后回填）
@@ -363,6 +380,7 @@ impl Image for MachOBuilder {
     fn align_data(&mut self, align: usize) -> usize { Self::align_data(self, align) }
     fn add_data(&mut self, bytes: &[u8]) -> usize { Self::add_data(self, bytes) }
     fn add_u64_slot(&mut self) -> usize { Self::add_u64_slot(self) }
+    fn add_bss(&mut self, size: usize) -> usize { Self::add_bss(self, size) }
     fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> { Self::add_extern_slot(self, name) }
     fn build(&self) -> Result<Vec<u8>, String> { Self::build(self) }
 }

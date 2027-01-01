@@ -64,6 +64,8 @@ pub struct PeBuilder {
     pub machine: u16,
     /// extern "C" 符号：(符号名, IAT 槽在 .data 中的偏移)
     pub externs: Vec<(String, usize)>,
+    /// 零初始化区（.bss）长度：只占虚拟内存，不写入文件（PE 加载器自动清零）。
+    pub bss_len: usize,
 }
 
 impl PeBuilder {
@@ -72,7 +74,7 @@ impl PeBuilder {
     pub fn for_aarch64() -> Self { Self::for_machine(0xAA64) }
 
     pub fn for_machine(machine: u16) -> Self {
-        let mut b = Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, machine, externs: Vec::new() };
+        let mut b = Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, machine, externs: Vec::new(), bss_len: 0 };
         let mut cur = HINT_OFF;
         let mut kernel_hints = Vec::new();
         for name in IMPORTS {
@@ -156,6 +158,14 @@ impl PeBuilder {
         self.add_data(&0u64.to_le_bytes())
     }
 
+    /// 零初始化区（.bss）：只在虚拟内存中占位，不写入文件（加载器负责清零）。
+    pub fn add_bss(&mut self, size: usize) -> usize {
+        let base = align_up(self.data.len(), 8);
+        let off = base + align_up(self.bss_len, 8);
+        self.bss_len = align_up(off - base, 8) + size;
+        off
+    }
+
     /// extern "C" 的 IAT 槽：槽 + 一个 8 字节空终止项，导入表在 `build()` 时追加。
     pub fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> {
         if let Some((_, off)) = self.externs.iter().find(|(n, _)| n == name) {
@@ -212,7 +222,7 @@ impl PeBuilder {
             import_dir = (DATA_RVA + desc_off, (2 + self.externs.len() + 1) * 20);
         }
         let text_rawsize = align_up(self.text.len(), FILE_ALIGN);
-        let data_vsize = align_up(data.len(), SECTION_ALIGN);
+        let data_vsize = align_up(data.len() + self.bss_len, SECTION_ALIGN);
         let data_rawsize = align_up(data.len(), FILE_ALIGN);
 
         let mut out = Vec::new();
@@ -279,6 +289,7 @@ impl Image for PeBuilder {
     fn align_data(&mut self, align: usize) -> usize { PeBuilder::align_data(self, align) }
     fn add_data(&mut self, bytes: &[u8]) -> usize { PeBuilder::add_data(self, bytes) }
     fn add_u64_slot(&mut self) -> usize { PeBuilder::add_u64_slot(self) }
+    fn add_bss(&mut self, size: usize) -> usize { PeBuilder::add_bss(self, size) }
     fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> { PeBuilder::add_extern_slot(self, name) }
     fn build(&self) -> Result<Vec<u8>, String> { PeBuilder::build(self) }
 }

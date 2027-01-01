@@ -4790,3 +4790,14 @@ fn 闭源库接口变更拒绝旧实现() {
     assert!(!ok, "stale .rubc should be rejected");
     assert!(err.contains("interface abi mismatch"), "expected abi mismatch diagnostic, got: {}", err);
 }
+
+#[test]
+fn 原生PE与MachO体积受bss控制() {
+    for target in ["windows", "macos"] {
+        let out = root().join(".ruc").join("test").join(format!("hello_{}.bin", target));
+        let (ok, _, err) = run_cli(&["build", "--native", "--target", target, "examples/hello.ru", "-o", out.to_str().unwrap()]);
+        assert!(ok, "build for {} failed: {}", target, err);
+        let len = fs::metadata(&out).unwrap().len();
+        assert!(len < 200_000, "{} hello world is {} bytes (bss not honored?)", target, len);
+    }
+}
