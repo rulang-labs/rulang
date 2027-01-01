@@ -40,6 +40,12 @@
 5. **P6-1** 官方包第一梯队：TLS + 增强 HTTP（其余按需）
 6. **P6-2 / P6-3** 文档站、示例工程、3 个真实应用
 
+### 并行主线：去 Rust（P10，Stage 0 退休）
+
+- 目标：仓库长期只维护 rulang 源码；Rust Stage 0 仅作引导材料，对齐后删除。
+- 冷门平台不靠 Rust 兜底，靠 rulang 编译器自己产出的原生种子二进制（见 P10-3）。
+- 顺序：P10-1 CLI 对齐 → P10-2 新语义对齐 → P10-3 六平台种子 → P10-4 测试搬移 → P10-5 引导链收敛 → P10-6 Stage 0 退休。
+
 ### 第四档：长线（内存模型 → OS → 远期）
 
 1. **P1-2 剩余**：arena 之外的长期回收策略（引用计数/逃逸标记/周期清理，择一）
@@ -372,6 +378,27 @@
   - 已完成：官方注册表入口 `manifest::DEFAULT_REGISTRY = "https://rulanglabs.com/registry"`（`~/.ruc/config.toml` 未配置 default 时回落到它，仍可用 `--registry` 覆盖）；注册表索引拉取支持 `https://`（经系统 `curl`），不再因无 TLS 直接拒绝。
   - 测试：单测 `default_registry_is_rulanglabs`；集成测试 `域名站点与默认注册表`（CNAME、落地页链接、Pages 工作流）。
   - 待用户侧：在 Cloudflare DNS 把 `rulanglabs.com` CNAME 指向 `rulang-labs.github.io`，并在 GitHub 仓库 Settings → Pages 选择 GitHub Actions；注册表内容（`index/*.idx` + `store/<sha256>/`）后续按需发布到该路径。
+
+---
+
+## P10 去 Rust：Stage 0 退休（单语言维护）
+
+> 方向：仓库长期只维护 **rulang 源码**；Rust Stage 0 只做“引导材料”，达到对齐后删除。
+> 冷门平台不靠 Rust 兜底，而是靠 **由 rulang 编译器自己产出的原生种子二进制**（种子是产物，不是第二种源码）。
+> 判定标准见 `docs/何时可以移除Rust.md`（B 级：不装 Rust 也能构建/运行/发布；C 级：从公开非 Rust 种子冷启动重建）。
+
+- [ ] **P10-1** Stage 1 / native_compiler CLI 对齐：补齐 Stage 0 现有子命令——`serve`、`remote`、`spec`、`explain`、`doc`、`targets`、`bindgen`、`ar`、`manifest`、`add/remove/tree/why/fetch/update/vendor`、`publish/yank`、`keygen`、`sign`、`verify`、`self-update`、`build --interface/--lib/--native --target`。
+  - 验收：同一组命令在 `ruc`（Rust）与 `bootstrap/native_compiler`（rulang）下参数、退出码、输出一致；用 `tests/self_elf.rs` 风格差分测试逐条覆盖。
+- [ ] **P10-2** 新语义对齐：`#[export]`、`.rui` 接口契约、闭源库依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希、ed25519 签名/验签全部在 rulang 编译器里实现。
+  - 验收：闭源库端到端用例在 rulang 编译器下同样通过（`closure_e2e` 差分）。
+- [ ] **P10-3** 六平台种子：windows/macos/linux × x86_64/aarch64 的原生种子由 rulang 编译器生成并随发布提供（`bootstrap/native_seed/<platform>/ruc` + `SHA256SUMS`），替代 Rust 版兜底。
+  - 验收：每个平台的种子可独立编译自身达到不动点。
+- [ ] **P10-4** 测试搬移：把 `cargo test` 的集成/自举/差分测试转成 `ruc test` 可跑的 rulang 测试或 `bootstrap/` 下的自举自检脚本；CI 增加 “rulang-only” job（无 cargo/rustc）。
+  - 验收：CI 在未安装 Rust 的环境里跑通核心测试集。
+- [ ] **P10-5** 引导链收敛：`bootstrap/seed_py`（Python）与原生种子二选一或都退役，只保留可审计的最小引导入口。
+- [ ] **P10-6** Stage 0 退休：`src/*.rs`、`Cargo.toml` 移入 `archives/stage0-rust/`（或删除）；发布/CI/文档全面改为 rulang 编译器为主。
+
+- 当前缺口（2027-01-02）：`bootstrap/stage1/main.ru` 支持 `build/check/ir/run/run-bc/test/bench/new/self-host`，`bootstrap/native_compiler/main.ru` 增加了 `serve/remote`；其余 CLI 与新语义（interface/lib/sign/verify/self-update 等）仍只在 Rust Stage 0 里。
 
 ---
 
