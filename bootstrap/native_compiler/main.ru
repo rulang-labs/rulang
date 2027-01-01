@@ -2610,6 +2610,174 @@ fn wrap_elf_image(code: bytes) -> bytes {
     return out;
 }
 
+// ── AArch64 最小后端（P4-1 起步）：字符串常量的 println/print ──
+
+fn a64_emit(code: bytes, word: int) -> unit {
+    push(code, word % 256);
+    push(code, (word / 256) % 256);
+    push(code, (word / 65536) % 256);
+    push(code, (word / 16777216) % 256);
+}
+
+/// 原地改写 code 中 off 处的 4 字节指令字。
+fn a64_patch_word(code: bytes, off: int, word: int) -> unit {
+    set(code, off, word % 256);
+    set(code, off + 1, (word / 256) % 256);
+    set(code, off + 2, (word / 65536) % 256);
+    set(code, off + 3, (word / 16777216) % 256);
+}
+
+/// 用 movz/movk 把 32 位值装入寄存器（地址/小整数）。
+fn a64_mov_imm(code: bytes, reg: int, value: int) -> unit {
+    a64_emit(code, 0xD2800000 + (value % 65536) * 32 + reg);
+    let hi = (value / 65536) % 65536;
+    if hi > 0 {
+        a64_emit(code, 0xF2A00000 + hi * 32 + reg);
+    }
+}
+
+/// 把 AArch64 最小后端生成的代码包装成 Linux ELF64（ET_EXEC，基址 0x400000）。
+fn wrap_elf_aarch64(code: bytes) -> bytes {
+    let out = bytes_of("");
+    for b in [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0] {
+        push(out, b);
+    }
+    write_integer(out, 2, 2);          // ET_EXEC
+    write_integer(out, 183, 2);        // EM_AARCH64
+    write_integer(out, 1, 4);
+    write_integer(out, 0x400078, 8);   // 入口 = 0x400000 + 120
+    write_integer(out, 64, 8);         // e_phoff
+    write_integer(out, 0, 8);
+    write_integer(out, 0, 4);
+    write_integer(out, 64, 2);
+    write_integer(out, 56, 2);
+    write_integer(out, 1, 2);          // 1 个程序头
+    write_integer(out, 0, 2);
+    write_integer(out, 0, 2);
+    write_integer(out, 0, 2);
+    write_integer(out, 1, 4);          // PT_LOAD
+    write_integer(out, 5, 4);          // R|X
+    write_integer(out, 0, 8);
+    write_integer(out, 0x400000, 8);
+    write_integer(out, 0x400000, 8);
+    write_integer(out, 120 + len(code), 8);
+    write_integer(out, 120 + len(code), 8);
+    write_integer(out, 4096, 8);
+    var i = 0;
+    while i < len(code) {
+        push(out, get(code, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// 编译最小子集到 AArch64 Linux ELF：`fn main() { println("..."); }`。
+/// 字符串常量放在代码之后，按 [8 字节长度][UTF-8 字节] 布局，指令里的地址在收尾时回填。
+fn a64_compile_program(program: map) -> bytes {
+    let consts = get(program, "consts");
+    let funcs = get(program, "funcs");
+    let entry = get(program, "entry");
+    let f = get(funcs, entry);
+    let bytecode = get(f, "code");
+    let code = bytes_of("");
+    let fixups = [];   // [movz_off, movk_off, const_idx]
+    let pc = 0;
+    while pc < len(bytecode) / 16 {
+        let off = pc * 16;
+        let op = get(bytecode, off);
+        let b = read_operand(bytecode, off + 4, 4);
+        if op == 1 {
+            let record = get(consts, b);
+            let tag = get(record, "tag");
+            if tag == 2 {
+                let p1 = len(code);
+                a64_emit(code, 0xD2800000);        // movz x0, #0（回填字符串地址）
+                let p2 = len(code);
+                a64_emit(code, 0xF2A00000);        // movk x0, #0, lsl 16
+                a64_emit(code, 0xD10043FF);        // sub sp, sp, #16
+                a64_emit(code, 0xF90003E0);        // str x0, [sp]
+                push(fixups, [p1, p2, b]);
+            } else {
+                let v = 0;
+                if tag == 1 {
+                    if get(record, "bool") { v = 1; }
+                } else {
+                    v = get(record, "integer");
+                }
+                a64_mov_imm(code, 0, v);
+                a64_emit(code, 0xD10043FF);
+                a64_emit(code, 0xF90003E0);
+            }
+        } else if op == 27 {
+            let name = get(get(consts, b), "text");
+            if name == "println" || name == "std::io::println" || name == "print" || name == "std::io::print" {
+                a64_emit(code, 0xF94003E0);        // ldr x0, [sp]
+                a64_emit(code, 0x910043FF);        // add sp, sp, #16
+                a64_emit(code, 0x91002001);        // add x1, x0, #8（缓冲区）
+                a64_emit(code, 0xF9400002);        // ldr x2, [x0]（长度）
+                a64_emit(code, 0xD2800020);        // movz x0, #1（stdout）
+                a64_emit(code, 0xD2800808);        // movz x8, #64（write）
+                a64_emit(code, 0xD4000001);        // svc #0
+                if name == "println" || name == "std::io::println" {
+                    a64_emit(code, 0xD2800140);    // movz x0, #10（换行）
+                    a64_emit(code, 0xD10043FF);
+                    a64_emit(code, 0xF90003E0);
+                    a64_emit(code, 0x910003E1);    // mov x1, sp
+                    a64_emit(code, 0xD2800020);    // movz x0, #1
+                    a64_emit(code, 0xD2800022);    // movz x2, #1
+                    a64_emit(code, 0xD2800808);    // movz x8, #64
+                    a64_emit(code, 0xD4000001);    // svc #0
+                    a64_emit(code, 0x910043FF);    // add sp, sp, #16
+                }
+            } else {
+                panic("aarch64 backend: unsupported call `" + name + "`");
+            }
+        } else if op == 6 {
+            a64_emit(code, 0x910043FF);            // POP：add sp, sp, #16
+        } else if op == 33 {
+            a64_emit(code, 0xD10043FF);            // PUSH_UNIT
+            a64_emit(code, 0xF90003FF);            // str xzr, [sp]
+        } else if op == 28 {
+            a64_emit(code, 0xD2800000);            // RET：exit(0)
+            a64_emit(code, 0xD2800BA8);            // movz x8, #93
+            a64_emit(code, 0xD4000001);            // svc #0
+        } else if op == 0 {
+        } else {
+            panic("aarch64 backend: unsupported opcode " + str(op));
+        }
+        pc = pc + 1;
+    }
+    // 把字符串常量放到代码之后，并回填地址到 movz/movk。
+    let data = bytes_of("");
+    let data_start = 120 + len(code);
+    var i = 0;
+    while i < len(fixups) {
+        let fx = get(fixups, i);
+        let idx = get(fx, 2);
+        let text = get(get(consts, idx), "text");
+        let sbytes = bytes_of(text);
+        while (data_start + len(data)) % 8 != 0 {
+            push(data, 0);
+        }
+        let addr = 0x400000 + data_start + len(data);
+        write_integer(data, len(sbytes), 8);
+        var j = 0;
+        while j < len(sbytes) {
+            push(data, get(sbytes, j));
+            j = j + 1;
+        }
+        a64_patch_word(code, get(fx, 0), 0xD2800000 + (addr % 65536) * 32);
+        a64_patch_word(code, get(fx, 1), 0xF2A00000 + ((addr / 65536) % 65536) * 32);
+        i = i + 1;
+    }
+    var k = 0;
+    while k < len(data) {
+        push(code, get(data, k));
+        k = k + 1;
+    }
+    return wrap_elf_aarch64(code);
+}
+
 // 带 extern 符号的动态链接映像：PT_INTERP + 第二段 PT_LOAD（GOT 槽 + .dynstr/.dynsym/.rela/.dynamic）。
 fn wrap_elf_image_dynamic(code: bytes, externs: list) -> bytes {
     let code_base = 344;
@@ -10058,6 +10226,7 @@ fn parse_native_args(argv: list) -> map {
     var out_path = "";
     var ir_json = false;
     var ir_symbols = false;
+    var target_name = "";
     var ai = 1;
     if first == "build" || first == "check" || first == "ir" || first == "new" || first == "bench" || first == "test" || first == "run" || first == "run-bc" {
         mode = first;
@@ -10091,6 +10260,13 @@ fn parse_native_args(argv: list) -> map {
                     exit(1);
                 }
                 out_path = get(argv, ai);
+            } else if a == "--target" {
+                ai = ai + 1;
+                if ai >= len(argv) {
+                    println("error: --target requires a name");
+                    exit(1);
+                }
+                target_name = get(argv, ai);
             } else {
                 println("error: unknown option `" + a + "`");
                 exit(1);
@@ -10099,7 +10275,7 @@ fn parse_native_args(argv: list) -> map {
         }
     }
     return {"mode": mode, "in_path": in_path, "out_path": out_path, "port": 0,
-        "ir_json": ir_json, "ir_symbols": ir_symbols};
+        "ir_json": ir_json, "ir_symbols": ir_symbols, "target": target_name};
 }
 
 // 编译目录下所有 .ru 文件并统计字节码大小与耗时（不递归子目录）。
@@ -11090,7 +11266,15 @@ fn main() {
     let program = decode_program(bc);
     set(program, "sema_funcs", get(st, "sema_funcs"));
     set(program, "extern_funcs", get(st, "extern_funcs"));
-    let image = nx_compile_program(program);
+    var target_name = "";
+    if has(opts, "target") { target_name = get(opts, "target"); }
+    var image = nx_compile_program(program);
+    if target_name == "linux-aarch64" {
+        image = a64_compile_program(program);
+    } else if target_name != "" && target_name != "linux-x86_64" {
+        println("error: unsupported target `" + target_name + "` (supported: linux-x86_64, linux-aarch64)");
+        exit(1);
+    }
     let out_path: str = get(opts, "out_path");
     write_bytes(out_path, image);
     println("built native executable " + out_path + " (" + str(len(image)) + " bytes)");

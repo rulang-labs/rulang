@@ -4477,6 +4477,29 @@ fn 裸机抢占式任务上下文切换() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生编译器aarch64最小后端() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.exists() {
+        return;
+    }
+    make_executable(&seed);
+    let out = root().join(".ruc").join("test").join("aarch64_hello");
+    let res = Command::new(&seed).current_dir(root())
+        .args(["build", "examples/aarch64_hello.ru", "-o", out.to_str().unwrap(), "--target", "linux-aarch64"])
+        .output().unwrap();
+    assert!(res.status.success(), "{}{}", String::from_utf8_lossy(&res.stdout), String::from_utf8_lossy(&res.stderr));
+    let bytes = fs::read(&out).unwrap();
+    assert_eq!(&bytes[..4], &[0x7f, b'E', b'L', b'F']);
+    assert_eq!(u16::from_le_bytes(bytes[18..20].try_into().unwrap()), 183, "expected AArch64 ELF");
+    if Command::new("qemu-aarch64").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        let run = Command::new("qemu-aarch64").arg(&out).output().unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "Hello from rulang aarch64 backend!\n");
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn elf节头表含链接段布局() {
     let src = temp_file("elf_sections.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    println(\"sections\");\n}\n");
     let out = root().join(".ruc").join("test").join("elf_sections.bin");

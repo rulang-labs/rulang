@@ -107,10 +107,13 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install QEMU
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm qemu-user
 
       - name: Build Rust compiler
         run: cargo build --offline
+
+      - name: AArch64 最小后端回归
+        run: cargo test --offline --test integration 原生编译器aarch64最小后端
 
       - name: Build AArch64 bare-metal UART example
         shell: bash

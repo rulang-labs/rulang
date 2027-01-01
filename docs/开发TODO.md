@@ -180,6 +180,8 @@
   - 已完成（部分）：`--cpu <level>` 目标 CPU 特性级别（`src/cpu.rs`：x86-64/x86-64-v2/x86-64-v3、armv8-a/armv8.2-a），`ruc targets` 列出；测试 `cpu特性级别选项`。
   - 已完成（部分）：`ruc spec --json` 与 `ruc targets --json` 输出 `cpu_levels`（测试 `规格与目标JSON包含cpu级别`）；
   - 已完成（部分）：x64 编码器 peephole——小立即数用 7 字节 `mov r64, imm32`（符号扩展）替代 10 字节 movabs（`src/x64.rs`，单测 `small_immediate_uses_imm32_form`）。
+  - 已完成（部分）：`native_compiler --target linux-aarch64` 最小后端起步——纯 rulang 生成 AArch64 机器码与静态 ELF64（ET_EXEC，基址 0x400000，入口 0x400078），支持字符串常量 `println`/`print`（`svc #0` write=64、退出 93）；新增 `examples/aarch64_hello.ru`，测试 `原生编译器aarch64最小后端`（CI `embedded-qemu` job 安装 qemu-user 后用 `qemu-aarch64` 实跑断言输出）；原生种子重建（`0af46d4b…`）。其余子集（整数/控制流/函数、其余目标）待续。
+  - 待做：AArch64 子集扩充（整数运算、局部变量、跳转、函数调用）；Windows/macOS 与 arm64 后端。
 - [x] **P4-2** WASM：`wasm32-wasi` 目标，syscall 映射 WASI import，CI 用 wasmtime 执行。
   - 已完成 WASM-1：`src/wasm.rs` 最小 wasm 模块生成器（模块头、type/import/function/memory/export/code/data 段），`ruc build --native --target wasm32-wasi` 产出 `hello world` 模块（经 `wasi_snapshot_preview1.fd_write`）；`TargetInfo.pointer_bits: 32`；测试 `wasm最小模块可生成`。
   - 已完成 WASM-2：`src/wasm.rs` 直接字节码 wasm 后端，导入完整 WASI 基础接口（fd_write/proc_exit/args_get/args_sizes_get/environ_get/environ_sizes_get/clock_time_get/random_get），支持整数/布尔/字符串、函数调用、分支循环、字符串拼接、time/rand/print/exit/assert；测试 `wasm最小模块可生成`、`wasm后端编译基础程序`，存在 wasmtime 时自动执行比对。
