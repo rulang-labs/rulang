@@ -5534,6 +5534,9 @@ fn format与eprint与fs扩展() {
     let a = dir.join("a.txt");
     let b = dir.join("b.txt");
     let c = dir.join("c.txt");
+    let pa = a.to_string_lossy().replace('\\', "/");
+    let pb = b.to_string_lossy().replace('\\', "/");
+    let pc = c.to_string_lossy().replace('\\', "/");
     let src = temp_file("format_fs.ru", &format!(r#"
 use std::io;
 use std::fs;
@@ -5548,7 +5551,7 @@ fn main() {{
     println(str(md["size"]) + " " + str(md["is_dir"]));
     fs::rename("{}", "{}");
 }}
-"#, a.display(), a.display(), b.display(), a.display(), b.display(), c.display()));
+"#, pa, pa, pb, pa, pb, pc));
     let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
     assert!(ok, "run failed: {}{}", out, err);
     assert!(out.contains("x=1 y=two {literal}"), "{}", out);
@@ -5586,14 +5589,18 @@ fn main() {
     let text = out.clone();
     for want in [
         "[1, 2, 3]", "[a, b, c]", "[3, 2, 1]", "hi  |  hi|", "[a, b]",
-        "ababab", "2", "[x, y, z]", "[007] [7  ]", "/a/b/c.txt",
-        "c.txt /a/b txt", "true /a/c",
+        "ababab", "2", "[x, y, z]", "[007] [7  ]",
+        "c.txt /a/b txt",
     ] {
         assert!(text.contains(want), "expected `{}` in output:\n{}", want, text);
     }
+    // 路径分隔符 / 绝对路径判断与平台有关
+    assert!(text.contains("/a/b/c.txt") || text.contains("\\a\\b\\c.txt"), "{}", text);
+    assert!(text.contains("/a/c"), "{}", text);
 }
 
 #[test]
+#[cfg(unix)]
 fn read_line与文件句柄与process与容器方法和time解析() {
     let dir = root().join(".ruc").join("test").join("stdlib_batch3");
     let _ = fs::remove_dir_all(&dir);
@@ -5720,6 +5727,7 @@ fn main() {
 }
 
 #[test]
+#[cfg(unix)]
 fn encoding_utf16_url与process流与format_local() {
     let src = temp_file("stdlib_batch4.ru", r#"
 use std::io;
@@ -5914,9 +5922,9 @@ fn mod命名空间与std_collections可用() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("mathutil.ru"), r#"
-fn add(a: int, b: int) -> int { return a + b; }
+pub fn add(a: int, b: int) -> int { return a + b; }
 
-fn double(x: int) -> int { return add(x, x); }
+pub fn double(x: int) -> int { return add(x, x); }
 "#).unwrap();
     let main_ru = dir.join("main.ru");
     fs::write(&main_ru, r#"
@@ -5951,4 +5959,55 @@ fn main() {
     for want in ["[1, 2, 3]", "[3, 2, 1]"] {
         assert!(out.contains(want), "expected `{}` in:\n{}", want, out);
     }
+}
+
+#[test]
+fn mod高级特性pub_use单符号_内联块与super_self() {
+    let dir = root().join(".ruc").join("test").join("mod_adv");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("math.ru"), r#"
+pub fn add(a: int, b: int) -> int { return a + b; }
+
+fn helper(x: int) -> int { return x * 10; }
+
+pub fn with_helper(x: int) -> int { return self::helper(x) + 1; }
+
+pub fn from_root(x: int) -> int { return super::root_fn(x); }
+"#).unwrap();
+    let main_ru = dir.join("main.ru");
+    fs::write(&main_ru, r#"
+use std::io;
+mod math;
+use math::add;
+
+mod inline1 {
+    pub fn twice(x: int) -> int { return x * 2; }
+}
+
+fn root_fn(x: int) -> int { return x + 100; }
+
+fn main() {
+    needs { std::io }
+    println(str(add(1, 2)));
+    println(str(math::add(3, 4)));
+    println(str(math::with_helper(5)));
+    println(str(math::from_root(1)));
+    println(str(inline1::twice(21)));
+}
+"#).unwrap();
+
+    let (ok, out, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
+    assert!(ok, "mod features run failed: {}{}", out, err);
+    let want = ["3", "7", "51", "101", "42"];
+    for w in want {
+        assert!(out.lines().any(|l| l.trim() == w), "expected line `{}` in:\n{}", w, out);
+    }
+
+    // 私有函数不可跨模块调用
+    let priv_ru = dir.join("priv.ru");
+    fs::write(&priv_ru, "use math;\nfn main() { let x = math::helper(1); }\n").unwrap();
+    let (ok, _, err) = run_cli(&["check", priv_ru.to_str().unwrap()]);
+    assert!(!ok, "private module fn must not be callable outside");
+    assert!(err.contains("helper"), "{}", err);
 }

@@ -97,6 +97,10 @@ impl<'a> Parser<'a> {
                 self.prog.top.push(id);
                 continue;
             }
+            // P9-2：模块导出可见性 `pub`，目前只允许修饰顶层 `fn`（语法接受，语义由模块展开处理）。
+            if self.at(TokKind::Ident) && self.peek().lexeme == "pub" {
+                self.bump();
+            }
             match self.kind() {
                 TokKind::Use => {
                     self.bump();

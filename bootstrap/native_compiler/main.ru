@@ -1832,6 +1832,7 @@ fn parse_fn_name(st: map) -> str {
 
 fn compile_fn(st: map) -> unit {
     let at = get(st, "pos");
+    if at_kw(st, "pub") { bump(st); }
     expect_kw(st, "fn");
     let name = parse_fn_name(st);
     // 与 Stage 0 一致：先 intern 函数名，再 intern 副作用名，再编译函数体
@@ -1951,6 +1952,8 @@ fn scan_top_items(st: map) -> list {
             }
             push(out, {"kind": "global", "pos": start});
             pending_test = false;
+        } else if k == 1 && t == "pub" {
+            q = q + 1;
         } else if k == 1 && t == "fn" {
             let start = q;
             var fname = "";
@@ -2012,6 +2015,7 @@ fn collect_symbols(st: map, items: list) -> unit {
             set(st, "pos", get(it, "pos"));
             let at = get(st, "pos");
             let is_test = get(it, "is_test");
+            if at_kw(st, "pub") { bump(st); }
             expect_kw(st, "fn");
             let name = parse_fn_name(st);
             expect_op(st, "(");

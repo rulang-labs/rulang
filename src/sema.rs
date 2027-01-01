@@ -96,7 +96,9 @@ pub fn check_with_externs(
         match prog.get(id) {
             Node::Use { path } => {
                 // P9-2：用户模块（`mod foo;` 展开后函数名为 `std::foo::*`）也允许 `use foo;`。
-                let user_module = funcs.keys().any(|k| k.starts_with(&format!("std::{}::", path)));
+                let user_module = funcs.keys().any(|k| {
+                    k.starts_with(&format!("{}::", path)) || k.starts_with(&format!("std::{}::", path))
+                });
                 if !KNOWN_EFFECTS.contains(&path.as_str()) && !path.starts_with("std::") && !ext_modules.contains(path) && !user_module {
                     diags.push(Diag { line, col, message: format!("unknown standard library module `{}`", path) });
                 }
@@ -882,12 +884,18 @@ fn type_compatible(declared: &str, actual: &str) -> bool {
 }
 
 /// 将短模块别名还原为 `std::...` 全称。
+fn is_std_module_name(name: &str) -> bool {
+    matches!(name, "io" | "fs" | "str" | "bytes" | "math" | "rand" | "testing" | "hash"
+        | "encoding" | "json" | "time" | "env" | "net" | "task" | "assert" | "mmio"
+        | "option" | "result" | "atomic" | "path" | "process" | "regex" | "collections")
+}
+
 pub fn resolve_callee(callee: &str, uses: &HashSet<String>) -> String {
     if callee.starts_with("std::") || !callee.contains("::") {
         return callee.to_string();
     }
     let first = callee.split("::").next().unwrap_or("");
-    if uses.contains(first) {
+    if uses.contains(first) && is_std_module_name(first) {
         format!("std::{}", callee)
     } else {
         callee.to_string()

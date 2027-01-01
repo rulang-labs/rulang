@@ -367,6 +367,7 @@
   - 验收：二次构建不重编未变文件；改一个文件只重编它；缓存目录有上限（默认 256 MiB，LRU 淘汰）。
 - [x] **P9-2** 多文件模块：`mod foo;` 加载 `foo.ru`，`use pkg::sub::fn` 路径引用；依赖图与 `ruc tree` 一致。（已提前到第一档第 1 项）
   - 已完成（2027-01-02）：`src/parser.rs` 允许 `::` 函数名；`src/main.rs` 增加 `expand_modules`/`mangle_module_text`（源码级模块展开 + 名称改写）并接入 `compile_with_deps`/`cmd_check`/`cmd_test`；`collect_dependency_bundle` 给 path 依赖按包名加 `std::<包名>::` 前缀（不再扁平）；`sema` 放行 `use 用户模块;`；Stage 1 与 native_compiler 增加 `parse_fn_name`（允许 `::`）。`use std::collections;` 可用；设计见 `docs/模块系统设计.md`；测试 `mod命名空间与std_collections可用`；种子重建（native `6b41c573…`、stage1 `0f2e4935…`）。
+  - 已完成（同日，模块系统补全）：`pub` 可见性（私有函数改名 `__p__<名>`）、单符号 `use foo::bar;`、内联 `mod foo { }`、`self::`/`super::`；`resolve_callee` 只对 std 模块短名加 `std::`；path 依赖函数视为导出；`std/collections.ru` 与 `std/bsp/pl011.ru` 导出函数标 `pub`；Rust/Stage1/native_compiler 解析器都接受 `pub`；测试 `mod高级特性pub_use单符号_内联块与super_self`；种子重建（native `d43a4070…`、stage1 `879561f1…`）。
   - 验收：一个 3 文件小工程可 `ruc build` 且与单文件等价。
 - [ ] **P9-3** 标准库源码拆分到 `std/`（`std/io.ru`、`std/json.ru` …，当前为单文件）：构建时按需合并；`ruc test examples std` 不变。
   - 验收：每个 std 模块独立文件，`ruc test examples std` 通过。

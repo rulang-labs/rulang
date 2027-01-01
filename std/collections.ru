@@ -3,7 +3,7 @@
 use std::assert;
 
 /// 线性查找：返回下标，未找到返回 -1
-fn find(xs: list, target: any) -> int {
+pub fn find(xs: list, target: any) -> int {
     var i = 0;
     while i < len(xs) {
         if get(xs, i) == target { return i; }
@@ -13,7 +13,7 @@ fn find(xs: list, target: any) -> int {
 }
 
 /// 归并排序（返回新列表，不修改入参）
-fn merge(left: list, right: list) -> list {
+pub fn merge(left: list, right: list) -> list {
     let out = [];
     var i = 0;
     var j = 0;
@@ -38,7 +38,7 @@ fn merge(left: list, right: list) -> list {
 }
 
 /// 分治排序（稳定、确定性）
-fn sort(xs: list) -> list {
+pub fn sort(xs: list) -> list {
     let n = len(xs);
     if n <= 1 { return xs; }
     let mid = n / 2;
@@ -46,7 +46,7 @@ fn sort(xs: list) -> list {
 }
 
 /// 去重并保持首次出现顺序
-fn unique(xs: list) -> list {
+pub fn unique(xs: list) -> list {
     let out = [];
     var i = 0;
     while i < len(xs) {
@@ -58,7 +58,7 @@ fn unique(xs: list) -> list {
 }
 
 /// 在升序列表中查找第一个大于或等于目标的位置，未找到时返回列表长度
-fn lower_bound(xs: list, target: any) -> int {
+pub fn lower_bound(xs: list, target: any) -> int {
     var left = 0;
     var right = len(xs);
     while left < right {
@@ -73,7 +73,7 @@ fn lower_bound(xs: list, target: any) -> int {
 }
 
 /// 在升序列表中查找第一个大于目标的位置，未找到时返回列表长度
-fn upper_bound(xs: list, target: any) -> int {
+pub fn upper_bound(xs: list, target: any) -> int {
     var left = 0;
     var right = len(xs);
     while left < right {
@@ -88,12 +88,12 @@ fn upper_bound(xs: list, target: any) -> int {
 }
 
 /// 在升序列表中返回目标出现的次数
-fn count_sorted(xs: list, target: any) -> int {
+pub fn count_sorted(xs: list, target: any) -> int {
     return upper_bound(xs, target) - lower_bound(xs, target);
 }
 
 /// 合并相邻的相同元素，返回新列表，适用于已排序的列表
-fn unique_sorted(xs: list) -> list {
+pub fn unique_sorted(xs: list) -> list {
     let out = [];
     for v in xs {
         if len(out) == 0 || get(out, len(out) - 1) != v {
@@ -104,7 +104,7 @@ fn unique_sorted(xs: list) -> list {
 }
 
 /// 返回元素顺序颠倒的新列表
-fn reverse(xs: list) -> list {
+pub fn reverse(xs: list) -> list {
     let out = [];
     var i = len(xs);
     while i > 0 {
@@ -115,7 +115,7 @@ fn reverse(xs: list) -> list {
 }
 
 /// 按指定大小分组，最后一组可以较短，大小必须为正数
-fn chunk(xs: list, size: int) -> list {
+pub fn chunk(xs: list, size: int) -> list {
     assert::that(size > 0);
     let out = [];
     var i = 0;

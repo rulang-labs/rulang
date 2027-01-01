@@ -10,21 +10,21 @@ let UART0_FR: int = 0x09000018;   // 标志寄存器（TXFF 为 bit 5）
 let UART0_CR: int = 0x09000030;   // 控制寄存器
 
 /// 初始化 PL011：使能 UART、FIFO 与 8N1。
-fn uart_init() -> unit {
+pub fn uart_init() -> unit {
     needs { std::mmio }
     mmio::write32(UART0_CR, 0x301);
     mmio::barrier();
 }
 
 /// 发送 FIFO 是否有空位（标志寄存器 bit 5 为 TXFF：满）。
-fn uart_tx_ready() -> bool {
+pub fn uart_tx_ready() -> bool {
     needs { std::mmio }
     let flags = mmio::read32(UART0_FR);
     return ((flags / 32) % 2) == 0;
 }
 
 /// 向串口写入一个字节（先等待发送就绪）。
-fn uart_putc(byte: int) -> unit {
+pub fn uart_putc(byte: int) -> unit {
     needs { std::mmio }
     var spins = 0;
     while !uart_tx_ready() && spins < 1000000 {
@@ -34,7 +34,7 @@ fn uart_putc(byte: int) -> unit {
 }
 
 /// 输出 ASCII 字符串（非 ASCII 字符以 `?` 代替）。
-fn uart_puts(s: str) -> unit {
+pub fn uart_puts(s: str) -> unit {
     needs { std::mmio }
     let cs = chars(s);
     var i = 0;
@@ -50,14 +50,14 @@ fn uart_puts(s: str) -> unit {
 }
 
 /// 输出字符串并追加换行。
-fn uart_println(s: str) -> unit {
+pub fn uart_println(s: str) -> unit {
     needs { std::mmio }
     uart_puts(s);
     uart_putc(10);
 }
 
 /// 输出十进制整数（含负数）。
-fn uart_print_int(value: int) -> unit {
+pub fn uart_print_int(value: int) -> unit {
     needs { std::mmio }
     if value == 0 {
         uart_putc(48);

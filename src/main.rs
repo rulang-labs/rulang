@@ -330,23 +330,31 @@ type DepFile = (String, PathBuf);
 ///   `foo::bar(...)` 经 `resolve_callee` 得到的 `std::foo::bar` 一致）；
 /// - `use std::collections;` 加载 `std/collections.ru`（前缀 `std::collections::`）；
 /// - `use foo;` 本身原样保留，由 sema 识别 `std::foo::*` 存在后放行。
-fn parse_mod_decl(line: &str) -> Option<String> {
+/// 顶层 `mod <name>;` 或内联 `mod <name> { ... }` 的头部（返回 (name, 是否内联块)）。
+fn parse_mod_head(line: &str) -> Option<(String, bool)> {
     let t = line.trim();
-    let rest = t.strip_prefix("mod ")?;
-    let rest = rest.trim_end();
-    let name = rest.strip_suffix(';')?.trim();
-    if name.is_empty() { return None; }
-    if name.chars().all(|c| c.is_alphanumeric() || c == '_') { Some(name.to_string()) } else { None }
+    let rest = t.strip_prefix("mod ")?.trim();
+    let is_ident = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
+    if let Some(name) = rest.strip_suffix(';') {
+        let name = name.trim();
+        if is_ident(name) { return Some((name.to_string(), false)); }
+        return None;
+    }
+    if let Some(i) = rest.find('{') {
+        let name = rest[..i].trim();
+        if is_ident(name) { return Some((name.to_string(), true)); }
+    }
+    None
 }
 
-/// 把 `name(` 形式的独立调用替换成 `repl(`（不碰更长标识符的一部分）。
+/// 把 `name(` 形式的独立调用替换成 `repl(`（不碰更长标识符、`::` 后面的部分）。
 fn replace_ident_call(line: &str, name: &str, repl: &str) -> String {
     let chars: Vec<char> = line.chars().collect();
     let nchars: Vec<char> = name.chars().collect();
     let mut out = String::new();
     let mut i = 0;
     while i < chars.len() {
-        let boundary = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+        let boundary = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_' || chars[i - 1] == ':');
         if boundary
             && i + nchars.len() < chars.len()
             && chars[i..i + nchars.len()] == nchars[..]
@@ -362,19 +370,51 @@ fn replace_ident_call(line: &str, name: &str, repl: &str) -> String {
     out
 }
 
-/// 给模块源码的顶层函数加上命名空间前缀（声明与调用一起改）。
-fn mangle_module_text(text: &str, prefix: &str) -> String {
+/// 收集模块的顶层函数名，返回 (全部函数名, pub 导出名)。
+fn fn_names_of(text: &str) -> (Vec<String>, Vec<String>) {
     let mut names: Vec<String> = Vec::new();
+    let mut pub_names: Vec<String> = Vec::new();
     for line in text.lines() {
         let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("fn ") {
+        let (is_pub, rest) = match t.strip_prefix("pub ") {
+            Some(r) => (true, r.trim_start()),
+            None => (false, t),
+        };
+        if let Some(rest) = rest.strip_prefix("fn ") {
             let name: String = rest.chars().take_while(|c| *c != '(').collect();
             let name = name.trim().to_string();
             if !name.is_empty() && !names.contains(&name) {
-                names.push(name);
+                names.push(name.clone());
+                if is_pub { pub_names.push(name); }
             }
         }
     }
+    (names, pub_names)
+}
+
+/// 上一层模块的前缀：`std::foo::bar::` → `std::foo::`；顶层模块 `std::foo::` → `std::`。
+fn parent_prefix_of(prefix: &str) -> String {
+    let t = prefix.trim_end_matches("::");
+    match t.rfind("::") {
+        Some(i) => format!("{}::", &t[..i]),
+        None => String::new(),
+    }
+}
+
+/// 给模块源码的顶层函数加命名空间前缀（声明与调用一起改）。
+/// `pub fn` 导出为 `<prefix><name>`，私有函数改名为 `<prefix>__p__<name>`（模块外无法按名字调用）。
+/// 同时处理 `self::` 与 `super::` 路径。
+/// 返回 (改写后的源码, pub 导出名列表)。
+fn mangle_module_text(text: &str, prefix: &str) -> (String, Vec<String>) {
+    mangle_module_text_mode(text, prefix, false)
+}
+
+/// 同 `mangle_module_text`，但 `force_pub` 时把全部顶层函数视为导出（依赖包默认全部对外）。
+fn mangle_module_text_mode(text: &str, prefix: &str, force_pub: bool) -> (String, Vec<String>) {
+    let (names, mut pub_names) = fn_names_of(text);
+    if force_pub { pub_names = names.clone(); }
+    let parent = parent_prefix_of(prefix);
+    let super_target = if parent == "std::" { String::new() } else { parent };
     let mut out = String::new();
     for line in text.lines() {
         let trimmed = line.trim_start();
@@ -384,13 +424,25 @@ fn mangle_module_text(text: &str, prefix: &str) -> String {
             continue;
         }
         let mut l = line.to_string();
+        let t = l.trim_start();
+        if t.starts_with("pub ") {
+            let indent_len = l.len() - t.len();
+            l = format!("{}{}", &l[..indent_len], t[4..].trim_start());
+        }
+        l = l.replace("super::", &super_target);
+        l = l.replace("self::", "");
         for n in &names {
-            l = replace_ident_call(&l, n, &format!("{}{}", prefix, n));
+            let mangled = if pub_names.iter().any(|p| p == n) {
+                format!("{}{}", prefix, n)
+            } else {
+                format!("{}__p__{}", prefix, n)
+            };
+            l = replace_ident_call(&l, n, &mangled);
         }
         out.push_str(&l);
         out.push('\n');
     }
-    out
+    (out, pub_names)
 }
 
 fn std_source_dir(entry: &str) -> Option<PathBuf> {
@@ -411,44 +463,126 @@ fn std_source_dir(entry: &str) -> Option<PathBuf> {
     None
 }
 
-/// 递归展开 `mod` 声明与 `use std::collections;`，返回合并后的源码。
+/// 取出从 `start_idx` 行开始的 `mod x { ... }` 块内容（花括号配对），返回 (块文本, 结束行下标)。
+fn take_inline_block(lines: &[String], start_idx: usize) -> (String, usize) {
+    let first_chars: Vec<char> = lines[start_idx].chars().collect();
+    let mut depth = 0i32;
+    let mut content = String::new();
+    let mut idx = start_idx;
+    let mut start_col = match first_chars.iter().position(|c| *c == '{') { Some(i) => i + 1, None => 0 };
+    loop {
+        let chars: Vec<char> = lines[idx].chars().collect();
+        let from = if idx == start_idx { start_col } else { 0 };
+        let mut k = from;
+        while k < chars.len() {
+            let ch = chars[k];
+            if ch == '{' { depth += 1; content.push(ch); }
+            else if ch == '}' {
+                if depth == 0 { return (content, idx); }
+                depth -= 1;
+                content.push(ch);
+            } else if depth >= 0 {
+                content.push(ch);
+            }
+            k += 1;
+        }
+        content.push('\n');
+        idx += 1;
+        if idx >= lines.len() { break; }
+        start_col = 0;
+    }
+    (content, idx.min(lines.len().saturating_sub(1)))
+}
+
+/// 递归展开 `mod` 声明（文件或内联块）、`use` 导入与 `use std::collections;`，返回合并后的源码。
 fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<String, String> {
     let base = Path::new(entry).parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
     let mut prefix_text = String::new();
     let mut body: Vec<String> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
+    let mut exports: Vec<(String, Vec<String>)> = Vec::new();
+    let mut aliases: Vec<(String, String)> = Vec::new();
     let mut has_std_collections = false;
-    for line in src.lines() {
-        if let Some(name) = parse_mod_decl(line) {
-            if seen.contains(&name) { continue; }
-            seen.push(name.clone());
-            let path = base.join(format!("{}.ru", name));
-            let text = fs::read_to_string(&path)
-                .map_err(|e| format!("failed to load module `{}` from `{}`: {}", name, path.display(), e))?;
-            let inner = expand_modules_prefixed(&path.to_string_lossy(), &text, &format!("{}{}::", prefix, name))?;
-            prefix_text.push_str(&mangle_module_text(&inner, &format!("{}{}::", prefix, name)));
+    let lines: Vec<String> = src.lines().map(|l| l.to_string()).collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = &lines[i];
+        if let Some((name, is_block)) = parse_mod_head(line) {
+            if !is_block && seen.contains(&name) { i += 1; continue; }
+            let module_prefix = format!("{}{}::", prefix, name);
+            let text = if is_block {
+                let (content, end) = take_inline_block(&lines, i);
+                i = end;
+                content
+            } else {
+                let path = base.join(format!("{}.ru", name));
+                fs::read_to_string(&path).map_err(|e| {
+                    format!("failed to load module `{}` from `{}`: {}", name, path.display(), e)
+                })?
+            };
+            let inner = expand_modules_prefixed(&format!("{}{}.ru", prefix, name), &text, &module_prefix)?;
+            let (mangled, pubs) = mangle_module_text(&inner, &module_prefix);
+            prefix_text.push_str(&mangled);
             prefix_text.push('\n');
+            seen.push(name.clone());
+            exports.push((name.clone(), pubs));
+            i += 1;
             continue;
         }
-        if line.trim() == "use std::collections;" { has_std_collections = true; }
-        body.push(line.to_string());
+        let trimmed = line.trim();
+        if trimmed == "use std::collections;" { has_std_collections = true; }
+        // use foo::bar;（只导入单个符号）→ 记录别名，之后把 bar( 改写成 foo::bar(
+        if let Some(rest) = trimmed.strip_prefix("use ") {
+            if let Some(path) = rest.strip_suffix(';') {
+                let segs: Vec<&str> = path.trim().split("::").collect();
+                if segs.len() == 2 && seen.iter().any(|m| m == segs[0]) {
+                    let module = segs[0];
+                    let sym = segs[1];
+                    let known = exports.iter().any(|(m, pubs)| m == module && pubs.iter().any(|p| p == sym));
+                    if known {
+                        aliases.push((sym.to_string(), format!("{}::{}", module, sym)));
+                        i += 1;
+                        continue;
+                    }
+                    return Err(format!(
+                        "`use {}::{}` refers to a missing or private symbol (only `pub fn` are exported)",
+                        module, sym
+                    ));
+                }
+            }
+        }
+        body.push(line.clone());
+        i += 1;
     }
     if has_std_collections && !seen.iter().any(|s| s == "collections") && prefix.is_empty() {
         if let Some(std_dir) = std_source_dir(entry) {
             if let Ok(text) = fs::read_to_string(std_dir.join("collections.ru")) {
-                prefix_text.push_str(&mangle_module_text(&text, "std::collections::"));
+                let (mangled, _) = mangle_module_text(&text, "std::collections::");
+                prefix_text.push_str(&mangled);
                 prefix_text.push('\n');
             }
         }
     }
-    if prefix_text.is_empty() {
+    // 应用单符号 import 别名
+    let mut body_text = String::new();
+    for line in &body {
+        let mut l = line.clone();
+        for (sym, target) in &aliases {
+            l = replace_ident_call(&l, sym, target);
+        }
+        body_text.push_str(&l);
+        body_text.push('\n');
+    }
+    if prefix_text.is_empty() && aliases.is_empty() {
         return Ok(src.to_string());
     }
-    Ok(format!("{}\n{}", prefix_text, body.join("\n")))
+    Ok(format!("{}\n{}", prefix_text, body_text))
 }
 
 fn expand_modules(entry: &str, src: &str) -> Result<String, String> {
-    expand_modules_prefixed(entry, src, "")
+    let out = expand_modules_prefixed(entry, src, "")?;
+    if std::env::var("RUC_DUMP").is_ok() { let _ = fs::write("/tmp/expanded.ru", &out); }
+    Ok(out)
 }
 
 fn collect_dependency_bundle(entry: &str) -> Result<DependencyBundle, String> {
@@ -561,7 +695,8 @@ fn collect_dependency_bundle(entry: &str) -> Result<DependencyBundle, String> {
             let text = fs::read_to_string(f)
                 .map_err(|e| format!("failed to read `{}`: {}", f.display(), e))?;
             // P9-2：依赖函数按包名加命名空间前缀，不再扁平地并入全局命名空间。
-            combined.push_str(&mangle_module_text(&text, &format!("std::{}::", pkg)));
+            let (mangled, _) = mangle_module_text_mode(&text, &format!("{}::", pkg), true);
+            combined.push_str(&mangled);
             combined.push('\n');
         }
         combined.push_str(&read_src(entry)?);
