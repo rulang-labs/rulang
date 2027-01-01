@@ -316,7 +316,12 @@
   - 已完成：`bc::ABI_TAG`（`\0RUABI01` + 十六进制哈希）后缀；`Bytecode::encode_with_abi` / `bc::abi_of`；`decode` 兼容带后缀与不带后缀的 `.rubc`。
   - 已完成：`ruc build lib.ru -o lib.rubc` 在源码含 `#[export]` 时自动附加 `interface::exported_abi` 计算的签名哈希；消费方读取 `.rubc` 时与 `.rui` 的 `abi` 比对，不一致报 `interface abi mismatch`（缺后缀也报错并提示重建）。
   - 测试：`闭源库接口变更拒绝旧实现`（接口新增导出函数而 `.rubc` 未重建 → `ruc check` 失败并给出 abi mismatch）；`ruc self-host` 不动点仍通过。
-- [ ] **P6-7** 原生闭源库：`#[export]` 导出 C ABI，`ruc build --lib` 产出 `.a`/`.so`/`.dll` 并以 `.a` 静态链接。
+- [x] **P6-7** 原生闭源库：`#[export]` 导出 C ABI，`ruc build --lib` 产出 `.a`/`.so`/`.dll` 并以 `.a` 静态链接。
+  - 已完成：`ruc build --lib <file.ru> [-o libfoo.a]` —— 新增 `src/library.rs`：把 `#[export]` 函数按 SysV C ABI 编译为 x86-64 机器码（参数 `rdi/rsi/rdx/rcx/r8/r9`、返回值 `rax`），写出 ELF64 可重定位对象（ET_REL，`.text` + `.symtab` 局部/全局符号）再打成 `ar` 归档。
+  - 支持子集：`int`/`bool` 参数与返回值、整数算术与比较、局部变量、分支循环、函数调用（含递归）与 `return`；字符串/容器/全局变量给出明确报错。
+  - 消费方：`extern "C" { fn add(a: int, b: int) -> int; }` + `ruc build --native --static-lib libfoo.a app.ru -o app`（沿用 P2-4 的静态链接），运行输出与 VM 一致。
+  - 测试：`静态库导出C_ABI函数可被extern调用`（同一份源码生成 `.rui` 校验签名、`.a` 静态链接后 `add(1,2)=3`、`fib(10)=55`）。
+  - 待做：`.so`/`.dll` 动态库产物与 Windows/macOS 的 C ABI 导出、字符串/容器参数导出。
 - [ ] **P6-8** 契约与产物共同签名（ed25519），`ruc verify` 离线验签，防替换/降级。
 - [ ] **P6-9** 验收：发布一个闭源库 + 示例工程，验证「无源码也能编译、运行、`--sandbox` 仍生效」。
 

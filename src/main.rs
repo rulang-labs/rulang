@@ -29,6 +29,7 @@ mod interface;
 mod ir_dump;
 mod mc;
 mod lexer;
+mod library;
 mod link;
 mod macho;
 mod manifest;
@@ -60,6 +61,8 @@ fn usage() {
     println!("ruc - self-hosting compiler for .ru");
     println!("  ruc run <file.ru> [--sandbox] [--allow mod] [--fuel N] [-- args...]  compile and run");
     println!("  ruc build <file.ru> [-o out.rubc]                                   build bytecode");
+    println!("  ruc build --interface <file.ru> [-o out.rui]                        emit a .rui interface contract");
+    println!("  ruc build --lib <file.ru> [-o libfoo.a]                             build a C ABI static library");
     println!("  ruc build --native [--target <platform>] [--cpu <level>] [--link <lib>] [--static-lib <file>] <file.ru> [-o out]");
     println!("      platforms: windows / linux / linux-aarch64 / windows-aarch64 / macos / macos-x86_64 / macos-aarch64 (default: host)");
     println!("  ruc targets [--json]                                                list native targets, cpu levels and std module support");
@@ -430,6 +433,9 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
     if args.iter().any(|x| x == "--interface") {
         return cmd_build_interface(args);
     }
+    if args.iter().any(|x| x == "--lib") {
+        return cmd_build_lib(args);
+    }
     let native = args.iter().any(|x| x == "--native");
     let tests = args.iter().any(|x| x == "--tests");
     let target_str = args.iter()
@@ -557,6 +563,45 @@ fn cmd_build_interface(args: &[String]) -> Result<(), String> {
     fs::write(&out_path, text.as_bytes()).map_err(|e| format!("failed to write `{}`: {}", out_path, e))?;
     let count = text.lines().filter(|l| l.starts_with("fn ")).count();
     println!("built {} ({} exported functions)", out_path, count);
+    Ok(())
+}
+
+fn cmd_build_lib(args: &[String]) -> Result<(), String> {
+    let mut rest: Vec<String> = Vec::new();
+    let mut out: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--lib" => { i += 1; }
+            "-o" | "--output" => {
+                out = Some(args.get(i + 1).ok_or("-o requires a path")?.clone());
+                i += 2;
+            }
+            _ => { rest.push(args[i].clone()); i += 1; }
+        }
+    }
+    let file = rest.first().ok_or("usage: ruc build --lib <file.ru> [-o libfoo.a]")?;
+    let src = read_src(file)?;
+    let tokens = lexer::lex(&src).map_err(|e| format!("line {}, column {}: lexer: {}", e.line, e.col, e.message))?;
+    let prog = parser::parse(&tokens).map_err(|e| format!("line {}, column {}: parser: {}", e.line, e.col, e.message))?;
+    let diags = sema::check(&prog, &stdlib::builtin_arities());
+    if !diags.is_empty() {
+        return Err(diags.iter()
+            .map(|d| format!("line {}, column {}: semantic: {}", d.line, d.col, d.message))
+            .collect::<Vec<_>>().join("\n"));
+    }
+    let exports: Vec<String> = prog.top.iter().filter_map(|&id| match prog.get(id) {
+        ast::Node::Fn { name, is_export: true, .. } => Some(name.clone()),
+        _ => None,
+    }).collect();
+    if exports.is_empty() {
+        return Err("no functions marked with `#[export]` (add `#[export]` above the functions you want to export)".to_string());
+    }
+    let bc = codegen::generate(&prog);
+    let bytes = library::build_static_lib(&bc, &exports)?;
+    let out_path = out.unwrap_or_else(|| Path::new(file).with_extension("a").to_string_lossy().to_string());
+    fs::write(&out_path, &bytes).map_err(|e| format!("failed to write `{}`: {}", out_path, e))?;
+    println!("built {} ({} exported functions, {} bytes, C ABI static library)", out_path, exports.len(), bytes.len());
     Ok(())
 }
 

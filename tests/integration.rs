@@ -4801,3 +4801,66 @@ fn 原生PE与MachO体积受bss控制() {
         assert!(len < 200_000, "{} hello world is {} bytes (bss not honored?)", target, len);
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn 静态库导出C_ABI函数可被extern调用() {
+    let dir = root().join(".ruc").join("test").join("static_lib_export");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let lib_src = dir.join("libfoo.ru");
+    fs::write(&lib_src, r#"
+#[export]
+fn add(a: int, b: int) -> int { return a + b; }
+
+#[export]
+fn fib(n: int) -> int {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn helper(x: int) -> int { return x * 2; }
+"#).unwrap();
+
+    let lib = dir.join("libfoo.a");
+    let (ok, out, err) = run_cli(&["build", "--lib", lib_src.to_str().unwrap(), "-o", lib.to_str().unwrap()]);
+    assert!(ok, "build --lib failed: {}{}", out, err);
+    assert!(out.contains("2 exported functions"), "{}", out);
+
+    // 同一份源码生成 .rui：导出签名与静态库一致
+    let rui = dir.join("libfoo.rui");
+    let (ok, _, err) = run_cli(&["build", "--interface", lib_src.to_str().unwrap(), "-o", rui.to_str().unwrap()]);
+    assert!(ok, "build --interface failed: {}", err);
+    let text = fs::read_to_string(&rui).unwrap();
+    assert!(text.contains("fn add(a: int, b: int) -> int"), "{}", text);
+    assert!(text.contains("fn fib(n: int) -> int"), "{}", text);
+    assert!(!text.contains("helper"), "{}", text);
+
+    let app = dir.join("app.ru");
+    fs::write(&app, r#"
+extern "C" {
+    fn add(a: int, b: int) -> int;
+    fn fib(n: int) -> int;
+}
+
+use std::io;
+
+fn main() {
+    needs { std::io, ffi "foo" }
+    unsafe {
+        println(str(add(1, 2)));
+        println(str(fib(10)));
+    }
+}
+"#).unwrap();
+    let bin = dir.join("app");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--static-lib", lib.to_str().unwrap(),
+        app.to_str().unwrap(), "-o", bin.to_str().unwrap(),
+    ]);
+    assert!(ok, "static link build failed: {}", err);
+    make_executable(&bin);
+    let res = Command::new(&bin).output().unwrap();
+    assert!(res.status.success(), "static lib binary failed: {:?}", res);
+    assert_eq!(String::from_utf8_lossy(&res.stdout), "3\n55\n");
+}
