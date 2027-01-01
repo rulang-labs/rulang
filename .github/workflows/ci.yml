@@ -118,6 +118,7 @@ jobs:
           mkdir -p .ruc
           ./target/debug/ruc build --native --target aarch64-unknown-none examples/embedded_uart.ru -o .ruc/embedded_uart.elf
           ./target/debug/ruc build --native --target aarch64-unknown-none examples/embedded_mmio.ru -o .ruc/embedded_mmio.elf
+          ./target/debug/ruc build --tests --native --target aarch64-unknown-none examples/embedded_tests.ru -o .ruc/embedded_tests.elf
 
       - name: Run bare-metal ELF in QEMU
         shell: bash
@@ -130,6 +131,10 @@ jobs:
           timeout 10s qemu-system-aarch64 -machine virt -cpu cortex-a57 -nographic -m 256M -kernel .ruc/embedded_mmio.elf > .ruc/embedded_mmio.out 2>&1
           cat .ruc/embedded_mmio.out
           grep -q "rulang bare-metal aarch64: MMIO UART ok" .ruc/embedded_mmio.out
+          timeout 10s qemu-system-aarch64 -machine virt -cpu cortex-a57 -nographic -m 256M -kernel .ruc/embedded_tests.elf > .ruc/embedded_tests.out 2>&1
+          cat .ruc/embedded_tests.out
+          grep -q "test arithmetic ... ok" .ruc/embedded_tests.out
+          grep -q "ALL TESTS PASSED (3 tests)" .ruc/embedded_tests.out
           exit 0
 
   linux-aarch64:

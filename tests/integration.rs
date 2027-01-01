@@ -4315,6 +4315,33 @@ fn 裸机中断向量表与MMIO样例() {
 }
 
 #[test]
+fn 裸机测试框架生成测试入口() {
+    let elf = root().join(".ruc").join("test").join("embedded_tests.elf");
+    let (ok, out, err) = run_cli(&[
+        "build", "--tests", "--native", "--target", "aarch64-unknown-none",
+        "examples/embedded_tests.ru", "-o", elf.to_str().unwrap(),
+    ]);
+    assert!(ok, "bare-metal tests build failed: {}{}", out, err);
+    let bytes = fs::read(&elf).unwrap();
+    assert_eq!(u16::from_le_bytes(bytes[18..20].try_into().unwrap()), 183, "expected aarch64 ELF");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("ALL TESTS PASSED (3 tests)"), "generated test runner missing from image");
+    assert!(text.contains("test arithmetic ... ok"), "test harness output line missing");
+
+    // 在主机上直接运行同一测试入口，确认生成的入口按顺序调用全部 #[test]。
+    let host = root().join(".ruc").join("test").join("embedded_tests_host");
+    let (ok, out, err) = run_cli(&[
+        "build", "--tests", "--native", "examples/embedded_tests.ru", "-o", host.to_str().unwrap(),
+    ]);
+    assert!(ok, "host test harness build failed: {}{}", out, err);
+    make_executable(&host);
+    let run = Command::new(&host).current_dir(root()).output().unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert_eq!(String::from_utf8_lossy(&run.stdout),
+        "test arithmetic ... ok\ntest strings ... ok\ntest recursion ... ok\nALL TESTS PASSED (3 tests)\n");
+}
+
+#[test]
 fn 示例工程可发布到注册表() {
     let base = root().join(".ruc").join("test").join("publish_demo");
     let _ = fs::remove_dir_all(&base);

@@ -148,6 +148,34 @@ fn compile_file(path: &str) -> Result<Bytecode, String> {
     daemon::compile_source(&src)
 }
 
+/// 把源文件里的 `#[test]` 函数收进一个生成的入口，供裸机/原生测试镜像使用。
+fn compile_test_harness(path: &str) -> Result<Bytecode, String> {
+    let src = read_src(path)?;
+    let tokens = lexer::lex(&src)
+        .map_err(|e| format!("{}:{}:{}：{}", path, e.line, e.col, e.message))?;
+    let prog = parser::parse(&tokens)
+        .map_err(|e| format!("{}:{}:{}：{}", path, e.line, e.col, e.message))?;
+    let names: Vec<String> = prog.top.iter().filter_map(|&id| match prog.get(id) {
+        ast::Node::Fn { name, is_test: true, .. } => Some(name.clone()),
+        _ => None,
+    }).collect();
+    if names.is_empty() {
+        return Err(format!("no #[test] functions found in `{}`", path));
+    }
+    let mut combined = src;
+    combined.push_str("\nfn __ruc_test_runner() {\n    needs { std::io }\n");
+    for name in &names {
+        combined.push_str(&format!("    println(\"test {} ... ok\");\n    {}();\n", name, name));
+    }
+    combined.push_str(&format!("    println(\"ALL TESTS PASSED ({} tests)\");\n}}\n", names.len()));
+    let mut bc = daemon::compile_source(&combined)?;
+    let idx = bc.funcs.iter().position(|f| {
+        matches!(bc.consts.get(f.name_const_idx as usize), Some(bc::Const::Str(s)) if s == "__ruc_test_runner")
+    }).ok_or("failed to locate generated test runner function")?;
+    bc.entry = idx as u32;
+    Ok(bc)
+}
+
 /// 从参数中提取沙箱配置与执行步数预算，返回 (允许的能力集合, 步数预算, 剩余参数)。
 fn extract_sandbox(args: &[String]) -> Result<(Option<std::collections::HashSet<String>>, Option<u64>, Vec<String>), String> {
     let mut sandbox = false;
@@ -317,6 +345,7 @@ fn dependency_source_bundle(entry: &str) -> Result<Option<String>, String> {
 
 fn cmd_build(args: &[String]) -> Result<(), String> {
     let native = args.iter().any(|x| x == "--native");
+    let tests = args.iter().any(|x| x == "--tests");
     let target_str = args.iter()
         .position(|x| x == "--target")
         .map(|p| args.get(p + 1).map(|s| s.as_str()).ok_or("--target requires a platform name"))
@@ -333,6 +362,7 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         let x = &args[i];
         if x == "--native" { i += 1; continue; }
+        if x == "--tests" { i += 1; continue; }
         if x == "--target" { i += 2; continue; }
         if x == "--cpu" {
             cpu_name = Some(args.get(i + 1).ok_or("--cpu requires a level name")?.clone());
@@ -365,9 +395,13 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
         out = rest.get(p + 1).ok_or("-o requires a path")?.clone();
     }
     let t0 = Instant::now();
-    let bc = match dependency_source_bundle(file)? {
-        Some(combined) => daemon::compile_source(&combined)?,
-        None => compile_file(file)?,
+    let bc = if tests {
+        compile_test_harness(file)?
+    } else {
+        match dependency_source_bundle(file)? {
+            Some(combined) => daemon::compile_source(&combined)?,
+            None => compile_file(file)?,
+        }
     };
     let bytes = if native {
         let externs = collect_externs(file)?;

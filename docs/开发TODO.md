@@ -138,7 +138,7 @@
   - 已完成：native_x64 补齐 option/result（`some`/`none`/`ok`/`err`/`is_some`/`is_none`/`is_ok`/`is_err`/`unwrap`/`unwrap_err`/`unwrap_or`，二元组表示 + `emit_pair_make` 助手）与 `assert::fail` 别名；此前已含 `json`/`list_dir`/`net`/`env`/`time`/`hash`/`encoding` 等；测试 `自托管整数后端支持option与result`。
   - 已完成：native_x64 任务/通道——分析 `task::spawn` 调用时按被调函数名记录实参类型（`task_param_hints`），预分析未静态调用的函数时据此推断形参类型（此前只能用 `str` 兜底）；移植 `emit_task_run/spawn/chan/send/recv/wait_all/dispatch` 与 6 个内建分支（-98..-104）；测试 `自托管整数后端支持任务与通道`（与 `ruc run-bc` 输出比对）。
   - 已完成：`native_compiler` 后端支持 `extern "C"` 调用——按 `extern_funcs` 识别外部函数并取返回类型；代码生成按 SysV 寄存器 ABI（rdi/rsi/rdx/rcx/r8/r9）传参、`str` 实参经 `emit_cstr_convert` 转 C 串、经 GOT 槽间接调用（`call [rip+disp]`）；新增 `wrap_elf_image_dynamic`（PT_INTERP、PT_PHDR、第二 PT_LOAD、`.dynstr`/`.dynsym`/哈希/`.rela`/`.dynamic`、R_X86_64_JUMP_SLOT）；`skip_needs`/`scan_needs` 接受 `ffi "lib"` 能力声明；堆上限 256MB → 512MB（编译大工程时 arena 不足）；测试 `原生种子支持extern调用`；原生种子 `c71ea4c0…`。P3-1 全部完成。
-- [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
+- [x] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
   - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。
   - 已完成：`std::testing::seed` 后端 no-op 支持，重建原生种子。
   - 已完成：`std::env::cwd` 后端支持（getcwd syscall + 字符串构造），测试 `原生编译器支持env_cwd`；重建原生种子。
@@ -149,7 +149,6 @@
   - 已完成：任务/通道基础支持（`spawn` 入队、`join`/`wait_all`/`recv` 协作式确定性执行，通道 FIFO），测试 `原生编译器支持任务与通道`；`examples/channels.ru`、`examples/concurrency.ru` 可原生构建运行；重建原生种子。
   - 已完成：诊断文本对齐——`native_compiler` 的整数宽度诊断（含 `(range lo..=hi)` 与字面量列号）与数组长度诊断（字面量列号）与 Stage 0 一致；测试 `原生编译器诊断与Stage0对齐`。
   - 已完成：真 OS 线程调度——`spawn` 用 `clone` 起线程（每线程 mmap 私有 64KB 栈 + 1MB 堆，与父线程堆隔离），`join`/`wait_all` 自旋等待并收集结果，通道用自旋锁保护 FIFO 列表；任务结果统一装箱为 `any`（`join` 返回 `any`），无法解析函数名与重复 `join` 写 stderr 后 `exit_group(1)`；失败出口与 `exit`/panic 改用 `exit_group` 以保证线程一并退出；测试 `原生种子编译器真线程任务与VM一致`（含并行休眠计时断言）；重建原生种子 `bootstrap/native_seed/linux-x86_64/ruc`（SHA-256 `c63bc160…`）。
-- [x] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
 - [x] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
   - 已完成：Stage 1 支持 `build/check/ir/new/self-host`。
   - 已完成：Stage 1 新增 `bench <directory>`（`bootstrap/stage1/main.ru` 抽出 `fresh_stage1_state`/`serialize_bytecode`/`bench_directory`，对目录内的 `.ru` 文件逐个编译并统计字节码字节数与耗时）；种子 `bootstrap/seed_py/stage1.rubc` 重建（SHA-256 `d8f83202…`），`ruc self-host` 不动点通过；测试 `Stage1支持bench子命令`。
@@ -206,7 +205,8 @@
 - [ ] **K1 异常与驱动**：固定宽度整数、`unsafe`/裸指针、链接段布局（`.text/.rodata/.data/.bss`）、异常向量表 + `#[interrupt]` + 每核栈、UART 驱动封装、panic 处理器、qemu 裸机测试框架。
   - 已完成（部分）：ELF 节头表 `.text/.rodata/.data/.bss/.shstrtab`（`src/elf64.rs`，测试 `elf节头表含链接段布局`）；固定宽度整数、`unsafe`/裸指针、`#[interrupt]` 与向量表、UART panic 处理器已具备。
   - 已完成（部分）：裸机 AArch64 每核栈——启动序言读取 MPIDR_EL1.Aff0，栈顶 = 0x44000000 - core*64KB（测试 `裸机每核栈读取MPIDR`）。
-  - 待做：BSP 封装与 qemu 裸机测试框架。
+  - 已完成（部分）：qemu 裸机测试框架——`ruc build --tests --native --target aarch64-unknown-none <file.ru>` 生成测试入口（依次调用全部 `#[test]` 并打印 `test <name> ... ok` 与 `ALL TESTS PASSED (n tests)`，输出走 UART）；新增 `examples/embedded_tests.ru`，CI `embedded-qemu` job 增加 QEMU 回归，测试 `裸机测试框架生成测试入口`（主机侧执行同一入口并校验 aarch64 ELF 头与字符串）。
+  - 待做：BSP 封装。
   - 验收：QEMU 中断计数走 UART；panic 打印位置并停机。
 - [ ] **K2 内存管理**：物理帧分配器、页表 + MMU、内核堆分配器（bump → slab）、地址空间与 MMIO 映射。
   - 验收：打开 MMU 后内核继续运行；页表映射测试在 QEMU 通过。
