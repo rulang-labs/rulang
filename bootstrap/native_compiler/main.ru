@@ -6280,6 +6280,10 @@ fn emit_any_to_str(code: bytes, relocations: list) -> unit {
     let is_str = emit_branch(code, [15, 132]);
     emit_bytes(code, [72, 131, 249, 3]);
     let is_bytes = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 4]);
+    let is_list = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 5]);
+    let is_map = emit_branch(code, [15, 132]);
     add_relocation(relocations, emit_branch(code, [233]), -2);
 
     patch_branch(code, is_int, len(code));
@@ -6293,6 +6297,12 @@ fn emit_any_to_str(code: bytes, relocations: list) -> unit {
     patch_branch(code, is_bytes, len(code));
     emit_bytes(code, [72, 137, 208]);
     add_relocation(relocations, emit_branch(code, [233]), -26);
+    patch_branch(code, is_list, len(code));
+    emit_bytes(code, [72, 137, 208]);                                 // mov rax, rdx（列表指针）
+    add_relocation(relocations, emit_branch(code, [233]), -101);     // 跳转列表转字符串助手
+    patch_branch(code, is_map, len(code));
+    emit_bytes(code, [72, 137, 208]);                                 // mov rax, rdx（映射指针）
+    add_relocation(relocations, emit_branch(code, [233]), -102);     // 跳转映射转字符串助手
 }
 
 // dynamic any 的 type_of。
@@ -9261,6 +9271,12 @@ fn nx_compile_program(program: map) -> bytes {
     emit_any_index(code, relocations);
     let any_set_entry = len(code);
     emit_any_set(code, relocations);
+    let any_list_str_entry = len(code);
+    emit_list_to_str_value(code, relocations, "any", -73);
+    emit_bytes(code, [195]);
+    let any_map_str_entry = len(code);
+    emit_map_to_str_value(code, relocations, -73);
+    emit_bytes(code, [195]);
     let any_add_entry = len(code);
     emit_any_arith(code, relocations, 8);
     let any_sub_entry = len(code);
@@ -9387,6 +9403,8 @@ fn nx_compile_program(program: map) -> bytes {
         else if target == -98 { offset = tcp_serve_entry; }
         else if target == -99 { offset = any_index_entry; }
         else if target == -100 { offset = any_set_entry; }
+        else if target == -101 { offset = any_list_str_entry; }
+        else if target == -102 { offset = any_map_str_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;

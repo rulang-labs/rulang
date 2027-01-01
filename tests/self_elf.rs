@@ -995,3 +995,30 @@ fn main() {
     assert!(interp_opt.status.success(), "{}", String::from_utf8_lossy(&interp_opt.stderr));
     assert_eq!(String::from_utf8_lossy(&interp_opt.stdout).trim(), "7");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子解释器容器显示与VM一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.exists() { return; }
+    let _ = fs::set_permissions(&seed, fs::Permissions::from_mode(0o755));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_anydisplay");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    fs::write(&src, r#"use std::io;
+fn main() {
+    needs { std::io }
+    println(str([1, 2]));
+    println(str([true, false]));
+}
+"#).unwrap();
+    let vm = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(vm.status.success());
+    let native = Command::new(&seed).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, vm.stdout);
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "[1, 2]\n[true, false]");
+}

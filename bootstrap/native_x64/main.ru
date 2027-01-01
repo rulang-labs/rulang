@@ -4788,6 +4788,10 @@ fn emit_any_to_str(code: bytes, relocations: list) -> unit {
     let is_str = emit_branch(code, [15, 132]);
     emit_bytes(code, [72, 131, 249, 3]);
     let is_bytes = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 4]);
+    let is_list = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 131, 249, 5]);
+    let is_map = emit_branch(code, [15, 132]);
     add_relocation(relocations, emit_branch(code, [233]), -2);
     patch_branch(code, is_int, len(code));
     emit_bytes(code, [72, 137, 208]);
@@ -4800,6 +4804,12 @@ fn emit_any_to_str(code: bytes, relocations: list) -> unit {
     patch_branch(code, is_bytes, len(code));
     emit_bytes(code, [72, 137, 208]);
     add_relocation(relocations, emit_branch(code, [233]), -26);
+    patch_branch(code, is_list, len(code));
+    emit_bytes(code, [72, 137, 208]);
+    add_relocation(relocations, emit_branch(code, [233]), -96);
+    patch_branch(code, is_map, len(code));
+    emit_bytes(code, [72, 137, 208]);
+    add_relocation(relocations, emit_branch(code, [233]), -97);
 }
 
 // 动态 any 的 type_of。
@@ -6530,6 +6540,12 @@ fn compile_program(program: map) -> bytes {
     emit_any_index(code, relocations);
     let any_set_entry = len(code);
     emit_any_set(code, relocations);
+    let any_list_str_entry = len(code);
+    emit_list_to_str_value(code, relocations, "any", -81);
+    emit_bytes(code, [195]);
+    let any_map_str_entry = len(code);
+    emit_map_to_str_value(code, relocations, -81);
+    emit_bytes(code, [195]);
     let any_add_entry = len(code);
     emit_any_arith(code, relocations, 8);
     let any_sub_entry = len(code);
@@ -6651,6 +6667,8 @@ fn compile_program(program: map) -> bytes {
         else if target == -93 { offset = tcp_serve_entry; }
         else if target == -94 { offset = any_index_entry; }
         else if target == -95 { offset = any_set_entry; }
+        else if target == -96 { offset = any_list_str_entry; }
+        else if target == -97 { offset = any_map_str_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
