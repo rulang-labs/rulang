@@ -7,50 +7,50 @@
 
 ---
 
-## 当前优先级总览（2027-01-01 重排）
+## 当前优先级总览（2027-01-02 重排）
 
-> P0–P3、P4-2/4-3、P5、P7 已基本完成；P4-1 与 K 系列部分完成。
-> 余下工作按「先让别人用得上，再让大项目扛得住，再铺长线」四档排序。
-> 每档内自上而下做，做完一档再进下一档。
+> 已完成：P0–P3、P4-2/4-3、P5、P6（含 P6-4~P6-9 闭源库全链路）、P7、P9-6/9-7、标准库缺口 P0/P1/P2 大部分（见 `docs/标准库缺口分析.md`）。
+> 2027-01-02 连续修了 3 轮实测反馈（VM option/result、`let` 不可变、全局推断、`test` 初始化、`check/test` 依赖、`task` 语义、`clamp`、自引用容器/JSON 深度、native_compiler 两个编译 bug）。
+> 余下按「先让 rulang 编译器独立 → 再让大项目扛得住 → 长线」排序。
 
-### 第一档：发布与分发闭环（P6 + P9 自升级/域名）
+### 第一档：去 Rust（P10，最高优先）
 
-1. **P6-4** 接口契约 `.rui`（解析 + `#[export]` + `ruc build --interface`）
-2. **P6-5** 闭源二进制依赖（`ru.toml` 的 `interface`/`entry`，`ruc check`/`build` 读契约、VM 加载 `.rubc`）
-3. **P6-6** 接口哈希即 ABI（产物头写哈希，不一致编译期报错）
-4. **P6-7** 原生闭源库 `#[export]` + `ruc build --lib` → `.a`，静态链接
-5. **P6-8** 契约 + 产物共同签名，`ruc verify`
-6. **P6-9** 闭源库端到端验收
-7. **P9-6** 自升级：`ruc self-update`（查 GitHub Release、下载、校验 sha256、原子替换）
-8. **P9-7** 域名 `rulanglabs.com` 落地：文档站 + 下载页 + 注册表入口（先接 GitHub Release 与本地注册表镜像）
+> 目标：仓库长期只维护 rulang 源码；冷门平台不靠 Rust 兜底，靠 rulang 编译器自己产出的原生种子。
 
-### 第二档：主流平台可用（P4-1，按用户量排）
+1. **P10-1 剩余**：native_compiler CLI 对齐 —— `spec`、`explain`、`doc`、`targets`、`bindgen`、`ar`、`manifest`、`add/remove/tree/why/fetch/update/vendor`、`publish/yank`、`self-update`（`build --interface/--lib/--target`、`serve/remote`、`keygen/sign/verify` 已完成）
+2. **P10-2** 新语义对齐：`.rui` 闭源依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希在 rulang 编译器里重做
+3. **P10-3** 六平台原生种子（windows/macos/linux × x86_64/aarch64）
+4. **P10-4** 测试搬移 + rulang-only CI job（无 cargo/rustc）
+5. **P10-5** 引导链收敛（Python seed 与原生种子二选一）
+6. **P10-6** Stage 0 退休（`src/*.rs` 归档/删除）
+
+### 第二档：大项目工程化（P9 + P5 收尾）
+
+1. **P9-2 多文件 `mod` 命名空间**（同时解掉 stdlib-lab 的「std/collections.ru 不能 import」与 path 依赖扁平命名空间）
+2. **P9-1 构建缓存 `target/`**（内容哈希缓存，`ruc clean`）
+3. **P9-3 标准库源码拆分到 `std/`**（依赖 P9-2）
+4. **P9-8** 构建配置档 `--profile dev|release`（安全语义不变）
+5. **P5 剩余** HTTPS/TLS 拉包与 HTTP 包内容下载
+6. **P9-9 函数值 / 闭包**（现在只能用函数名字符串 + if 链或 `task::spawn`）
+
+### 第三档：平台与嵌入式（P4-1 剩余）
 
 1. `windows-x86_64` 纯 rulang 后端 + 固定种子
-2. `macos-x86_64` / `macos-aarch64` 种子（复用现有 Mach-O 生成）
+2. `macos-x86_64` / `macos-aarch64` 种子
 3. `linux-aarch64` / `windows-aarch64` 种子
-4. 嵌入式拓宽：P4-4 收尾 → P4-5（Cortex-M / RISC-V）
+4. P4-4 收尾 → P4-5（Cortex-M / RISC-V）
 
-### 第三档：大项目工程化（P9 + P5 收尾）
+### 第四档：生态与文档（P6 剩余）
 
-1. **P9-1** 构建缓存 `target/`（内容哈希缓存字节码/对象，`ruc build` 复用，清缓存命令）
-2. **P9-2** 多文件模块系统（`mod`/目录模块，`use pkg::sub`）
-3. **P9-3** 标准库源码拆分到 `std/` 多文件：先惯性空壳
-4. **P5 剩余** HTTPS/TLS 拉包与 HTTP 包内容下载
-5. **P6-1** 官方包第一梯队：TLS + 增强 HTTP（其余按需）
-6. **P6-2 / P6-3** 文档站、示例工程、3 个真实应用
+1. **P6-1** 官方包第一梯队：TLS + 增强 HTTP（SQLite 等 C 依赖类靠后，见 `docs/标准库缺口分析.md` §8）
+2. **P6-2** 文档站（已上 `rulanglabs.com` 静态页）与发布验签流程
+3. **P6-3** 3 个真实应用发布验收
 
-### 并行主线：去 Rust（P10，Stage 0 退休）
+### 第五档：长线
 
-- 目标：仓库长期只维护 rulang 源码；Rust Stage 0 仅作引导材料，对齐后删除。
-- 冷门平台不靠 Rust 兜底，靠 rulang 编译器自己产出的原生种子二进制（见 P10-3）。
-- 顺序：P10-1 CLI 对齐 → P10-2 新语义对齐 → P10-3 六平台种子 → P10-4 测试搬移 → P10-5 引导链收敛 → P10-6 Stage 0 退休。
-
-### 第四档：长线（内存模型 → OS → 远期）
-
-1. **P1-2 剩余**：arena 之外的长期回收策略（引用计数/逃逸标记/周期清理，择一）
+1. **P1-2 剩余**：arena 之外的长期回收策略
 2. **K4 / K5**：内核对象与文件系统 → 用户态与 syscall
-3. **P9-4** 可选 LLVM 后端（只作为开发期优化工具，不进入自举链）
+3. **P9-4** 可选 LLVM 后端（开发期优化工具）
 4. **P8** GPU（远期）
 
 ---
@@ -429,7 +429,7 @@
 - [x] **#5 全局量无类型标注推断成 any**：第二遍对未标注类型的全局量用初始化表达式推断。测试 `无类型标注的全局量从初始化推断`。
 - [x] **#9 `for` 循环变量一律当 int**：循环变量类型跟随被迭容器（map→str、str→str、bytes→int、list→any、[T;N]→T）。测试见 `VM支持option与result内建和问号`。
 - [x] **#10 `ruc check` / `ruc test` 不加载 path 依赖**：两者改为走 `collect_dependency_bundle`（合并依赖源码 + 外部契约签名）。测试 `check与test加载path依赖`。
-- [ ] 已知未修：原生后端 `option/result` 的 `str()` 输出（与 VM 表示不一致）；`std::net::tcp_serve` 单行/单线程限制；无函数值/闭包；无多文件 `mod` 命名空间。
+- [ ] 已知未修：原生后端 `option/result` 的 `str()` 输出（与 VM 表示不一致）；无函数值/闭包（P9-9）；无多文件 `mod` 命名空间（P9-2）。（`tcp_serve` 的限制已在 2027-01-02 后续批次解决：可绑 host、多线程、超时、完整请求。）
 
 ### 第二轮实测反馈（2027-01-02）
 
@@ -447,7 +447,7 @@
 - [x] **#6.1 自引用容器导致 `str` / `json::stringify` 爆栈**：`Value::to_display`、`value_eq`、`deep_clone` 加 64 层深度上限（超出显示 `...`），`json::stringify` 超深返回错误 `nesting too deep (limit 64)`。测试 `自引用容器与深嵌套json不爆栈`。
 - [x] **#6.2 `json::parse` 无嵌套深度限制**：`JsonParser` 深度上限 64，超出报 `JSON nesting too deep (limit 64)`。
 - [x] 顺带修复 `native::p1_region_tests` 偶发 `Text file busy`（并行 fork 继承写 fd，重试 ETXTBSY）。
-- [ ] 仍开放：`tcp_serve` 限制、函数值/闭包、`mod` 命名空间（功能缺口，未在本次修）。
+- [x] 后续：`tcp_serve` 限制已解决（host/多线程/超时/完整请求）；仍开放 函数值/闭包（P9-9）、`mod` 命名空间（P9-2）。
 
 ---
 
