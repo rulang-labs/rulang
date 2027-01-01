@@ -48,6 +48,8 @@ pub struct Vm {
     pub echo_stdout: bool,
     /// 结构化并发任务表（返回值 + 任务捕获的输出）
     pub tasks: BTreeMap<u64, JoinHandle<Result<(SendValue, String), String>>>,
+    /// `wait_all()` 收集的返回值：之后 `join(id)` 仍可取回（与原生后端语义一致）。
+    pub joined_results: BTreeMap<u64, Value>,
     next_task_id: u64,
     /// 执行步数预算（fuel）：Some(n) 表示还能执行 n 条指令，None 表示不限
     pub fuel: Option<u64>,
@@ -75,6 +77,7 @@ impl Vm {
             stdout: String::new(),
             echo_stdout: true,
             tasks: BTreeMap::new(),
+            joined_results: BTreeMap::new(),
             next_task_id: 1,
             fuel: None,
             fuel_limit: 0,
@@ -161,12 +164,16 @@ impl Vm {
     pub fn wait_all(&mut self) -> Result<(), String> {
         let ids: Vec<u64> = self.tasks.keys().copied().collect();
         for id in ids {
-            self.join_task(id)?;
+            let v = self.join_task(id)?;
+            self.joined_results.insert(id, v);
         }
         Ok(())
     }
 
     pub fn join_task(&mut self, id: u64) -> Result<Value, String> {
+        if let Some(v) = self.joined_results.remove(&id) {
+            return Ok(v);
+        }
         let handle = self.tasks.remove(&id)
             .ok_or_else(|| format!("task #{} does not exist or was already joined", id))?;
         match handle.join() {

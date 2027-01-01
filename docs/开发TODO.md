@@ -431,6 +431,15 @@
 - [x] **#10 `ruc check` / `ruc test` 不加载 path 依赖**：两者改为走 `collect_dependency_bundle`（合并依赖源码 + 外部契约签名）。测试 `check与test加载path依赖`。
 - [ ] 已知未修：原生后端 `option/result` 的 `str()` 输出（与 VM 表示不一致）；`std::net::tcp_serve` 单行/单线程限制；无函数值/闭包；无多文件 `mod` 命名空间。
 
+### 第二轮实测反馈（2027-01-02）
+
+- [x] **#11 `ruc test` 里 `task::spawn` 报 no bytecode snapshot**：`cmd_test` 给每个测试 Vm 设置 `bc_snapshot`。测试 `test里spawn任务可用`。
+- [x] **#12 `task::send` 把 int 变量标成 moved**：仅对拥有所有权的类型（list/map/bytes/array）做 move 标记。测试 `task_send不影响int变量`。
+- [x] **#13 `task::spawn` 不校验参数个数**：按目标函数 `param_count` 校验，不匹配报 `expects N argument(s), got M`。测试 `spawn参数个数不匹配报错`。
+- [x] **#14 `wait_all()` 之后再 `join` 报错（与原生语义不一致）**：`wait_all` 把结果存入 `joined_results`，之后 `join` 仍可取回。测试 `wait_all后join仍可取回结果`。
+- [x] **#16 `math::clamp(v, min, max)` 在 `min > max` 时让宿主 Rust panic**：改为返回错误 `math::clamp requires min <= max`。测试 `clamp参数顺序非法报错`。
+- [ ] **#15** 原生 `--native` 并发程序在报告的 WSL2 环境 Segmentation fault：本环境（WSL2 同款）复测 `examples/concurrency.ru` 正常（`task results = 121, 484`），未复现；需在报错机器上进一步定位 `clone` 线程启动。
+
 ---
 
 ## 验收命令速查

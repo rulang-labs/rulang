@@ -559,10 +559,14 @@ fn check_stmt(
             if let Node::Call { callee, args } = prog.get(*e) {
                 if resolve_callee(callee, uses) == "std::task::send" && args.len() == 2 {
                     if let Node::Var(src) = prog.get(args[1]) {
-                        if flow.is_borrowed(src) {
-                            diags.push(Diag { line, col, message: format!("cannot move `{}` while it is borrowed", src) });
+                        // 只有拥有所有权的类型才按值移动；int/bool/str 等 Copy 语义不动。
+                        let owned = scope.get(src).map(|(t, _)| is_owned_type(t)).unwrap_or(true);
+                        if owned {
+                            if flow.is_borrowed(src) {
+                                diags.push(Diag { line, col, message: format!("cannot move `{}` while it is borrowed", src) });
+                            }
+                            flow.moved.insert(src.clone());
                         }
-                        flow.moved.insert(src.clone());
                     }
                 }
                 // C 内存所有权：free(p) 消费 p，之后再使用 p 会被 move 检查拦下。

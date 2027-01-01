@@ -5446,3 +5446,82 @@ fn 原生种子支持keygen_sign_verify() {
     assert!(!out.status.success(), "tampered data must fail verification");
     assert!(String::from_utf8_lossy(&out.stdout).contains("digest mismatch"), "{}", String::from_utf8_lossy(&out.stdout));
 }
+
+#[test]
+fn test里spawn任务可用() {
+    let src = temp_file("test_task_spawn.ru", r#"
+use std::task;
+fn square(x: int) -> int { return x * x; }
+#[test]
+fn t_task() {
+    let t = task::spawn("square", [7]);
+    assert(task::join(t) == 49);
+}
+fn main() { }
+"#);
+    let (ok, out, err) = run_cli(&["test", src.to_str().unwrap()]);
+    assert!(ok, "ruc test with task::spawn failed: {}{}", out, err);
+    assert!(out.contains("1 passed / 1 total"), "{}", out);
+}
+
+#[test]
+fn task_send不影响int变量() {
+    let src = temp_file("task_send_int.ru", r#"
+use std::io;
+use std::task;
+fn main() {
+    needs { std::io }
+    let ch = task::chan();
+    let x = 1;
+    task::send(ch, x);
+    println(str(x));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "task::send on int should not mark moved: {}{}", out, err);
+    assert!(out.starts_with('1'), "{}", out);
+}
+
+#[test]
+fn spawn参数个数不匹配报错() {
+    let src = temp_file("task_spawn_arity.ru", r#"
+use std::task;
+fn one(x: int) -> int { return x; }
+fn main() {
+    let a = task::spawn("one", [1, 2]);
+    println(str(task::join(a)));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(!ok, "spawn with wrong arg count must be rejected");
+    assert!(format!("{}{}", out, err).contains("expects 1 argument(s), got 2"), "{}{}", out, err);
+}
+
+#[test]
+fn wait_all后join仍可取回结果() {
+    let src = temp_file("task_wait_then_join.ru", r#"
+use std::io;
+use std::task;
+fn square(x: int) -> int { return x * x; }
+fn main() {
+    needs { std::io }
+    let t = task::spawn("square", [7]);
+    task::wait_all();
+    println(str(task::join(t)));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "wait_all then join failed: {}{}", out, err);
+    assert!(out.starts_with("49"), "{}", out);
+}
+
+#[test]
+fn clamp参数顺序非法报错() {
+    let src = temp_file("clamp_bad_minmax.ru", r#"
+use std::math;
+fn main() { println(str(math::clamp(5, 10, 0))); }
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(!ok, "clamp with min > max must return an error");
+    assert!(format!("{}{}", out, err).contains("min <= max"), "{}{}", out, err);
+}

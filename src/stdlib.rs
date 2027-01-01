@@ -478,7 +478,12 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         }
         "std::math::clamp" => {
             let v = a[0].as_int()?;
-            Ok(Value::Int(v.clamp(a[1].as_int()?, a[2].as_int()?)))
+            let lo = a[1].as_int()?;
+            let hi = a[2].as_int()?;
+            if lo > hi {
+                return Err(format!("math::clamp requires min <= max, got min={} max={}", lo, hi));
+            }
+            Ok(Value::Int(v.clamp(lo, hi)))
         }
 
         // ── std::rand（操作系统密码学安全随机数） ──
@@ -654,8 +659,13 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let vm_fuel = vm.fuel.map(|_| vm.fuel_limit);
             // 子任务共享同一通道注册表（消息通道跨任务可见）
             let vm_channels = vm.channels.clone();
-            if !bc.funcs.iter().any(|f| f.name == fname) {
-                return Err(format!("cannot start task: undefined function `{}`", fname));
+            let target = bc.funcs.iter().find(|f| f.name == fname)
+                .ok_or_else(|| format!("cannot start task: undefined function `{}`", fname))?;
+            if target.param_count as usize != fargs.len() {
+                return Err(format!(
+                    "task::spawn: function `{}` expects {} argument(s), got {}",
+                    fname, target.param_count, fargs.len()
+                ));
             }
             let handle = std::thread::spawn(move || {
                 let mut child = Vm::new(Vec::new());

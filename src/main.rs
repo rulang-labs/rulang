@@ -821,6 +821,7 @@ fn cmd_test(args: &[String]) -> Result<(), String> {
             total += 1;
             let mut vm = Vm::new(Vec::new());
             vm.echo_stdout = false;
+            vm.bc_snapshot = Some(bc.clone());
             // 与 main 入口一致：先执行全局初始化 `$init`，再跑测试函数（issue #2）。
             if bc.funcs.iter().any(|f| f.name == "$init") {
                 if let Err(e) = vm.call_function(&bc, "$init", Vec::new()) {
