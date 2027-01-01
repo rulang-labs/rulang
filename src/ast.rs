@@ -64,6 +64,8 @@ pub enum Node {
         is_test: bool,
         is_interrupt: bool,
         is_task: bool,
+        /// `#[export]`：该函数进入闭源库的 `.rui` 接口契约（P6-4）。
+        is_export: bool,
     },
     /// `extern "C" { fn name(params) -> ret; ... }`：外部函数声明（FFI 语法层）。
     Extern {

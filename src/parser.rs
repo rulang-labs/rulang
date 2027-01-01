@@ -72,6 +72,7 @@ impl<'a> Parser<'a> {
             let mut is_test = false;
             let mut is_interrupt = false;
             let mut is_task = false;
+            let mut is_export = false;
             if self.at(TokKind::Attr) {
                 let attr = self.bump().lexeme.clone();
                 if attr == "repr(C)" {
@@ -82,8 +83,11 @@ impl<'a> Parser<'a> {
                 } else if attr == "task" {
                     // 裸机可抢占任务属性（K3）：函数由定时器中断驱动的调度器轮转执行
                     is_task = true;
+                } else if attr == "export" {
+                    // 闭源库导出属性（P6-4）：该函数进入 .rui 接口契约
+                    is_export = true;
                 } else if attr != "test" {
-                    return Err(self.err(format!("attribute `#[{}]` is not supported; only `#[test]`, `#[repr(C)]`, `#[interrupt]` and `#[task]` are supported", attr)));
+                    return Err(self.err(format!("attribute `#[{}]` is not supported; only `#[test]`, `#[repr(C)]`, `#[interrupt]`, `#[task]` and `#[export]` are supported", attr)));
                 } else {
                     is_test = true;
                 }
@@ -103,7 +107,7 @@ impl<'a> Parser<'a> {
                     self.prog.top.push(id);
                 }
                 TokKind::Fn => {
-                    let id = self.parse_fn(is_test, is_interrupt, is_task)?;
+                    let id = self.parse_fn(is_test, is_interrupt, is_task, is_export)?;
                     self.prog.top.push(id);
                 }
                 TokKind::Let | TokKind::Var => {
@@ -211,7 +215,7 @@ impl<'a> Parser<'a> {
         Ok(self.node(Node::Let { name, ty, init, mutable }, line, col))
     }
 
-    fn parse_fn(&mut self, is_test: bool, is_interrupt: bool, is_task: bool) -> Result<NodeId, ParseError> {
+    fn parse_fn(&mut self, is_test: bool, is_interrupt: bool, is_task: bool, is_export: bool) -> Result<NodeId, ParseError> {
         let tok = self.expect(TokKind::Fn, "`fn`")?;
         let (line, col) = (tok.line, tok.col);
         let name = self.expect(TokKind::Ident, "function name")?.lexeme.clone();
@@ -268,7 +272,7 @@ impl<'a> Parser<'a> {
         }
         self.expect(TokKind::RBrace, "`}`")?;
         Ok(self.node(
-            Node::Fn { name, params, ret, body, effects, is_test, is_interrupt, is_task },
+            Node::Fn { name, params, ret, body, effects, is_test, is_interrupt, is_task, is_export },
             line, col,
         ))
     }

@@ -25,6 +25,7 @@ mod diag;
 mod doc;
 mod ed25519;
 mod elf64;
+mod interface;
 mod ir_dump;
 mod mc;
 mod lexer;
@@ -344,6 +345,9 @@ fn dependency_source_bundle(entry: &str) -> Result<Option<String>, String> {
 }
 
 fn cmd_build(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|x| x == "--interface") {
+        return cmd_build_interface(args);
+    }
     let native = args.iter().any(|x| x == "--native");
     let tests = args.iter().any(|x| x == "--tests");
     let target_str = args.iter()
@@ -419,6 +423,58 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
             (true, None) => format!(" [{}]", target.name()),
             _ => String::new(),
         });
+    Ok(())
+}
+
+fn interface_version(file: &str) -> String {
+    let dir = Path::new(file).parent().unwrap_or_else(|| Path::new("."));
+    let mut candidates: Vec<std::path::PathBuf> = vec![dir.join("ru.toml")];
+    if let Some(parent) = dir.parent() {
+        candidates.push(parent.join("ru.toml"));
+    }
+    for cand in candidates {
+        if let Ok(text) = fs::read_to_string(&cand) {
+            for line in text.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("version") {
+                    if let Some(val) = rest.trim_start().strip_prefix('=') {
+                        let v = val.trim().trim_matches('"').to_string();
+                        if !v.is_empty() {
+                            return v;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    "0.1.0".to_string()
+}
+
+fn cmd_build_interface(args: &[String]) -> Result<(), String> {
+    let mut rest: Vec<String> = Vec::new();
+    let mut out: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--interface" => { i += 1; }
+            "-o" | "--output" => {
+                out = Some(args.get(i + 1).ok_or("-o requires a path")?.clone());
+                i += 2;
+            }
+            _ => { rest.push(args[i].clone()); i += 1; }
+        }
+    }
+    let file = rest.first().ok_or("usage: ruc build --interface <file.ru> [-o out.rui]")?;
+    let src = read_src(file)?;
+    let tokens = lexer::lex(&src).map_err(|e| format!("line {}, column {}: lexer: {}", e.line, e.col, e.message))?;
+    let prog = parser::parse(&tokens).map_err(|e| format!("line {}, column {}: parser: {}", e.line, e.col, e.message))?;
+    let stem = Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or("package");
+    let version = interface_version(file);
+    let text = interface::generate(&prog, &src, stem, &version)?;
+    let out_path = out.unwrap_or_else(|| Path::new(file).with_extension("rui").to_string_lossy().to_string());
+    fs::write(&out_path, text.as_bytes()).map_err(|e| format!("failed to write `{}`: {}", out_path, e))?;
+    let count = text.lines().filter(|l| l.starts_with("fn ")).count();
+    println!("built {} ({} exported functions)", out_path, count);
     Ok(())
 }
 

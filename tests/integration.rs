@@ -4666,3 +4666,38 @@ fn main() {
     let delta: i64 = out.lines().find_map(|l| l.trim().parse().ok()).unwrap_or(0);
     assert!(delta > 0, "VM arena_used should reflect container allocations: {}", out);
 }
+
+#[test]
+fn 闭源库接口契约生成() {
+    let src = temp_file("iface_lib.ru", r#"
+/// Adds two numbers.
+#[export]
+fn add(a: int, b: int) -> int { return a + b; }
+
+#[export]
+fn read_cfg(path: str) -> str {
+    needs { std::fs }
+    return path;
+}
+
+fn helper(x: int) -> int { return x; }
+"#);
+    let (ok, _, err) = run_cli(&["check", src.to_str().unwrap()]);
+    assert!(ok, "check with #[export] failed: {}", err);
+
+    let out = root().join(".ruc").join("test").join("iface_lib.rui");
+    let (ok, stdout, err) = run_cli(&["build", "--interface", src.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(ok, "ruc build --interface failed: {}", err);
+    let text = fs::read_to_string(&out).unwrap();
+    assert!(text.contains("package iface_lib 0.1.0"), "{}", text);
+    assert!(text.contains("abi "), "{}", text);
+    assert!(text.contains("/// Adds two numbers."), "{}", text);
+    assert!(text.contains("fn add(a: int, b: int) -> int"), "{}", text);
+    assert!(text.contains("fn read_cfg(path: str) -> str needs { std::fs }"), "{}", text);
+    assert!(!text.contains("helper"), "{}", text);
+    assert!(stdout.contains("2 exported functions"), "{}", stdout);
+
+    let plain = temp_file("iface_plain.ru", "fn helper2(x: int) -> int { return x; }\n");
+    let (ok, _, err) = run_cli(&["build", "--interface", plain.to_str().unwrap()]);
+    assert!(!ok && err.contains("#[export]"), "expected #[export] diagnostic, got: {}", err);
+}

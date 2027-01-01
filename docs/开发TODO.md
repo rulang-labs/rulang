@@ -302,7 +302,10 @@
   - 已完成（部分）：3 个示例应用 `examples/app_wordcount.ru`（词频统计 + JSON 输出）、`examples/app_json_stats.ru`（JSON 解析求和）、`examples/app_fizzbuzz.ru`（FizzBuzz），各自带 `#[test]`，`ruc test` 通过。
   - 已完成（部分）：`ruc publish examples/demo_project` 到本地注册表（测试 `示例工程可发布到注册表`）。
   - 待做：正式发布到可访问的注册表站点。
-- [ ] **P6-4** 接口契约 `.rui`：语法与解析、`#[export]` 标记、`ruc build --interface` 从源码生成接口文件（详见 `docs/库分发与二进制包设计.md`）。
+- [x] **P6-4** 接口契约 `.rui`：语法与解析、`#[export]` 标记、`ruc build --interface` 从源码生成接口文件（详见 `docs/库分发与二进制包设计.md`）。
+  - 已完成：`#[export]` 属性（`src/parser.rs`、`src/ast.rs` 的 `is_export`）；`src/interface.rs` 生成契约（`package <名> <版本>`、`abi <签名 SHA-256 前 16 位>`、`///` 文档、`needs` 效果）与 `parse()` 解析（校验 abi、错误行定位）；`ruc build --interface <file.ru> [-o out.rui]` 输出契约（默认 `<stem>.rui`，版本读同目录 `ru.toml`，默认 0.1.0）。
+  - 测试：`interface_roundtrip`、`interface_rejects_bad_abi`、`interface_rejects_bad_line`（单测），`闭源库接口契约生成`（集成测试，含未导出函数诊断）。
+  - 说明：Stage 1 / native_compiler 尚未认识 `#[export]` 属性，随 P6-5 一起同步。
 - [ ] **P6-5** 闭源二进制依赖：`ru.toml` 增加 `interface`/`entry`；`ruc check`/`build` 用 `.rui` 做类型与 `needs` 效果检查，VM 加载 `.rubc` 实现（无源码可编译运行）。
 - [ ] **P6-6** 接口哈希即 ABI：产物头写入 `.rui` 内容哈希，加载与构建时不一致直接编译期报错。
 - [ ] **P6-7** 原生闭源库：`#[export]` 导出 C ABI，`ruc build --lib` 产出 `.a`/`.so`/`.dll` 并以 `.a` 静态链接。
