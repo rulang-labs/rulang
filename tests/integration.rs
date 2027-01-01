@@ -5448,6 +5448,61 @@ fn 原生种子支持keygen_sign_verify() {
 }
 
 #[test]
+fn 原生种子支持doc与explain() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+
+    let doc_src = temp_file("native_doc_sample.ru", r#"
+/// 示例函数
+/// 第二行说明
+fn add(a: int, b: int) -> int { return a + b; }
+
+/// 顶层常量
+let LIMIT = 10;
+
+/// 可重绑定变量
+var counter = 0;
+
+#[test]
+/// 测试用例
+fn t_add() {
+    assert(add(1, 2) == 3);
+}
+"#);
+    let doc_path = doc_src.to_str().unwrap().replace('\\', "/");
+
+    let mut cases: Vec<Vec<String>> = vec![
+        vec!["doc".to_string(), "examples/hello.ru".to_string()],
+        vec!["doc".to_string(), "examples/hello.ru".to_string(), "--json".to_string()],
+        vec!["doc".to_string(), "std/collections.ru".to_string()],
+        vec!["doc".to_string(), "std/collections.ru".to_string(), "--json".to_string()],
+        vec!["doc".to_string(), doc_path.clone()],
+        vec!["doc".to_string(), doc_path.clone(), "--json".to_string()],
+    ];
+    for args in cases.drain(..) {
+        let out = Command::new(&seed).current_dir(root()).args(&args).output().unwrap();
+        assert!(out.status.success(), "{:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let (ok, expected, err) = run_cli(&refs);
+        assert!(ok, "stage0 doc failed for {:?}: {}", args, err);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "doc output mismatch for {:?}", args);
+    }
+
+    for code in ["L001", "l009", "S016", "P001", "L999"] {
+        let out = Command::new(&seed).current_dir(root()).args(["explain", code]).output().unwrap();
+        assert!(out.status.success(), "explain {} failed", code);
+        let (ok, expected, err) = run_cli(&["explain", code]);
+        assert!(ok, "stage0 explain {} failed: {}", code, err);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "explain output mismatch for {}", code);
+    }
+
+    let out = Command::new(&seed).current_dir(root()).args(["explain", "ZZZ"]).output().unwrap();
+    assert!(!out.status.success(), "unknown diagnostic code must exit non-zero");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("unknown diagnostic code"), "{}",
+        String::from_utf8_lossy(&out.stdout));
+}
+
+#[test]
 fn test里spawn任务可用() {
     let src = temp_file("test_task_spawn.ru", r#"
 use std::task;

@@ -12050,6 +12050,234 @@ fn cmd_verify(argv: list) -> unit {
     }
     println("ok " + pubkey + " (" + str(len(paths)) + " file(s) verified)");
 }
+/// `ruc doc`：从 `///` 文档注释生成文档（Markdown / JSON），与 Stage 0 对齐。
+fn doc_basename(path: str) -> str {
+    var i = len(path) - 1;
+    while i >= 0 {
+        let c = slice(path, i, i + 1);
+        if c == "/" || c == "\\" { return slice(path, i + 1, len(path)); }
+        i = i - 1;
+    }
+    return path;
+}
+
+fn doc_signature_of(line: str, stop: str) -> str {
+    let idx = find(line, stop);
+    if idx < 0 { return trim(line); }
+    return trim(slice(line, 0, idx));
+}
+
+fn doc_decl_name(sig: str, kind: str) -> str {
+    var rest = sig;
+    if kind == "fn" { rest = slice(sig, 3, len(sig)); }
+    else if kind == "let" { rest = slice(sig, 4, len(sig)); }
+    else if kind == "var" { rest = slice(sig, 4, len(sig)); }
+    rest = trim(rest);
+    let cs = chars(rest);
+    var end = len(cs);
+    var i = 0;
+    while i < len(cs) {
+        let c = str(get(cs, i));
+        if c == "(" || c == ":" || c == " " || c == "=" { end = i; break; }
+        i = i + 1;
+    }
+    return trim(slice(rest, 0, end));
+}
+
+fn cmd_doc(argv: list) -> unit {
+    needs { std::io, std::fs }
+    var want_json = false;
+    var path = "";
+    var i = 1;
+    while i < len(argv) {
+        let a = str(get(argv, i));
+        if a == "--json" { want_json = true; }
+        else if path == "" { path = a; }
+        i = i + 1;
+    }
+    if path == "" {
+        println("usage: ruc doc [--json] <file.ru>");
+        exit(1);
+    }
+    let src = read_file(path);
+    let lines = split(src, "\n");
+    let kinds = [];
+    let names = [];
+    let sigs = [];
+    let doc_lines = [];
+    let line_nos = [];
+    var pending = [];
+    var is_test = false;
+    var li = 0;
+    while li < len(lines) {
+        let trimmed = trim(str(get(lines, li)));
+        if starts_with(trimmed, "///") {
+            var rest = slice(trimmed, 3, len(trimmed));
+            if starts_with(rest, " ") { rest = slice(rest, 1, len(rest)); }
+            push(pending, rest);
+            li = li + 1;
+            continue;
+        }
+        if trimmed == "" {
+            pending = [];
+            is_test = false;
+            li = li + 1;
+            continue;
+        }
+        if starts_with(trimmed, "#[") {
+            if starts_with(trimmed, "#[test]") { is_test = true; }
+            li = li + 1;
+            continue;
+        }
+        if len(pending) == 0 {
+            is_test = false;
+            li = li + 1;
+            continue;
+        }
+        var kind = "";
+        var sig = "";
+        if starts_with(trimmed, "fn ") {
+            kind = "fn";
+            sig = doc_signature_of(trimmed, "{");
+        } else if starts_with(trimmed, "let ") {
+            kind = "let";
+            sig = doc_signature_of(trimmed, "=");
+        } else if starts_with(trimmed, "var ") {
+            kind = "var";
+            sig = doc_signature_of(trimmed, "=");
+        } else {
+            pending = [];
+            is_test = false;
+            li = li + 1;
+            continue;
+        }
+        if is_test { push(kinds, "test"); } else { push(kinds, kind); }
+        push(names, doc_decl_name(sig, kind));
+        push(sigs, sig);
+        push(doc_lines, pending);
+        push(line_nos, li + 1);
+        pending = [];
+        is_test = false;
+        li = li + 1;
+    }
+    if want_json {
+        var js = "[\n";
+        var ii = 0;
+        while ii < len(sigs) {
+            let ds = get(doc_lines, ii);
+            var djson = "";
+            var di = 0;
+            while di < len(ds) {
+                if di > 0 { djson = djson + ", "; }
+                djson = djson + json_escape(str(get(ds, di)));
+                di = di + 1;
+            }
+            js = js + "  {\"line\": " + str(get(line_nos, ii)) + ", \"kind\": " + json_escape(str(get(kinds, ii))) + ", \"name\": " + json_escape(str(get(names, ii))) + ", \"signature\": " + json_escape(str(get(sigs, ii))) + ", \"doc\": [" + djson + "]}";
+            if ii + 1 < len(sigs) { js = js + ","; }
+            js = js + "\n";
+            ii = ii + 1;
+        }
+        js = js + "]\n";
+        print(js);
+        return;
+    }
+    let title = doc_basename(path);
+    var out = "# " + title + "\n";
+    var mi = 0;
+    while mi < len(sigs) {
+        out = out + "\n## " + str(get(sigs, mi)) + "\n\n";
+        let md = get(doc_lines, mi);
+        var mj = 0;
+        while mj < len(md) {
+            out = out + str(get(md, mj)) + "\n";
+            mj = mj + 1;
+        }
+        mi = mi + 1;
+    }
+    print(out);
+}
+
+/// 诊断错误码解释表（与 Stage 0 `src/diag.rs` 的 DIAGNOSTICS 同步）。
+fn diag_table() -> list {
+    return [
+        {"code": "L001", "cat": "lexer", "help": "block comments can nest at most 64 levels", "fix": "reduce nesting depth"},
+        {"code": "L002", "cat": "lexer", "help": "every `/*` needs a matching `*/`", "fix": "close the block comment with `*/`"},
+        {"code": "L003", "cat": "lexer", "help": "string literals are single-line", "fix": "use `\\n` for a newline"},
+        {"code": "L004", "cat": "lexer", "help": "an escape sequence is `\\` followed by a character", "fix": "complete or remove the trailing backslash"},
+        {"code": "L005", "cat": "lexer", "help": "Unicode escapes use `\\u{hex}`", "fix": "write `\\u{1F600}` style escapes"},
+        {"code": "L006", "cat": "lexer", "help": "Unicode escapes use `\\u{hex}`", "fix": "add the closing `}`"},
+        {"code": "L007", "cat": "lexer", "help": "the hex digits are not a valid code point", "fix": "use hex digits only"},
+        {"code": "L008", "cat": "lexer", "help": "the value is not a valid Unicode scalar value", "fix": "use a legal code point"},
+        {"code": "L009", "cat": "lexer", "help": "supported escapes: \\n \\t \\r \\0 \\\" \\\\ \\u{...}", "fix": "use a supported escape"},
+        {"code": "L010", "cat": "lexer", "help": "every string literal needs a closing quote", "fix": "add the closing `\"`"},
+        {"code": "L011", "cat": "lexer", "help": "character literals only support simple escapes", "fix": "use `'a'` or a supported escape"},
+        {"code": "L012", "cat": "lexer", "help": "character literals hold a single character", "fix": "use `'a'` or a string literal"},
+        {"code": "L013", "cat": "lexer", "help": "attributes use `#[name]`", "fix": "close the attribute with `]`"},
+        {"code": "L014", "cat": "lexer", "help": "integer literals need at least one digit", "fix": "add digits after the prefix"},
+        {"code": "L015", "cat": "lexer", "help": "integers are signed 64-bit", "fix": "use a value within the i64 range"},
+        {"code": "L016", "cat": "lexer", "help": "rulang has `int` only", "fix": "use integers or ratios"},
+        {"code": "L017", "cat": "lexer", "help": "the character is not part of the language", "fix": "remove or replace the character"},
+        {"code": "P007", "cat": "parser", "help": "an expression was expected here", "fix": "supply a valid expression"},
+        {"code": "P002", "cat": "parser", "help": "only `#[test]` is supported", "fix": "use `#[test]` or remove the attribute"},
+        {"code": "P003", "cat": "parser", "help": "`let` bindings always need an initializer", "fix": "write `let x = initial_value;`"},
+        {"code": "P004", "cat": "parser", "help": "assignment targets must be a variable or an index", "fix": "assign to `x` or `a[i]`"},
+        {"code": "P005", "cat": "parser", "help": "the integer literal does not fit in i64", "fix": "use a smaller value"},
+        {"code": "P006", "cat": "parser", "help": "module paths are only valid as call callees", "fix": "call it as `module::function(...)`"},
+        {"code": "P001", "cat": "parser", "help": "the parser expected a specific token here", "fix": "check the missing punctuation or keyword"},
+        {"code": "S001", "cat": "semantic", "help": "the `use` path is not a known std module", "fix": "see `ruc spec` for the module list"},
+        {"code": "S002", "cat": "semantic", "help": "top-level globals must be unique", "fix": "rename one of the globals"},
+        {"code": "S005", "cat": "semantic", "help": "parameter types must be known types", "fix": "use a valid type name"},
+        {"code": "S006", "cat": "semantic", "help": "return types must be known types", "fix": "use a valid type name"},
+        {"code": "S008", "cat": "semantic", "help": "capabilities must be declared in `needs`", "fix": "use one of the listed capability names"},
+        {"code": "S009", "cat": "semantic", "help": "a function with a return type must return a value", "fix": "add a `return` statement"},
+        {"code": "S004", "cat": "semantic", "help": "functions are identified by name", "fix": "rename the duplicate function"},
+        {"code": "S007", "cat": "semantic", "help": "the initializer type does not match the annotation", "fix": "fix the annotation or the initializer"},
+        {"code": "S003", "cat": "semantic", "help": "the type name is not part of the language", "fix": "use `ruc spec` to list valid types"},
+        {"code": "S010", "cat": "semantic", "help": "the annotated type and the initializer disagree", "fix": "fix the annotation or the initializer"},
+        {"code": "S011", "cat": "semantic", "help": "the assigned value has the wrong type", "fix": "assign a value of the target type"},
+        {"code": "S012", "cat": "semantic", "help": "`for` works on list/str/bytes/map", "fix": "iterate over a supported container"},
+        {"code": "S013", "cat": "semantic", "help": "the returned expression has the wrong type", "fix": "return a value of the declared type"},
+        {"code": "S014", "cat": "semantic", "help": "the expression has a different type", "fix": "coerce explicitly (str()/int()/bool())"},
+        {"code": "S015", "cat": "semantic", "help": "`?` only works on option/result values", "fix": "use `?` on an option or result"},
+        {"code": "S016", "cat": "semantic", "help": "owned values (list/map/bytes) move on assignment", "fix": "call `clone()` to make an independent copy"},
+        {"code": "S017", "cat": "semantic", "help": "the variable is not in scope", "fix": "declare it with `let`/`var` or fix the name"},
+        {"code": "S018", "cat": "semantic", "help": "the call has the wrong number of arguments", "fix": "match the function signature"},
+        {"code": "S019", "cat": "semantic", "help": "the built-in has a fixed arity", "fix": "pass the expected number of arguments"},
+        {"code": "S020", "cat": "semantic", "help": "the callee is not defined", "fix": "define the function or check the name"},
+        {"code": "S021", "cat": "semantic", "help": "the literal does not fit in the target integer type", "fix": "use a value in range"},
+        {"code": "S022", "cat": "semantic", "help": "fixed-size array literal has the wrong element count", "fix": "match the declared length"},
+        {"code": "S023", "cat": "semantic", "help": "extern functions are the raw FFI layer and may only be called inside `unsafe { ... }`", "fix": "wrap the call in an `unsafe { ... }` block"},
+        {"code": "L999", "cat": "lexer", "help": "unclassified lexer diagnostic", "fix": ""},
+        {"code": "P999", "cat": "parser", "help": "unclassified parser diagnostic", "fix": ""},
+        {"code": "S999", "cat": "semantic", "help": "unclassified semantic diagnostic", "fix": ""},
+    ];
+}
+
+fn cmd_explain(argv: list) -> unit {
+    needs { std::io }
+    if len(argv) < 2 {
+        println("usage: ruc explain <code>");
+        exit(1);
+    }
+    let given = str(get(argv, 1));
+    let code = upper(given);
+    let table = diag_table();
+    var i = 0;
+    while i < len(table) {
+        let it = get(table, i);
+        if get(it, "code") == code {
+            println(get(it, "code") + " (" + get(it, "cat") + ")");
+            println("  help: " + get(it, "help"));
+            let fx = get(it, "fix");
+            if fx != "" { println("  fix:  " + fx); }
+            return;
+        }
+        i = i + 1;
+    }
+    println("error: unknown diagnostic code `" + given + "`; run `ruc spec --json` to list codes");
+    exit(1);
+}
+
 fn default_native_out_path(in_path: str) -> str {
     var i = len(in_path);
     while i > 0 {
@@ -12148,6 +12376,8 @@ fn usage() -> unit {
     println("       ruc keygen --email <addr> [-o file]");
     println("       ruc sign <file>... --key <keyfile> [-o out.sig]");
     println("       ruc verify <file>... --sig <sigfile> [--pub <hex>]");
+    println("       ruc doc [--json] <file.ru>");
+    println("       ruc explain <diagnostic-code>");
 }
 
 fn create_project(name: str) -> unit {
@@ -13242,6 +13472,8 @@ fn main() {
         if cmd0 == "keygen" { cmd_keygen(argv); return; }
         if cmd0 == "sign" { cmd_sign(argv); return; }
         if cmd0 == "verify" { cmd_verify(argv); return; }
+        if cmd0 == "doc" { cmd_doc(argv); return; }
+        if cmd0 == "explain" { cmd_explain(argv); return; }
     }
     let opts = parse_native_args(argv);
     let mode: str = get(opts, "mode");
