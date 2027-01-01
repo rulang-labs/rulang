@@ -1,0 +1,9 @@
+# QEMU virt 裸机固件示例：通过 path 依赖使用 std/bsp 的 PL011 UART 驱动。
+[package]
+name = "bsp_qemu"
+version = "0.1.0"
+edition = "ru0.1"
+entry = "main.ru"
+
+[dependencies]
+bsp = { path = "../../std/bsp" }

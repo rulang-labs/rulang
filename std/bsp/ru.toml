@@ -1,0 +1,4 @@
+[package]
+name = "bsp"
+version = "0.1.0"
+edition = "ru0.1"

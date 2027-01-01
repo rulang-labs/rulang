@@ -4342,6 +4342,24 @@ fn 裸机测试框架生成测试入口() {
 }
 
 #[test]
+fn 裸机BSP源码层驱动串口() {
+    let elf = root().join(".ruc").join("test").join("bsp_qemu.elf");
+    let (ok, out, err) = run_cli(&[
+        "build", "--native", "--target", "aarch64-unknown-none",
+        "embedded/bsp_qemu/main.ru", "-o", elf.to_str().unwrap(),
+    ]);
+    assert!(ok, "BSP build failed: {}{}", out, err);
+    let bytes = fs::read(&elf).unwrap();
+    assert_eq!(u16::from_le_bytes(bytes[18..20].try_into().unwrap()), 183, "expected aarch64 ELF");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("rulang bare-metal BSP: PL011 UART driver ok"), "BSP example strings missing");
+    assert!(text.contains("answer = "), "BSP example strings missing");
+    // path 依赖的 BSP 源码已并入映像（UART 驱动函数被编译）。
+    assert!(text.contains("uart_print_int"), "BSP dependency source not bundled");
+    assert!(text.contains("uart_putc"), "BSP dependency source not bundled");
+}
+
+#[test]
 fn 示例工程可发布到注册表() {
     let base = root().join(".ruc").join("test").join("publish_demo");
     let _ = fs::remove_dir_all(&base);

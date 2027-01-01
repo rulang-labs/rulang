@@ -119,6 +119,7 @@ jobs:
           ./target/debug/ruc build --native --target aarch64-unknown-none examples/embedded_uart.ru -o .ruc/embedded_uart.elf
           ./target/debug/ruc build --native --target aarch64-unknown-none examples/embedded_mmio.ru -o .ruc/embedded_mmio.elf
           ./target/debug/ruc build --tests --native --target aarch64-unknown-none examples/embedded_tests.ru -o .ruc/embedded_tests.elf
+          ./target/debug/ruc build --native --target aarch64-unknown-none embedded/bsp_qemu/main.ru -o .ruc/bsp_qemu.elf
 
       - name: Run bare-metal ELF in QEMU
         shell: bash
@@ -135,6 +136,10 @@ jobs:
           cat .ruc/embedded_tests.out
           grep -q "test arithmetic ... ok" .ruc/embedded_tests.out
           grep -q "ALL TESTS PASSED (3 tests)" .ruc/embedded_tests.out
+          timeout 10s qemu-system-aarch64 -machine virt -cpu cortex-a57 -nographic -m 256M -kernel .ruc/bsp_qemu.elf > .ruc/bsp_qemu.out 2>&1
+          cat .ruc/bsp_qemu.out
+          grep -q "rulang bare-metal BSP: PL011 UART driver ok" .ruc/bsp_qemu.out
+          grep -q "answer = 42" .ruc/bsp_qemu.out
           exit 0
 
   linux-aarch64:

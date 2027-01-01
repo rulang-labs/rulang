@@ -206,7 +206,7 @@
   - 已完成（部分）：ELF 节头表 `.text/.rodata/.data/.bss/.shstrtab`（`src/elf64.rs`，测试 `elf节头表含链接段布局`）；固定宽度整数、`unsafe`/裸指针、`#[interrupt]` 与向量表、UART panic 处理器已具备。
   - 已完成（部分）：裸机 AArch64 每核栈——启动序言读取 MPIDR_EL1.Aff0，栈顶 = 0x44000000 - core*64KB（测试 `裸机每核栈读取MPIDR`）。
   - 已完成（部分）：qemu 裸机测试框架——`ruc build --tests --native --target aarch64-unknown-none <file.ru>` 生成测试入口（依次调用全部 `#[test]` 并打印 `test <name> ... ok` 与 `ALL TESTS PASSED (n tests)`，输出走 UART）；新增 `examples/embedded_tests.ru`，CI `embedded-qemu` job 增加 QEMU 回归，测试 `裸机测试框架生成测试入口`（主机侧执行同一入口并校验 aarch64 ELF 头与字符串）。
-  - 待做：BSP 封装。
+  - 已完成：BSP 源码层——`std/bsp/pl011.ru` 用 rulang 封装 QEMU virt 的 PL011 UART（`uart_init`/`uart_tx_ready`/`uart_putc`/`uart_puts`/`uart_println`/`uart_print_int`），通过 `ru.toml` 的 path 依赖并入固件；示例工程 `embedded/bsp_qemu/`（`ruc build --native --target aarch64-unknown-none embedded/bsp_qemu/main.ru`）在 QEMU 中输出 `rulang bare-metal BSP: PL011 UART driver ok` 与 `answer = 42`；CI `embedded-qemu` job 增加该回归，测试 `裸机BSP源码层驱动串口`。
   - 验收：QEMU 中断计数走 UART；panic 打印位置并停机。
 - [ ] **K2 内存管理**：物理帧分配器、页表 + MMU、内核堆分配器（bump → slab）、地址空间与 MMIO 映射。
   - 验收：打开 MMU 后内核继续运行；页表映射测试在 QEMU 通过。
