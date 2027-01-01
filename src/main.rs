@@ -361,6 +361,23 @@ fn collect_dependency_bundle(entry: &str) -> Result<DependencyBundle, String> {
                     let impl_path = d.join(&dep_manifest.entry);
                     let bytes = fs::read(&impl_path)
                         .map_err(|e| format!("failed to read implementation `{}`: {}", impl_path.display(), e))?;
+                    if let Some(expected) = &parsed.abi {
+                        match bc::abi_of(&bytes) {
+                            Some(actual) if &actual == expected => {}
+                            Some(actual) => {
+                                return Err(format!(
+                                    "interface abi mismatch for package `{}`: `{}` declares `{}` but `{}` was built against `{}`; rebuild the library",
+                                    pkg, iface_file, expected, dep_manifest.entry, actual
+                                ));
+                            }
+                            None => {
+                                return Err(format!(
+                                    "`{}` has no interface abi footer (expected `{}`); rebuild the library from the same source as `{}`",
+                                    dep_manifest.entry, expected, iface_file
+                                ));
+                            }
+                        }
+                    }
                     bundle.rubc.push((pkg, bytes));
                 }
                 continue;
@@ -379,6 +396,14 @@ fn collect_dependency_bundle(entry: &str) -> Result<DependencyBundle, String> {
         bundle.source = Some(combined);
     }
     Ok(bundle)
+}
+
+/// 入口源码里 `#[export]` 函数集合的 ABI 指纹（没有导出函数时为 None）。
+fn entry_export_abi(file: &str) -> Option<String> {
+    let src = read_src(file).ok()?;
+    let tokens = lexer::lex(&src).ok()?;
+    let prog = parser::parse(&tokens).ok()?;
+    interface::exported_abi(&prog)
 }
 
 /// 编译入口文件（含依赖源码与 `.rubc` 实现链接）。
@@ -465,7 +490,10 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
         let externs = collect_externs(file)?;
         native::compile_target_with_link(&bc, target, &externs, &link_libs, &static_libs)?
     } else {
-        bc.encode()
+        match entry_export_abi(file) {
+            Some(abi) => bc.encode_with_abi(&abi),
+            None => bc.encode(),
+        }
     };
     fs::write(&out, &bytes).map_err(|e| format!("failed to write `{}`: {}", out, e))?;
     println!("built {} ({} bytes, {} functions, {} 16-byte instructions, {} us){}",
@@ -579,7 +607,7 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
             return emit_check_diags(json, items, human);
         }
     };
-    let externs = collect_dependency_bundle(file).map(|b| b.externs).unwrap_or_default();
+    let externs = collect_dependency_bundle(file)?.externs;
     let diags = sema::check_with_externs(&prog, &stdlib::builtin_arities(), &externs);
     if !diags.is_empty() {
         for d in &diags {

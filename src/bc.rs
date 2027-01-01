@@ -17,6 +17,25 @@ use crate::opcode::{
 
 pub const MAGIC: &[u8; 8] = b"RUBC0001";
 
+/// `.rubc` 尾部接口 ABI 后缀标记（P6-6）。
+pub const ABI_TAG: &[u8; 8] = b"\0RUABI01";
+
+/// 拆出字节码正文与可选的 ABI 后缀。
+fn split_abi(buf: &[u8]) -> (&[u8], Option<String>) {
+    if buf.len() > ABI_TAG.len() {
+        if let Some(i) = buf.windows(ABI_TAG.len()).rposition(|w| w == ABI_TAG) {
+            let abi = String::from_utf8_lossy(&buf[i + ABI_TAG.len()..]).to_string();
+            return (&buf[..i], Some(abi));
+        }
+    }
+    (buf, None)
+}
+
+/// 读取 `.rubc` 尾部的接口 ABI 指纹（没有后缀则返回 None）。
+pub fn abi_of(buf: &[u8]) -> Option<String> {
+    split_abi(buf).1
+}
+
 pub const CONST_INT: u8 = 0;
 pub const CONST_BOOL: u8 = 1;
 pub const CONST_STR: u8 = 2;
@@ -132,7 +151,17 @@ impl Bytecode {
         out
     }
 
+    /// P6-6：在字节码末尾附加接口 ABI 指纹（`\0RUABI01` + 十六进制哈希）。
+    /// 只有带 `#[export]` 的库才会附加；普通程序仍是不带后缀的 `.rubc`。
+    pub fn encode_with_abi(&self, abi: &str) -> Vec<u8> {
+        let mut out = self.encode();
+        out.extend_from_slice(ABI_TAG);
+        out.extend_from_slice(abi.as_bytes());
+        out
+    }
+
     pub fn decode(buf: &[u8]) -> Result<Self, String> {
+        let buf = split_abi(buf).0;
         if buf.len() < 8 || &buf[..8] != MAGIC {
             return Err("not a valid .rubc file (expected header RUBC0001)".to_string());
         }
@@ -307,8 +336,7 @@ impl Bytecode {
     }
 }
 
-fn read_u8(buf: &[u8], pos: &mut usize) -> Result<u8, String> {
-    if *pos >= buf.len() { return Err("unexpected end of bytecode".to_string()); }
+fn read_u8(buf: &[u8], pos: &mut usize) -> Result<u8, String> {    if *pos >= buf.len() { return Err("unexpected end of bytecode".to_string()); }
     let v = buf[*pos];
     *pos += 1;
     Ok(v)

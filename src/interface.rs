@@ -56,9 +56,11 @@ pub fn abi_hash(fns: &[FnSig]) -> String {
     hex
 }
 
-/// 从源码生成 `.rui` 契约文本。只导出带 `#[export]` 的非测试函数。
-pub fn generate(prog: &Program, src: &str, package: &str, version: &str) -> Result<String, String> {
-    let docs = doc::collect(src);
+fn exported_fns(prog: &Program, docs_src: Option<&str>) -> Vec<FnSig> {
+    let docs = match docs_src {
+        Some(src) => doc::collect(src),
+        None => Vec::new(),
+    };
     let mut fns: Vec<FnSig> = Vec::new();
     for &id in &prog.top {
         if let Node::Fn { name, params, ret, effects, is_test, is_export, .. } = prog.get(id) {
@@ -78,6 +80,19 @@ pub fn generate(prog: &Program, src: &str, package: &str, version: &str) -> Resu
             });
         }
     }
+    fns
+}
+
+/// 只计算源码中 `#[export]` 函数集合的 ABI 指纹（没有导出函数时为 None）。
+/// 用于把接口哈希写入 `.rubc` 产物（P6-6）。
+pub fn exported_abi(prog: &Program) -> Option<String> {
+    let fns = exported_fns(prog, None);
+    if fns.is_empty() { None } else { Some(abi_hash(&fns)) }
+}
+
+/// 从源码生成 `.rui` 契约文本。只导出带 `#[export]` 的非测试函数。
+pub fn generate(prog: &Program, src: &str, package: &str, version: &str) -> Result<String, String> {
+    let fns = exported_fns(prog, Some(src));
     if fns.is_empty() {
         return Err("no functions marked with `#[export]` (add `#[export]` above the functions you want to publish)".to_string());
     }

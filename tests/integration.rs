@@ -4760,3 +4760,33 @@ fn main() {
     let (ok, _, err) = run_cli(&["check", main_ru.to_str().unwrap()]);
     assert!(!ok && err.contains("expects 2 arguments"), "expected arity diagnostic, got: {}", err);
 }
+
+#[test]
+fn 闭源库接口变更拒绝旧实现() {
+    let base = root().join(".ruc").join("test").join("binlib_abi");
+    let pkg = base.join("libpkg");
+    let app = base.join("app");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&pkg).unwrap();
+    fs::create_dir_all(&app).unwrap();
+
+    let lib_src = temp_file("binlib_abi_src.ru", "#[export]\nfn add(a: int, b: int) -> int { return a + b; }\n");
+    let (ok, _, err) = run_cli(&["build", "--interface", lib_src.to_str().unwrap(), "-o", pkg.join("lib.rui").to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let (ok, _, err) = run_cli(&["build", lib_src.to_str().unwrap(), "-o", pkg.join("lib.rubc").to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    fs::write(pkg.join("ru.toml"), "[package]\nname = \"binlib\"\nversion = \"0.1.0\"\nentry = \"lib.rubc\"\ninterface = \"lib.rui\"\n").unwrap();
+    fs::write(app.join("ru.toml"), "[package]\nname = \"binlib_abi_app\"\nversion = \"0.1.0\"\nentry = \"main.ru\"\n\n[dependencies]\nbinlib = { path = \"../libpkg\" }\n").unwrap();
+    fs::write(app.join("main.ru"), "use binlib;\nfn main() { let x = binlib::add(1, 2); }\n").unwrap();
+    let main_ru = app.join("main.ru");
+    let (ok, _, err) = run_cli(&["check", main_ru.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+
+    // 接口新增了一个导出函数（ABI 变了），但 .rubc 仍是旧的
+    let lib_src2 = temp_file("binlib_abi_src2.ru", "#[export]\nfn add(a: int, b: int) -> int { return a + b; }\n#[export]\nfn extra() -> int { return 1; }\n");
+    let (ok, _, err) = run_cli(&["build", "--interface", lib_src2.to_str().unwrap(), "-o", pkg.join("lib.rui").to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let (ok, _, err) = run_cli(&["check", main_ru.to_str().unwrap()]);
+    assert!(!ok, "stale .rubc should be rejected");
+    assert!(err.contains("interface abi mismatch"), "expected abi mismatch diagnostic, got: {}", err);
+}

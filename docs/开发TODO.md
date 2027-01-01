@@ -312,7 +312,10 @@
   - 已完成：`ruc check`/`run`/`build` 通过 `collect_dependency_bundle` 读入闭源库依赖；`ruc run-bc` 直接跑链接后的字节码。
   - 测试：`闭源库二进制依赖可编译运行`（生成 `.rui`+`.rubc` → 删源码 → 依赖工程 `check`/`run`/`build`/`run-bc` 输出 `42` 与 `hi rulang`；参数个数不对报 `.rui` 签名诊断）。
   - 待做：`needs` 效果超集校验（当前依赖调用的能力约束尚未强制）；Stage 1 / native_compiler 的 `#[export]`/`.rui` 同步。
-- [ ] **P6-6** 接口哈希即 ABI：产物头写入 `.rui` 内容哈希，加载与构建时不一致直接编译期报错。
+- [x] **P6-6** 接口哈希即 ABI：产物头写入 `.rui` 内容哈希，加载与构建时不一致直接编译期报错。
+  - 已完成：`bc::ABI_TAG`（`\0RUABI01` + 十六进制哈希）后缀；`Bytecode::encode_with_abi` / `bc::abi_of`；`decode` 兼容带后缀与不带后缀的 `.rubc`。
+  - 已完成：`ruc build lib.ru -o lib.rubc` 在源码含 `#[export]` 时自动附加 `interface::exported_abi` 计算的签名哈希；消费方读取 `.rubc` 时与 `.rui` 的 `abi` 比对，不一致报 `interface abi mismatch`（缺后缀也报错并提示重建）。
+  - 测试：`闭源库接口变更拒绝旧实现`（接口新增导出函数而 `.rubc` 未重建 → `ruc check` 失败并给出 abi mismatch）；`ruc self-host` 不动点仍通过。
 - [ ] **P6-7** 原生闭源库：`#[export]` 导出 C ABI，`ruc build --lib` 产出 `.a`/`.so`/`.dll` 并以 `.a` 静态链接。
 - [ ] **P6-8** 契约与产物共同签名（ed25519），`ruc verify` 离线验签，防替换/降级。
 - [ ] **P6-9** 验收：发布一个闭源库 + 示例工程，验证「无源码也能编译、运行、`--sandbox` 仍生效」。
