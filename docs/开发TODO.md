@@ -128,6 +128,7 @@
   - 已完成（部分）：动态 `any` 容器——列表/映射元素类型冲突时合并为 `any` 并以 16 字节盒存储（push/set/索引写入自动装箱，读取后按标签动态分发 `str`/`type_of`/`len`/`print`）；native_x64 补齐 any 运行时（`any_to_str`/`any_type_of`/`any_len`）；测试 `自托管整数后端支持动态any容器`；重建原生种子（SHA-256 `a07777e2…`）。
   - 已完成（部分）：动态 `any` 算术与比较——`+ - * / %` 与 `== != < <= > >=` 在 any 操作数上调用运行时助手（整数/字符串/布尔按标签分派，`+` 支持字符串拼接）；修正多 `any` 形参调用时的实参装箱（按栈偏移就地改写）；测试 `自托管整数后端支持动态any算术与比较`；重建原生种子（SHA-256 `e4231aa6…`）。
   - 已完成（部分）：`std::net`——`tcp_connect`（socket/connect/write/read 系统调用，IPv4）、`http_get`/`http_post`（解析 `http://host[:port]/path`，拼接 HTTP/1.1 请求并剥离响应头返回响应体）；测试 `自托管整数后端支持网络`；重建原生种子（SHA-256 `3a3a8492…`）。
+  - 已完成（部分）：`std::net::tcp_serve`——`socket`/`setsockopt(SO_REUSEADDR)`/`bind`/`listen`/`accept`/`read`/`write` 循环，按行读取请求并 stripping 空白，按函数名动态分派调用 handler，写回响应，`max_requests` 计数；x64 后端补齐未调用函数的签名预推断；测试 `自托管整数后端支持tcp_serve`；重建原生种子（SHA-256 `5734bf95…`）。
   - 待做：native_x64 其余 std 同步（`json`、`list_dir`、`net` 等）；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
   - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。

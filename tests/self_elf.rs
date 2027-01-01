@@ -500,3 +500,73 @@ fn main() {{
     assert_eq!(native.stdout, reference.stdout);
     assert!(String::from_utf8_lossy(&native.stdout).starts_with("hello\nhello\nHTTP/1.1 200 OK"));
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 自托管整数后端支持tcp_serve() {
+    use std::net::TcpListener;
+    use std::time::Duration;
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_serve");
+    fs::create_dir_all(&dir).unwrap();
+    let serve_src = dir.join("serve.ru");
+    let serve_bc = dir.join("serve.rubc");
+    let serve_elf = dir.join("serve.elf");
+    fs::write(&serve_src, format!(r#"use std::io;
+use std::net;
+fn serve_handler(req: str) -> str {{
+    return "echo:" + req;
+}}
+fn main() {{
+    needs {{ std::io, std::net }}
+    let n = net::tcp_serve({}, "serve_handler", 1);
+    println("served=" + str(n));
+}}
+"#, port)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", serve_src.to_str().unwrap(), "-o", serve_bc.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "bootstrap/native_x64/main.ru", "--", serve_bc.to_str().unwrap(), serve_elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&serve_elf, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut child = Command::new(&serve_elf).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    let client_src = dir.join("client.ru");
+    let client_bc = dir.join("client.rubc");
+    let client_elf = dir.join("client.elf");
+    fs::write(&client_src, format!(r#"use std::io;
+use std::net;
+fn main() {{
+    needs {{ std::io, std::net }}
+    println(net::tcp_connect("127.0.0.1", {}, "hi\n"));
+}}
+"#, port)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", client_src.to_str().unwrap(), "-o", client_bc.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "bootstrap/native_x64/main.ru", "--", client_bc.to_str().unwrap(), client_elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&client_elf, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let native = Command::new(&client_elf).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "echo:hi\n");
+    let served = child.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&served.stdout).contains("served=1"));
+    let mut child2 = Command::new(&serve_elf).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    let reference = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run-bc", client_bc.to_str().unwrap()]).output().unwrap();
+    assert!(reference.status.success());
+    assert_eq!(native.stdout, reference.stdout);
+    let _ = child2.wait_with_output();
+}

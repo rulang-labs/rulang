@@ -702,6 +702,7 @@ fn init_builtins() -> map {
         ["std::env::cwd", 0, 0], ["std::env::all", 0, 0],
         ["std::net::http_get", 1, 1], ["std::net::http_post", 2, 2],
         ["std::net::tcp_connect", 3, 3],
+        ["std::net::tcp_serve", 3, 3],
         ["std::task::spawn", 2, 2], ["std::task::join", 1, 1], ["std::task::wait_all", 0, 0],
         ["std::task::chan", 0, 0], ["std::task::send", 2, 2], ["std::task::recv", 1, 1],
         ["std::assert::eq", 2, 2], ["std::assert::that", 1, 1], ["std::assert::fail", 1, 1],
@@ -3376,6 +3377,12 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 take_type(stack, "int");
                 take_type(stack, "str");
                 push(stack, "str");
+            } else if name == "tcp_serve" || name == "std::net::tcp_serve" {
+                if c != 3 { panic("tcp_serve expects three arguments"); }
+                take_type(stack, "int");
+                take_type(stack, "str");
+                take_type(stack, "int");
+                push(stack, "int");
             } else if name == "http_get" || name == "std::net::http_get" {
                 if c != 1 { panic("http_get expects one argument"); }
                 take_type(stack, "str");
@@ -4368,6 +4375,10 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 } else if name == "tcp_connect" || name == "std::net::tcp_connect" {
                     emit_bytes(code, [90, 89, 88]);
                     add_relocation(relocations, emit_branch(code, [232]), -95);
+                    push(code, 80);
+                } else if name == "tcp_serve" || name == "std::net::tcp_serve" {
+                    emit_bytes(code, [90, 89, 88]);
+                    add_relocation(relocations, emit_branch(code, [232]), -98);
                     push(code, 80);
                 } else if name == "http_get" || name == "std::net::http_get" {
                     push(code, 88);
@@ -6479,6 +6490,165 @@ fn emit_net_connect(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [65, 95, 65, 92, 91, 195]);      // pop r15; pop r12; pop rbx; ret
 }
 
+// std::net::tcp_serve(port, handler, max_requests)：监听 127.0.0.1:port，按行调用 handler 并写回响应。
+fn emit_net_serve(code: bytes, relocations: list, program: map) -> unit {
+    let funcs = get(program, "funcs");
+    let entry = get(program, "entry");
+    let dones = [];
+    emit_bytes(code, [83, 65, 84, 65, 87]);
+    emit_bytes(code, [72, 129, 236, 128, 0, 0, 0]);
+    emit_bytes(code, [72, 137, 76, 36, 24]);
+    emit_bytes(code, [72, 137, 84, 36, 32]);
+    emit_bytes(code, [72, 199, 68, 36, 40, 0, 0, 0, 0]);
+    emit_bytes(code, [102, 199, 4, 36, 2, 0]);
+    emit_bytes(code, [134, 196]);
+    emit_bytes(code, [102, 137, 68, 36, 2]);
+    emit_bytes(code, [199, 68, 36, 4]);
+    write_integer(code, 0x0100007F, 4);
+    emit_bytes(code, [72, 199, 68, 36, 8, 0, 0, 0, 0]);
+    emit_bytes(code, [184, 41, 0, 0, 0, 191, 2, 0, 0, 0, 190, 1, 0, 0, 0, 49, 210, 15, 5]);
+    emit_bytes(code, [72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 136]), -2);
+    emit_bytes(code, [72, 137, 68, 36, 16]);
+    emit_bytes(code, [199, 68, 36, 56, 1, 0, 0, 0, 184, 54, 0, 0, 0, 72, 139, 124, 36, 16, 190, 1, 0, 0, 0, 186, 2, 0, 0, 0, 76, 141, 84, 36, 56, 65, 184, 4, 0, 0, 0, 15, 5]);
+    emit_bytes(code, [184, 49, 0, 0, 0, 72, 139, 124, 36, 16, 72, 137, 230, 186, 16, 0, 0, 0, 15, 5]);
+    emit_bytes(code, [72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    emit_bytes(code, [184, 50, 0, 0, 0, 72, 139, 124, 36, 16, 190, 8, 0, 0, 0, 15, 5]);
+    emit_bytes(code, [72, 133, 192]);
+    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+    let accept_loop = len(code);
+    emit_bytes(code, [72, 139, 68, 36, 32]);
+    emit_bytes(code, [72, 133, 192]);
+    let do_accept = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 59, 68, 36, 40]);
+    let done = emit_branch(code, [15, 142]);
+    patch_branch(code, do_accept, len(code));
+    emit_bytes(code, [184, 43, 0, 0, 0, 72, 139, 124, 36, 16, 49, 246, 49, 210, 15, 5]);
+    emit_bytes(code, [72, 133, 192]);
+    let done2 = emit_branch(code, [15, 136]);
+    emit_bytes(code, [72, 137, 68, 36, 48]);
+    emit_bytes(code, [76, 137, 235]);
+    emit_bytes(code, [73, 131, 197, 8]);
+    let read_loop = len(code);
+    emit_bytes(code, [76, 137, 242]);
+    emit_bytes(code, [76, 41, 234]);
+    emit_bytes(code, [72, 133, 210]);
+    add_relocation(relocations, emit_branch(code, [15, 142]), -2);
+    emit_bytes(code, [72, 129, 250, 0, 16, 0, 0]);
+    let no_cap = emit_branch(code, [15, 134]);
+    emit_bytes(code, [186, 0, 16, 0, 0]);
+    patch_branch(code, no_cap, len(code));
+    emit_bytes(code, [49, 192, 72, 139, 124, 36, 48, 76, 137, 238, 15, 5]);
+    emit_bytes(code, [72, 133, 192]);
+    let read_done = emit_branch(code, [15, 142]);
+    emit_bytes(code, [76, 137, 193]);
+    emit_bytes(code, [76, 137, 232]);
+    let scan_nl = len(code);
+    emit_bytes(code, [72, 133, 201]);
+    let nl_more = emit_branch(code, [15, 132]);
+    emit_bytes(code, [128, 56, 10]);
+    let nl_found = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 255, 192]);
+    emit_bytes(code, [72, 255, 201]);
+    let scan_back = emit_branch(code, [233]);
+    patch_branch(code, scan_back, scan_nl);
+    patch_branch(code, nl_found, len(code));
+    emit_bytes(code, [73, 137, 197]);
+    let rd_finish = emit_branch(code, [233]);
+    patch_branch(code, nl_more, len(code));
+    emit_bytes(code, [73, 137, 197]);
+    let rd_again = emit_branch(code, [233]);
+    patch_branch(code, rd_again, read_loop);
+    patch_branch(code, read_done, len(code));
+    let finish_line = len(code);
+    patch_branch(code, rd_finish, finish_line);
+    let trim = len(code);
+    emit_bytes(code, [73, 141, 69, 255]);
+    emit_bytes(code, [72, 57, 216]);
+    let trim_done = emit_branch(code, [15, 142]);
+    emit_bytes(code, [15, 182, 0]);
+    emit_bytes(code, [131, 248, 10]);
+    let t1 = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 13]);
+    let t2 = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 32]);
+    let t3 = emit_branch(code, [15, 132]);
+    emit_bytes(code, [131, 248, 9]);
+    let t4 = emit_branch(code, [15, 132]);
+    let trim_end = emit_branch(code, [233]);
+    let trim_again = len(code);
+    patch_branch(code, t1, trim_again);
+    patch_branch(code, t2, trim_again);
+    patch_branch(code, t3, trim_again);
+    patch_branch(code, t4, trim_again);
+    emit_bytes(code, [73, 255, 205]);
+    let trim_back = emit_branch(code, [233]);
+    patch_branch(code, trim_back, trim);
+    let trim_finish = len(code);
+    patch_branch(code, trim_done, trim_finish);
+    patch_branch(code, trim_end, trim_finish);
+    emit_bytes(code, [76, 137, 232]);
+    emit_bytes(code, [72, 41, 216]);
+    emit_bytes(code, [72, 131, 232, 8]);
+    emit_bytes(code, [72, 137, 3]);
+    var fi = 0;
+    while fi < len(funcs) {
+        if fi != entry {
+            let fname = get(get(funcs, fi), "name");
+            let body = bytes_of(fname);
+            let skips = [];
+            emit_bytes(code, [72, 139, 68, 36, 24]);
+            emit_bytes(code, [72, 139, 8]);
+            emit_bytes(code, [72, 129, 249]);
+            write_integer(code, len(body), 4);
+            push(skips, emit_branch(code, [15, 133]));
+            var bi = 0;
+            while bi < len(body) {
+                emit_bytes(code, [128, 184]);
+                write_integer(code, 8 + bi, 4);
+                push(code, get(body, bi));
+                push(skips, emit_branch(code, [15, 133]));
+                bi = bi + 1;
+            }
+            emit_bytes(code, [83]);
+            add_relocation(relocations, emit_branch(code, [232]), fi);
+            emit_bytes(code, [72, 131, 196, 8]);
+            let after = emit_branch(code, [233]);
+            push(dones, after);
+            while len(skips) > 0 {
+                patch_branch(code, pop(skips), len(code));
+            }
+        }
+        fi = fi + 1;
+    }
+    add_relocation(relocations, emit_branch(code, [233]), -2);
+    while len(dones) > 0 {
+        patch_branch(code, pop(dones), len(code));
+    }
+    emit_bytes(code, [72, 139, 8]);
+    emit_bytes(code, [72, 141, 112, 8]);
+    emit_bytes(code, [184, 1, 0, 0, 0]);
+    emit_bytes(code, [72, 139, 124, 36, 48]);
+    emit_bytes(code, [72, 137, 202]);
+    emit_bytes(code, [15, 5]);
+    emit_bytes(code, [184, 3, 0, 0, 0]);
+    emit_bytes(code, [72, 139, 124, 36, 48]);
+    emit_bytes(code, [15, 5]);
+    emit_bytes(code, [72, 131, 68, 36, 40, 1]);
+    let loop_back = emit_branch(code, [233]);
+    patch_branch(code, loop_back, accept_loop);
+    let done_at = len(code);
+    patch_branch(code, done, done_at);
+    patch_branch(code, done2, done_at);
+    emit_bytes(code, [184, 3, 0, 0, 0]);
+    emit_bytes(code, [72, 139, 124, 36, 16]);
+    emit_bytes(code, [15, 5]);
+    emit_bytes(code, [72, 139, 68, 36, 40]);
+    emit_bytes(code, [72, 129, 196, 128, 0, 0, 0]);
+    emit_bytes(code, [65, 95, 65, 92, 91, 195]);
+}
+
 // 协作式确定性任务：spawn 入队，join/wait_all/recv 按需执行。
 fn emit_task_chan(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [49, 192]);                                     // xor eax,eax
@@ -8537,6 +8707,8 @@ fn nx_compile_program(program: map) -> bytes {
     emit_http_request(code, relocations, false);
     let http_post_entry = len(code);
     emit_http_request(code, relocations, true);
+    let tcp_serve_entry = len(code);
+    emit_net_serve(code, relocations, program);
     let task_run_entry = len(code);
     emit_task_run(code, relocations, len(global_slots));
     let task_wait_entry = len(code);
@@ -8630,6 +8802,7 @@ fn nx_compile_program(program: map) -> bytes {
         else if target == -95 { offset = net_connect_entry; }
         else if target == -96 { offset = http_get_entry; }
         else if target == -97 { offset = http_post_entry; }
+        else if target == -98 { offset = tcp_serve_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
