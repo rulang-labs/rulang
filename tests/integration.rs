@@ -5532,6 +5532,51 @@ fn 原生种子支持spec子命令() {
 }
 
 #[test]
+fn 原生编译器replace部分匹配() {
+    // 回归：native_compiler 的 emit_replace 在「首字节相同但整个模式不同」时曾输出垃圾字节
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let src = temp_file("native_replace_partial.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    println(replace("size_t", "struct", ""));
+    println(replace("abc", "abd", ""));
+    println(replace("abcd", "abx", ""));
+    println(replace("abc", "ab", "-"));
+}
+"#);
+    let exe = root().join(".ruc").join("test").join("native_replace_partial.elf");
+    let st = Command::new(&seed).current_dir(root())
+        .args(["build", src.to_str().unwrap(), "-o", exe.to_str().unwrap()]).output().unwrap();
+    assert!(st.status.success(), "build failed: {}", String::from_utf8_lossy(&st.stderr));
+    make_executable(&exe);
+    let out = Command::new(&exe).output().unwrap();
+    assert!(out.status.success(), "run failed");
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines, vec!["size_t", "abc", "abcd", "-c"], "{}", text);
+}
+
+#[test]
+fn 原生种子支持bindgen子命令() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let header = temp_file("native_bindgen_sample.h", "/* sample */\n#include <stddef.h>\nint abs(int x);\nsize_t strlen(const char *s);\nvoid puts(const char *s);\nbool is_ready(void);\nvoid *malloc(size_t n);\nvoid free(void *p);\ntypedef struct { int a; } Foo;\n");
+    let path = header.to_str().unwrap().replace('\\', "/");
+    for extra in [None, Some("--json")] {
+        let mut args = vec!["bindgen".to_string(), path.clone()];
+        if let Some(e) = extra { args.push(e.to_string()); }
+        let out = Command::new(&seed).current_dir(root()).args(&args).output().unwrap();
+        assert!(out.status.success(), "bindgen failed: {}", String::from_utf8_lossy(&out.stderr));
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let (ok, expected, err) = run_cli(&refs);
+        assert!(ok, "stage0 bindgen failed: {}", err);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "bindgen output mismatch for {:?}", args);
+    }
+}
+
+#[test]
 fn 原生种子支持ar子命令() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);

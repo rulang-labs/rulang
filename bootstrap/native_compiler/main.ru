@@ -6979,6 +6979,10 @@ fn emit_replace(code: bytes, relocations: list) -> unit {
     let copy_compare = len(code);
     emit_bytes(code, [68, 138, 0, 68, 58, 1]);
     let copy_mismatch = emit_branch(code, [15, 133]);
+    // 与 count 阶段一致：逐字节比较整个模式，全部相等才算匹配（只有首字节相同不能算匹配）
+    emit_bytes(code, [72, 255, 192, 72, 255, 193, 72, 255, 202]);
+    let copy_recompare = emit_branch(code, [15, 133]);
+    patch_branch(code, copy_recompare, copy_compare);
     emit_bytes(code, [86, 76, 137, 214, 76, 137, 225, 243, 164, 94, 76, 1, 254, 77, 133, 255]);
     let copy_rescan = emit_branch(code, [233]);
     patch_branch(code, copy_rescan, copy_loop);
@@ -12588,6 +12592,315 @@ fn cmd_spec(argv: list) -> unit {
     println("  cpu_levels: " + str(count_sub(text, "\"features\"")));
 }
 
+// ── `ruc bindgen`：C 头文件 → extern "C" 绑定（与 Stage 0 `src/bindgen.rs` 一致）──
+
+fn bg_is_sep(c: str) -> bool {
+    return c == " " || c == "\t" || c == "\n" || c == "\r" || c == "*";
+}
+
+fn bg_strip_comments(src: str) -> str {
+    let cs = chars(src);
+    var out = "";
+    var i = 0;
+    let n = len(cs);
+    while i < n {
+        let c = str(get(cs, i));
+        if c == "/" && i + 1 < n && str(get(cs, i + 1)) == "/" {
+            while i < n && str(get(cs, i)) != "\n" { i = i + 1; }
+        } else if c == "/" && i + 1 < n && str(get(cs, i + 1)) == "*" {
+            i = i + 2;
+            while i + 1 < n && !(str(get(cs, i)) == "*" && str(get(cs, i + 1)) == "/") { i = i + 1; }
+            i = i + 2;
+            if i > n { i = n; }
+        } else {
+            out = out + c;
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+fn bg_valid_ident(s: str) -> bool {
+    if len(s) == 0 { return false; }
+    let cs = chars(s);
+    let first = str(get(cs, 0));
+    if !is_ident_start(first) || ord(first) >= 128 { return false; }
+    var i = 1;
+    while i < len(cs) {
+        let c = str(get(cs, i));
+        if !is_ident_part(c) || ord(c) >= 128 { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn bg_is_type_word(s: str) -> bool {
+    if s == "int" || s == "char" || s == "long" || s == "short" || s == "void" || s == "bool" || s == "_Bool" { return true; }
+    if s == "unsigned" || s == "signed" || s == "const" || s == "volatile" || s == "size_t" || s == "ssize_t" { return true; }
+    return false;
+}
+
+fn bg_map_type(t: str) -> str {
+    let low = lower(t);
+    var norm = replace(replace(replace(low, "const", ""), "volatile", ""), "restrict", "");
+    norm = trim(replace(norm, "struct", ""));
+    if contains(norm, "*") || contains(norm, "[") {
+        if contains(norm, "char") { return "str"; }
+        return "*unit";
+    }
+    if norm == "void" { return "unit"; }
+    if norm == "bool" || norm == "_bool" { return "bool"; }
+    if contains(norm, "int") || contains(norm, "long") || contains(norm, "short") || contains(norm, "size_t") || contains(norm, "ssize_t") || contains(norm, "char") {
+        return "int";
+    }
+    return "";
+}
+
+fn bg_sanitize_ident(s: str, idx: int) -> str {
+    let cs = chars(s);
+    var out = "";
+    var i = 0;
+    while i < len(cs) {
+        let c = str(get(cs, i));
+        let o = ord(c);
+        if (o >= 48 && o <= 57) || (o >= 65 && o <= 90) || (o >= 97 && o <= 122) || c == "_" { out = out + c; }
+        i = i + 1;
+    }
+    if out == "" { return "arg" + str(idx); }
+    let first = slice(out, 0, 1);
+    let fo = ord(first);
+    if fo >= 48 && fo <= 57 { return "arg" + str(idx); }
+    return out;
+}
+
+/// 找最后一个出现位置，找不到返回 -1。
+fn bg_rfind(s: str, sub: str) -> int {
+    let n = len(sub);
+    var i = len(s) - n;
+    while i >= 0 {
+        if slice(s, i, i + n) == sub { return i; }
+        i = i - 1;
+    }
+    return -1;
+}
+
+fn bg_last_word(head: str) -> str {
+    let cs = chars(head);
+    var end = len(cs);
+    while end > 0 && bg_is_sep(str(get(cs, end - 1))) { end = end - 1; }
+    var start = end;
+    while start > 0 && !bg_is_sep(str(get(cs, start - 1))) { start = start - 1; }
+    return slice(head, start, end);
+}
+
+fn bg_split_words(s: str) -> list {
+    let cs = chars(s);
+    let out = [];
+    var cur = "";
+    var i = 0;
+    while i < len(cs) {
+        let c = str(get(cs, i));
+        if c == " " || c == "\t" || c == "\n" || c == "\r" {
+            if cur != "" { push(out, cur); cur = ""; }
+        } else { cur = cur + c; }
+        i = i + 1;
+    }
+    if cur != "" { push(out, cur); }
+    return out;
+}
+
+/// 解析单个 C 参数；失败返回 ""，成功返回 "name|type"。
+fn bg_parse_param(p: str, idx: int) -> str {
+    if contains(p, "(") { return ""; }
+    let trimmed = trim(p);
+    var head = trimmed;
+    let eq = find(trimmed, "=");
+    if eq >= 0 { head = trim(slice(trimmed, 0, eq)); }
+    let tokens = bg_split_words(head);
+    if len(tokens) == 0 { return ""; }
+    let last = str(get(tokens, len(tokens) - 1));
+    let last_clean = trim(replace(last, "*", ""));
+    // 末尾是类型词（没有参数名）：用 argN 占位
+    if bg_is_type_word(last_clean) {
+        return "arg" + str(idx) + "|" + head;
+    }
+    var type_part = "";
+    var ti = 0;
+    while ti < len(tokens) - 1 {
+        if ti > 0 { type_part = type_part + " "; }
+        type_part = type_part + str(get(tokens, ti));
+        ti = ti + 1;
+    }
+    let ptr_prefix = replace(last, last_clean, "");
+    if ptr_prefix != "" {
+        if type_part == "" { type_part = ptr_prefix; }
+        else { type_part = type_part + ptr_prefix; }
+    }
+    if type_part == "" {
+        return "arg" + str(idx) + "|" + head;
+    }
+    return bg_sanitize_ident(last_clean, idx) + "|" + type_part;
+}
+
+/// 解析一条函数原型；失败返回 {}。
+fn bg_parse_proto(s: str) -> map {
+    let open = find(s, "(");
+    if open < 0 { return {}; }
+    let close = bg_rfind(s, ")");
+    if close < 0 || close < open { return {}; }
+    if trim(slice(s, close + 1, len(s))) != "" { return {}; }
+    let head = trim(slice(s, 0, open));
+    if starts_with(head, "typedef") || starts_with(head, "struct") || starts_with(head, "enum") || starts_with(head, "union") { return {}; }
+    let name = bg_last_word(head);
+    if name == "" || !bg_valid_ident(name) { return {}; }
+    let name_pos = bg_rfind(head, name);
+    if name_pos < 0 { return {}; }
+    let ret_raw = trim(slice(head, 0, name_pos));
+    var ret = "int";
+    if ret_raw != "" {
+        ret = bg_map_type(ret_raw);
+        if ret == "" { return {}; }
+    }
+    let params = [];
+    let inner = trim(slice(s, open + 1, close));
+    if inner != "" && inner != "void" {
+        let parts = split(inner, ",");
+        var pi = 0;
+        while pi < len(parts) {
+            let part = trim(str(get(parts, pi)));
+            if part != "" {
+                let parsed = bg_parse_param(part, pi);
+                if parsed == "" { return {}; }
+                let bar = find(parsed, "|");
+                let pname = slice(parsed, 0, bar);
+                let ptype = bg_map_type(slice(parsed, bar + 1, len(parsed)));
+                if ptype == "" { return {}; }
+                push(params, {"name": pname, "type": ptype});
+            }
+            pi = pi + 1;
+        }
+    }
+    return {"name": name, "params": params, "ret": ret};
+}
+
+/// 收集头文件里的所有函数原型（与 `generate` / `--json` 共用）。
+fn bg_collect(header: str) -> list {
+    let clean = bg_strip_comments(header);
+    let lines = split(clean, "\n");
+    var no_pp = "";
+    var li = 0;
+    while li < len(lines) {
+        let line = str(get(lines, li));
+        if !starts_with(trim(line), "#") {
+            no_pp = no_pp + line + "\n";
+        }
+        li = li + 1;
+    }
+    let out = [];
+    let stmts = split(no_pp, ";");
+    var si = 0;
+    while si < len(stmts) {
+        var s = trim(str(get(stmts, si)));
+        if s != "" && !starts_with(s, "#") && !contains(s, "{") && !contains(s, "}") {
+            if starts_with(s, "extern \"C\"") { s = trim(slice(s, 10, len(s))); }
+            let proto = bg_parse_proto(s);
+            if len(keys(proto)) > 0 { push(out, proto); }
+        }
+        si = si + 1;
+    }
+    return out;
+}
+
+fn bg_text(header: str) -> str {
+    let bindings = bg_collect(header);
+    var out = "// Generated by `ruc bindgen`.\nextern \"C\" {\n";
+    var i = 0;
+    while i < len(bindings) {
+        let b = get(bindings, i);
+        let params = get(b, "params");
+        var ptext = "";
+        var pi = 0;
+        while pi < len(params) {
+            if pi > 0 { ptext = ptext + ", "; }
+            let p = get(params, pi);
+            ptext = ptext + get(p, "name") + ": " + get(p, "type");
+            pi = pi + 1;
+        }
+        out = out + "    fn " + get(b, "name") + "(" + ptext + ") -> " + get(b, "ret") + ";\n";
+        i = i + 1;
+    }
+    out = out + "}\n";
+    return out;
+}
+
+fn bg_json(header: str) -> str {
+    let bindings = bg_collect(header);
+    var out = "{\n  \"functions\": [\n";
+    var i = 0;
+    while i < len(bindings) {
+        let b = get(bindings, i);
+        let params = get(b, "params");
+        var pjson = "";
+        var pi = 0;
+        while pi < len(params) {
+            if pi > 0 { pjson = pjson + ", "; }
+            let p = get(params, pi);
+            pjson = pjson + "{\"name\": " + json_escape(str(get(p, "name"))) + ", \"type\": " + json_escape(str(get(p, "type"))) + "}";
+            pi = pi + 1;
+        }
+        out = out + "    {\"name\": " + json_escape(str(get(b, "name"))) + ", \"params\": [" + pjson + "], \"ret\": " + json_escape(str(get(b, "ret"))) + "}";
+        if i + 1 < len(bindings) { out = out + ","; }
+        out = out + "\n";
+        i = i + 1;
+    }
+    out = out + "  ]\n}\n";
+    return out;
+}
+
+fn cmd_bindgen(argv: list) -> unit {
+    needs { std::io, std::fs }
+    var header = "";
+    var out_path = "";
+    var want_json = false;
+    var i = 1;
+    while i < len(argv) {
+        let a = str(get(argv, i));
+        if a == "-o" || a == "--output" {
+            i = i + 1;
+            if i >= len(argv) {
+                println("error: -o requires a path");
+                exit(1);
+            }
+            out_path = str(get(argv, i));
+        } else if a == "--json" {
+            want_json = true;
+        } else if starts_with(a, "-") {
+            println("error: unknown bindgen option `" + a + "`");
+            exit(1);
+        } else {
+            if header != "" {
+                println("error: bindgen accepts one header file");
+                exit(1);
+            }
+            header = a;
+        }
+        i = i + 1;
+    }
+    if header == "" {
+        println("usage: ruc bindgen <header.h> [-o out.ru] [--json]");
+        exit(1);
+    }
+    let text = read_file(header);
+    var generated = "";
+    if want_json { generated = bg_json(text); } else { generated = bg_text(text); }
+    if out_path != "" {
+        write_file(out_path, generated);
+        println("generated " + out_path);
+    } else {
+        print(generated);
+    }
+}
+
 fn default_native_out_path(in_path: str) -> str {
     var i = len(in_path);
     while i > 0 {
@@ -12691,6 +13004,7 @@ fn usage() -> unit {
     println("       ruc targets [--json]");
     println("       ruc ar <file.a> [--json]");
     println("       ruc spec [--json]");
+    println("       ruc bindgen <header.h> [-o out.ru] [--json]");
 }
 
 fn create_project(name: str) -> unit {
@@ -13790,6 +14104,7 @@ fn main() {
         if cmd0 == "targets" { cmd_targets(argv); return; }
         if cmd0 == "ar" { cmd_ar(argv); return; }
         if cmd0 == "spec" { cmd_spec(argv); return; }
+        if cmd0 == "bindgen" { cmd_bindgen(argv); return; }
     }
     let opts = parse_native_args(argv);
     let mode: str = get(opts, "mode");

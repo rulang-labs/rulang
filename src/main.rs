@@ -1333,6 +1333,7 @@ fn cmd_doc(args: &[String]) -> Result<(), String> {
 fn cmd_bindgen(args: &[String]) -> Result<(), String> {
     let mut header = None;
     let mut out_path = None;
+    let mut json = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -1340,6 +1341,7 @@ fn cmd_bindgen(args: &[String]) -> Result<(), String> {
                 i += 1;
                 out_path = Some(args.get(i).ok_or("-o requires a path")?.clone());
             }
+            "--json" => json = true,
             a if a.starts_with('-') => return Err(format!("unknown bindgen option `{}`", a)),
             a => {
                 if header.is_some() { return Err("bindgen accepts one header file".to_string()); }
@@ -1348,9 +1350,9 @@ fn cmd_bindgen(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
-    let header = header.ok_or("usage: ruc bindgen <header.h> [-o out.ru]")?;
+    let header = header.ok_or("usage: ruc bindgen <header.h> [-o out.ru] [--json]")?;
     let text = fs::read_to_string(&header).map_err(|e| format!("failed to read `{}`: {}", header, e))?;
-    let generated = bindgen::generate(&text);
+    let generated = if json { bindgen::to_json(&text) } else { bindgen::generate(&text) };
     if let Some(out) = out_path {
         fs::write(&out, generated).map_err(|e| format!("failed to write `{}`: {}", out, e))?;
         println!("generated {}", out);
