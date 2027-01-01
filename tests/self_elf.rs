@@ -602,6 +602,12 @@ fn first_of(b: bool) -> any {
     return 5;
 }
 
+// 异构映射装箱后动态取值：值需为盒值。
+fn pair(b: bool) -> any {
+    if b { return {"a": 1, "b": "x"}; }
+    return 5;
+}
+
 fn main() {
     needs { std::io, std::json }
     println(str(length(json::parse("\"abc\""))));
@@ -609,6 +615,10 @@ fn main() {
     println(str(first_of(true)[0]));
     println(str(first_of(true)[1]));
     println(str(first_of(false)));
+    let r = pair(true);
+    println(str(r["a"]));
+    println(str(r["b"]));
+    println(str(pair(false)));
 }
 "#).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -626,7 +636,7 @@ fn main() {
             .args(["run-bc", bc.to_str().unwrap()]).output().unwrap();
         assert!(native.status.success());
         assert_eq!(native.stdout, reference.stdout);
-        assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "3\n1\n1\na\n5");
+        assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "3\n1\n1\na\n5\n1\nx\n5");
     }
 }
 
