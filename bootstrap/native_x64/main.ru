@@ -4868,6 +4868,8 @@ fn emit_any_len(code: bytes, relocations: list) -> unit {
     let is_map = emit_branch(code, [15, 132]);
     add_relocation(relocations, emit_branch(code, [233]), -2);
     patch_branch(code, is_str, len(code));
+    emit_bytes(code, [72, 137, 208]);                                // mov rax, rdx（字符串指针）
+    add_relocation(relocations, emit_branch(code, [233]), -6);       // 码点长度（与静态 str 一致）
     patch_branch(code, is_bytes, len(code));
     patch_branch(code, is_list, len(code));
     emit_bytes(code, [72, 139, 2, 195]);

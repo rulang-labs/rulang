@@ -152,11 +152,12 @@
   - 已完成：Stage 1 新增 `bench <directory>`（`bootstrap/stage1/main.ru` 抽出 `fresh_stage1_state`/`serialize_bytecode`/`bench_directory`，对目录内的 `.ru` 文件逐个编译并统计字节码字节数与耗时）；种子 `bootstrap/seed_py/stage1.rubc` 重建（SHA-256 `d8f83202…`），`ruc self-host` 不动点通过；测试 `Stage1支持bench子命令`。
   - 已完成：`native_compiler` 同步 `bench <directory>`（同样的字节码基准），原生种子支持 `bench`。
   - 已完成：Stage 1 与 `native_compiler` 实现 `run <file.ru>` 与 `run-bc <file.rubc>`：内嵌字节码解释器（栈/槽/帧/全局、PUSH/LOAD/STORE/算术/比较/索引/跳转/调用/返回/容器字面量/区间等指令，print/println/str/len/type_of/assert/math 等内建）；Stage 1 另含 RUBC0001 解码器；`native_x64` 与 `native_compiler` 支持 any 键动态下标（按标签拆箱）。测试 `原生种子支持run与run_bc`（与 VM 输出差分）；`原生Stage1字节码与Stage0一致` 改为用原生种子构建 Stage 1（Rust 原生后端不支持异构列表）；原生种子更新至 `c30dea84…`，Stage 1 字节码种子更新至 `658b0c3a…`。
-  - 待做：`test`/`serve`/`remote` 子命令与更大范围的内建覆盖。
+  - 已完成：`test <file.ru | directory>` 子命令——内嵌解释器新增 `vm_run_from` 按函数入口运行，逐个执行 `#[test]` 函数，输出与 Stage 0 `ruc test` 逐字节一致；解释器补 `split`/`join`/`contains`/`fnv1a`/`sha256` 内建（实参先转 `str`），并修复 `any` 字符串 `len` 返回字节数而非码点数；Stage 1 `vm_builtin` 同步；测试 `原生种子支持test子命令`；原生种子更新至 `efef77aa…`，Stage 1 字节码种子更新至 `a736e009…`。
+  - 待做：`serve`/`remote` 子命令与更大范围的内建覆盖。
   - 已完成：解释器补齐 map 字面量（op 30）、`?`/option/result（op 35 + option/result 内建）、index_set（op 22）、push/pop/get/set/keys/has/del 容器内建；`native_x64`/`native_compiler` 新增 any 下标写入助手 `any_set`（-100/-95）与 any 容器内建分派（按标签拆箱/分派）；测试 `原生编译器内嵌解释器容器与option支持`（与 `ruc run` 输出差分；option/`?` 因为 Stage 0 VM 未实现对应内建，用固定期望校验）。
   - 已完成：`any_to_str`（-73/-81）补齐 tag 4/5（list/map）分派，新增 `any_list_str(-101/-96)` 与 `any_map_str(-102/-97)` 通用盒值转字符串助手，原生种子解释器的 `str([1,2])`/`str([true,false])` 与 `ruc run` 输出一致；测试 `原生种子解释器容器显示与VM一致`。
   - 已完成：解释器 `keys()` 结果显式按 any 装箱（先压入一个 any 值绑定元素类型再填充），并在 `native_compiler`/`native_x64` 的下标读/写路径统一拆箱 any 键（映射字面量 op 30 的键不再把盒指针当字符串存）；多键 `str(keys(m))`、`str(m)` 在原生种子 `run` 与 `ruc run` 逐字节一致；测试 `原生种子解释器容器显示与VM一致` 扩展为多键用例；原生种子重建（SHA-256 `e9a60108…`），Stage 1 字节码种子重建（`2a207642…`）。
-  - 种子：`bootstrap/seed_py/stage1.rubc` 266619 字节，SHA-256 `2a207642…`；原生种子 SHA-256 `e9a60108…`。
+  - 种子：`bootstrap/seed_py/stage1.rubc` 272856 字节，SHA-256 `a736e009…`；原生种子 SHA-256 `efef77aa…`。
 - [x] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
   - 已完成：仅用 Python 标准库（`python bootstrap/seed_py/verify.py`）完成字节码自举不动点验证（`stage1.rubc` SHA-256 `c0e79f23b7f5fc5707cf0212eca22691814dc61ed346b09dbe5df1ed1ecd21ab`）；`python bootstrap/seed_py/runner.py` 可在无 Rust 环境编译并运行示例；原生种子链 `bootstrap/native_seed/linux-x86_64/ruc` 亦无需 cargo。
   - 说明：六平台原生种子发布仍属后续工作（P4-1）。

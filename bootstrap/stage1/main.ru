@@ -2608,6 +2608,31 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
             ki = ki + 1;
         }
         push(stack, out);
+    } else if name == "split" || name == "std::str::split" {
+        let sep = str(pop(stack));
+        let text = str(pop(stack));
+        push(stack, split(text, sep));
+    } else if name == "join" || name == "std::str::join" {
+        let sep = str(pop(stack));
+        let items = pop(stack);
+        let joined = "";
+        var ji = 0;
+        while ji < len(items) {
+            if ji > 0 { joined = joined + sep; }
+            joined = joined + str(get(items, ji));
+            ji = ji + 1;
+        }
+        push(stack, joined);
+    } else if name == "contains" || name == "std::str::contains" {
+        let needle = str(pop(stack));
+        let text = str(pop(stack));
+        push(stack, contains(text, needle));
+    } else if name == "fnv1a" || name == "std::hash::fnv1a" {
+        let v = str(pop(stack));
+        push(stack, fnv1a(v));
+    } else if name == "sha256" || name == "std::hash::sha256" {
+        let v = str(pop(stack));
+        push(stack, sha256(v));
     } else if name == "some" || name == "option::some" || name == "std::option::some" || name == "ok" || name == "result::ok" || name == "std::result::ok" {
         let v = pop(stack);
         push(stack, [1, v]);
@@ -2625,9 +2650,13 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
 }
 
 fn vm_run(program: map, script_args: list) -> any {
+    return vm_run_from(program, script_args, get(program, "entry"));
+}
+
+// 从指定函数入口启动解释器（test 子命令用它在同一份程序上逐个调用测试函数）。
+fn vm_run_from(program: map, script_args: list, entry: int) -> any {
     let consts = get(program, "consts");
     let funcs = get(program, "funcs");
-    let entry = get(program, "entry");
     let stack = [];
     let slots = [];
     push(stack, vm_any(0));
@@ -2957,14 +2986,76 @@ fn create_project(name: str) -> unit {
     println("created " + name + " (" + name + "/ru.toml, " + name + "/main.ru)");
 }
 
+// 运行单个 .ru 文件或目录内所有 #[test] 函数（内嵌字节码解释器）。
+fn run_tests(path: str) -> unit {
+    needs { std::io, std::fs }
+    let files = [];
+    if ends_with(path, ".ru") {
+        push(files, path);
+    } else {
+        let entries = std::fs::list_dir(path);
+        var i = 0;
+        while i < len(entries) {
+            let name = get(entries, i);
+            if ends_with(name, ".ru") { push(files, path + "/" + name); }
+            i = i + 1;
+        }
+    }
+    if len(files) == 0 {
+        println("error: no .ru files found in `" + path + "`");
+        exit(1);
+    }
+    var total = 0;
+    var passed = 0;
+    var fi = 0;
+    while fi < len(files) {
+        let file = get(files, fi);
+        let src = read_file(file);
+        let toks = tokenize(src);
+        let st = fresh_stage1_state(src, toks);
+        compile_program(st);
+        let sema = get(st, "sema_funcs");
+        let program = {"consts": get(st, "consts"), "funcs": get(st, "funcs"), "entry": find_entry(st)};
+        let funcs = get(program, "funcs");
+        let consts = get(program, "consts");
+        var k = 0;
+        while k < len(funcs) {
+            let fname = vm_func_name(funcs, k, consts);
+            if has(sema, fname) {
+                let sig = get(sema, fname);
+                if has(sig, "is_test") {
+                    if get(sig, "is_test") {
+                        total = total + 1;
+                        vm_run_from(program, [], k);
+                        passed = passed + 1;
+                        println("  PASS " + file + "::" + fname);
+                    }
+                }
+            }
+            k = k + 1;
+        }
+        fi = fi + 1;
+    }
+    println("");
+    println("Tests finished: " + str(passed) + " passed / " + str(total) + " total");
+}
+
 fn main() {
     needs { std::io, std::fs, std::time }
     let argv = args();
     if len(argv) == 0 {
-        println("usage: stage1 <build|check|ir|new|self-host|bench|run|run-bc> <file.ru> ...");
+        println("usage: stage1 <build|check|ir|new|self-host|bench|run|run-bc|test> <file.ru> ...");
         exit(1);
     }
     let first = get(argv, 0);
+    if first == "test" {
+        if len(argv) < 2 {
+            println("error: usage: stage1 test <file.ru | directory>");
+            exit(1);
+        }
+        run_tests(get(argv, 1));
+        return;
+    }
     if first == "run" || first == "run-bc" {
         if len(argv) < 2 {
             println("error: usage: stage1 " + first + " <file>");

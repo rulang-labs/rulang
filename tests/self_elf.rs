@@ -1026,3 +1026,20 @@ fn main() {
     assert_eq!(native.stdout, vm.stdout);
     assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "[1, 2]\n[true, false]\n[a, b]\na\n{a: 1, b: 2}");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子支持test子命令() {
+    use std::os::unix::fs::PermissionsExt;
+    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.exists() { return; }
+    let _ = fs::set_permissions(&seed, fs::Permissions::from_mode(0o755));
+    let vm = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["test", "examples/tests.ru"]).output().unwrap();
+    assert!(vm.status.success(), "{}", String::from_utf8_lossy(&vm.stderr));
+    let native = Command::new(&seed).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["test", "examples/tests.ru"]).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, vm.stdout);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("Tests finished: 3 passed / 3 total"));
+}
