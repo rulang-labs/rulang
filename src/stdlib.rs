@@ -833,13 +833,13 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         // ── std::json ──
         "std::json::parse" => {
             let s = a[0].as_str()?;
-            let mut p = JsonParser { b: s.as_bytes(), i: 0 };
+            let mut p = JsonParser { b: s.as_bytes(), i: 0, depth: 0 };
             let v = p.parse_value()?;
             p.skip_ws();
             if p.i != p.b.len() { return Err("JSON has trailing content".to_string()); }
             Ok(v)
         }
-        "std::json::stringify" => Ok(Value::str(json_stringify(&a[0]))),
+        "std::json::stringify" => Ok(Value::str(json_stringify(&a[0])?)),
 
         // ── std::time ──
         "std::time::now_ms" => Ok(Value::Int(now_ms() as i64)),
@@ -1584,7 +1584,7 @@ fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-struct JsonParser<'a> { b: &'a [u8], i: usize }
+struct JsonParser<'a> { b: &'a [u8], i: usize, depth: usize }
 
 impl<'a> JsonParser<'a> {
     fn skip_ws(&mut self) {
@@ -1597,7 +1597,14 @@ impl<'a> JsonParser<'a> {
     }
     fn parse_value(&mut self) -> Result<Value, String> {
         self.skip_ws();
-        match self.peek() {
+        let nested = matches!(self.peek(), Some(b'{') | Some(b'['));
+        if nested {
+            if self.depth >= 64 {
+                return Err("JSON nesting too deep (limit 64)".to_string());
+            }
+            self.depth += 1;
+        }
+        let result = match self.peek() {
             Some(b'{') => self.parse_obj(),
             Some(b'[') => self.parse_arr(),
             Some(b'"') => Ok(Value::str(self.parse_str()?)),
@@ -1606,7 +1613,9 @@ impl<'a> JsonParser<'a> {
             Some(b'n') => { self.lit("null")?; Ok(Value::Unit) }
             Some(b'-' | b'0'..=b'9') => self.parse_num(),
             _ => Err("JSON encountered an invalid character or unexpected end".to_string()),
-        }
+        };
+        if nested { self.depth = self.depth.saturating_sub(1); }
+        result
     }
     fn lit(&mut self, s: &str) -> Result<(), String> {
         if self.b[self.i..].starts_with(s.as_bytes()) { self.i += s.len(); Ok(()) }
@@ -1719,24 +1728,37 @@ impl<'a> JsonParser<'a> {
     }
 }
 
-fn json_stringify(v: &Value) -> String {
-    match v {
+fn json_stringify(v: &Value) -> Result<String, String> {
+    json_stringify_depth(v, 0)
+}
+
+fn json_stringify_depth(v: &Value, depth: usize) -> Result<String, String> {
+    if depth > 64 {
+        return Err("json::stringify nesting too deep (limit 64; self-referential container?)".to_string());
+    }
+    Ok(match v {
         Value::Unit => "null".to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Int(i) => i.to_string(),
         Value::Str(s) => json_quote(s),
         Value::Bytes(b) => json_quote(&String::from_utf8_lossy(&crate::arena::with_bytes(*b, |v| v.clone()))),
         Value::List(l) => {
-            let items: Vec<String> = crate::arena::with_list(*l, |v| v.iter().map(json_stringify).collect());
+            let children: Vec<Value> = crate::arena::with_list(*l, |v| v.clone());
+            let mut items = Vec::with_capacity(children.len());
+            for child in &children {
+                items.push(json_stringify_depth(child, depth + 1)?);
+            }
             format!("[{}]", items.join(","))
         }
         Value::Map(m) => {
-            let items: Vec<String> = crate::arena::with_map(*m, |v| v.iter()
-                .map(|(k, x)| format!("{}:{}", json_quote(k), json_stringify(x)))
-                .collect());
+            let pairs: Vec<(String, Value)> = crate::arena::with_map(*m, |v| v.iter().map(|(k, x)| (k.clone(), x.clone())).collect());
+            let mut items = Vec::with_capacity(pairs.len());
+            for (k, x) in &pairs {
+                items.push(format!("{}:{}", json_quote(k), json_stringify_depth(x, depth + 1)?));
+            }
             format!("{{{}}}", items.join(","))
         }
-    }
+    })
 }
 
 fn json_quote(s: &str) -> String {

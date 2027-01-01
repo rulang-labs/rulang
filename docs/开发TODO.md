@@ -440,6 +440,15 @@
 - [x] **#16 `math::clamp(v, min, max)` 在 `min > max` 时让宿主 Rust panic**：改为返回错误 `math::clamp requires min <= max`。测试 `clamp参数顺序非法报错`。
 - [ ] **#15** 原生 `--native` 并发程序在报告的 WSL2 环境 Segmentation fault：本环境（WSL2 同款）复测 `examples/concurrency.ru` 正常（`task results = 121, 484`），未复现；需在报错机器上进一步定位 `clone` 线程启动。
 
+### 第三轮实测反馈（2027-01-02）
+
+> 报告里的 4.1–4.5、5 与第二轮已修项重复（`b0c0096` 之前版本），本仓库已修；本轮新修：
+
+- [x] **#6.1 自引用容器导致 `str` / `json::stringify` 爆栈**：`Value::to_display`、`value_eq`、`deep_clone` 加 64 层深度上限（超出显示 `...`），`json::stringify` 超深返回错误 `nesting too deep (limit 64)`。测试 `自引用容器与深嵌套json不爆栈`。
+- [x] **#6.2 `json::parse` 无嵌套深度限制**：`JsonParser` 深度上限 64，超出报 `JSON nesting too deep (limit 64)`。
+- [x] 顺带修复 `native::p1_region_tests` 偶发 `Text file busy`（并行 fork 继承写 fd，重试 ETXTBSY）。
+- [ ] 仍开放：`tcp_serve` 限制、函数值/闭包、`mod` 命名空间（功能缺口，未在本次修）。
+
 ---
 
 ## 验收命令速查

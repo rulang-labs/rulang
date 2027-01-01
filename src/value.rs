@@ -49,11 +49,24 @@ impl Value {
 
     /// 显式 `clone()`：深拷贝可变容器，得到互不影响的新值。
     pub fn deep_clone(&self) -> Value {
+        self.deep_clone_depth(0)
+    }
+
+    fn deep_clone_depth(&self, depth: usize) -> Value {
+        if depth > 64 { return self.shallow_copy(); }
         match self {
             Value::Str(s) => Value::Str(s.clone()),
             Value::Bytes(b) => Value::bytes(crate::arena::with_bytes(*b, |v| v.clone())),
-            Value::List(l) => Value::list(crate::arena::with_list(*l, |v| v.iter().map(|x| x.deep_clone()).collect())),
-            Value::Map(m) => Value::map(crate::arena::with_map(*m, |v| v.iter().map(|(k, x)| (k.clone(), x.deep_clone())).collect())),
+            Value::List(l) => Value::list(crate::arena::with_list(*l, |v| v.iter().map(|x| x.deep_clone_depth(depth + 1)).collect())),
+            Value::Map(m) => Value::map(crate::arena::with_map(*m, |v| v.iter().map(|(k, x)| (k.clone(), x.deep_clone_depth(depth + 1))).collect())),
+            other => other.clone(),
+        }
+    }
+
+    fn shallow_copy(&self) -> Value {
+        match self {
+            Value::Bytes(b) => Value::bytes(crate::arena::with_bytes(*b, |v| v.clone())),
+            Value::List(_) | Value::Map(_) => self.clone(),
             other => other.clone(),
         }
     }
@@ -102,8 +115,13 @@ impl Value {
         }
     }
 
-    /// 用于 println / str() 的人类可读表示。
+    /// 用于 println / str() 的人类可读表示（带嵌套深度限制，避免自引用容器爆栈）。
     pub fn to_display(&self) -> String {
+        self.to_display_depth(0)
+    }
+
+    fn to_display_depth(&self, depth: usize) -> String {
+        if depth > 64 { return "...".to_string(); }
         match self {
             Value::Unit => "unit".to_string(),
             Value::Int(i) => i.to_string(),
@@ -111,20 +129,27 @@ impl Value {
             Value::Str(s) => s.clone(),
             Value::Bytes(b) => format!("<bytes:{}>", crate::arena::with_bytes(*b, |v| v.len())),
             Value::List(l) => {
-                let items: Vec<String> = crate::arena::with_list(*l, |v| v.iter().map(|x| x.to_display()).collect());
+                let items: Vec<String> = crate::arena::with_list(*l, |v| {
+                    v.iter().map(|x| x.to_display_depth(depth + 1)).collect()
+                });
                 format!("[{}]", items.join(", "))
             }
             Value::Map(m) => {
                 let items: Vec<String> = crate::arena::with_map(*m, |v| v.iter()
-                    .map(|(k, x)| format!("{}: {}", k, x.to_display()))
+                    .map(|(k, x)| format!("{}: {}", k, x.to_display_depth(depth + 1)))
                     .collect());
                 format!("{{{}}}", items.join(", "))
             }
         }
     }
 
-    /// 结构化相等（用于 == / != / assert::eq）。
+    /// 结构化相等（用于 == / != / assert::eq），带嵌套深度限制防自引用容器爆栈。
     pub fn value_eq(&self, other: &Value) -> bool {
+        self.value_eq_depth(other, 0)
+    }
+
+    fn value_eq_depth(&self, other: &Value, depth: usize) -> bool {
+        if depth > 64 { return false; }
         match (self, other) {
             (Value::Unit, Value::Unit) => true,
             (Value::Int(a), Value::Int(b)) => a == b,
@@ -133,13 +158,13 @@ impl Value {
             (Value::Bytes(a), Value::Bytes(b)) => crate::arena::with_bytes(*a, |x| crate::arena::with_bytes(*b, |y| x == y)),
             (Value::List(a), Value::List(b)) => {
                 crate::arena::with_list(*a, |aa| crate::arena::with_list(*b, |bb| {
-                    aa.len() == bb.len() && aa.iter().zip(bb.iter()).all(|(x, y)| x.value_eq(y))
+                    aa.len() == bb.len() && aa.iter().zip(bb.iter()).all(|(x, y)| x.value_eq_depth(y, depth + 1))
                 }))
             }
             (Value::Map(a), Value::Map(b)) => {
                 crate::arena::with_map(*a, |aa| crate::arena::with_map(*b, |bb| {
                     aa.len() == bb.len()
-                        && aa.iter().all(|(k, v)| bb.get(k).map(|o| v.value_eq(o)).unwrap_or(false))
+                        && aa.iter().all(|(k, v)| bb.get(k).map(|o| v.value_eq_depth(o, depth + 1)).unwrap_or(false))
                 }))
             }
             (Value::Int(a), Value::Bool(b)) => *a == i64::from(*b),

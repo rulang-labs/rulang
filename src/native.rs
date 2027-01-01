@@ -4297,7 +4297,18 @@ mod p1_region_tests {
         std::fs::write(&path, &bytes).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let out = std::process::Command::new(&path).output().unwrap();
+        // 并行测试 fork 时可能短暂继承写文件描述符，导致 ETXTBSY（text file busy）；重试几次。
+        let mut attempts = 0;
+        let out = loop {
+            match std::process::Command::new(&path).output() {
+                Ok(o) => break o,
+                Err(e) if e.raw_os_error() == Some(26) && attempts < 20 => {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => panic!("failed to run native binary: {}", e),
+            }
+        };
         let _ = std::fs::remove_file(&path);
         out
     }

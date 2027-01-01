@@ -5668,3 +5668,53 @@ fn main() {
     assert!(out.status.success(), "read_line run failed: {}", text);
     assert!(text.contains("[hello][world]"), "{}", text);
 }
+
+#[test]
+fn 自引用容器与深嵌套json不爆栈() {
+    let cycle = temp_file("cycle_display.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    let xs = [1];
+    push(xs, xs);
+    println(str(xs));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", cycle.to_str().unwrap()]);
+    assert!(ok, "str on self-referential list should not crash: {}{}", out, err);
+    assert!(out.contains("..."), "expected depth-limited output, got: {}", out);
+
+    let cycle_json = temp_file("cycle_json.ru", r#"
+use std::io;
+use std::json;
+fn main() {
+    needs { std::io, std::json }
+    let xs = [1];
+    push(xs, xs);
+    println(json::stringify(xs));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", cycle_json.to_str().unwrap()]);
+    let all = format!("{}{}", out, err);
+    assert!(!ok, "stringify of cyclic container must error");
+    assert!(all.contains("nesting too deep"), "{}", all);
+
+    let deep = temp_file("deep_json.ru", r#"
+use std::io;
+use std::json;
+fn main() {
+    needs { std::io, std::json }
+    var s = "";
+    var i = 0;
+    while i < 10000 { s = s + "["; i = i + 1; }
+    i = 0;
+    while i < 10000 { s = s + "]"; i = i + 1; }
+    let v = json::parse(s);
+    println("parsed");
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", deep.to_str().unwrap()]);
+    let all = format!("{}{}", out, err);
+    assert!(!ok, "deeply nested json must be rejected");
+    assert!(all.contains("nesting too deep"), "{}", all);
+}
