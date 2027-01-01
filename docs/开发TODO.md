@@ -211,7 +211,8 @@
 - [ ] **K2 内存管理**：物理帧分配器、页表 + MMU、内核堆分配器（bump → slab）、地址空间与 MMIO 映射。
   - 已完成（部分）：内核内存分配原语 `std/kernel/alloc.ru`（纯 rulang）——物理帧位图分配器（`frame_init`/`frame_alloc`/`frame_free`/`frame_used`，32 帧一字、位运算以乘除模拟）与 bump 内核堆（`heap_init`/`heap_alloc`/`heap_used`/`heap_reset`，8 字节对齐）；测试 `frame_allocator_bitmap`、`bump_heap_aligned_alloc`（随 `ruc test examples std` 运行）。
   - 已完成（部分）：slab 定长块分配器 `std/kernel/slab.ru`——`slab_init`/`slab_alloc`/`slab_free`/`slab_used`（空闲块表、O(1) 分配回收、重复释放与非法/越界偏移拒绝）与尺寸档位 `slab_class_for`（16/32/64/128/256）；测试 `slab_alloc_free_cycle`、`slab_size_classes`。
-  - 待做：页表 + MMU 与地址空间映射。
+  - 已完成（部分）：页表与地址空间映射 `std/kernel/mmu.ru`——AArch64 风格三级页表（L1 1 GiB 块、L2 2 MiB 块、L3 4 KiB 页，每级 512 项），`mmu_table_new`/`mmu_map`/`mmu_lookup`/`mmu_unmap`/`mmu_translate`（含对齐与档位校验、块与页混用不互相干扰）；测试 `mmu_maps_4k_pages`、`mmu_maps_blocks_and_giant_pages`。
+  - 待做：把页表树落到物理帧、写 TTBR0/开启 MMU，并在 QEMU 中验收。
   - 验收：打开 MMU 后内核继续运行；页表映射测试在 QEMU 通过。
 - [ ] **K3 调度与并发**：定时器中断与时钟节拍、调度器（协作 → 抢占）、上下文切换、语言级原子操作（`fetch_add`、`compare_exchange`、fence）。
   - 已完成（部分）：语言级原子操作内建 `std::atomic::new/load/store/fetch_add/compare_exchange/fence`（VM 实现，`sema` 已知能力 `std::atomic`）；测试 `原子操作内建`。
