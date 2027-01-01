@@ -32,6 +32,11 @@ pub trait Image {
     fn iat_offset(&self, _index: usize) -> usize { 0 }
     fn align_data(&mut self, align: usize) -> usize;
     fn add_data(&mut self, bytes: &[u8]) -> usize;
+    /// 在数据段末尾预留 `size` 字节的 `.bss`（零初始化，不写入映像文件）。
+    /// 默认实现回退为零填充 `.data`（不支持 `.bss` 的映像格式仍可工作）。
+    fn add_bss(&mut self, size: usize) -> usize {
+        self.add_data(&vec![0u8; size])
+    }
     fn add_u64_slot(&mut self) -> usize {
         let off = self.align_data(8);
         self.add_data(&0u64.to_le_bytes());

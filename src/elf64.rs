@@ -84,6 +84,8 @@ pub struct Elf64Builder {
     pub needed: Vec<String>,
     /// 静态链接（`.a` 归档已解析并回填 GOT 槽）：跳过动态链接表生成
     pub statically_linked: bool,
+    /// `.bss` 大小（零初始化，不占文件体积；位于 `.data` 之后）
+    pub bss_len: usize,
 }
 
 impl Elf64Builder {
@@ -92,7 +94,7 @@ impl Elf64Builder {
     pub fn for_aarch64_none() -> Self { Self::with_layout(LAYOUT_AARCH64_NONE) }
 
     pub fn with_layout(layout: ElfLayout) -> Self {
-        Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, layout, externs: Vec::new(), needed: Vec::new(), statically_linked: false }
+        Self { text: Vec::new(), data: Vec::new(), entry_offset: 0, layout, externs: Vec::new(), needed: Vec::new(), statically_linked: false, bss_len: 0 }
     }
 
     pub fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> {
@@ -105,6 +107,14 @@ impl Elf64Builder {
         let off = self.add_u64_slot();
         self.externs.push((name.to_string(), off));
         Ok(off)
+    }
+
+    /// 在 `.data` 之后追加 `size` 字节的 `.bss`；必须在所有 `add_data` 之后调用。
+    pub fn add_bss(&mut self, size: usize) -> usize {
+        let base = align_up(self.data.len(), 8);
+        let off = base + align_up(self.bss_len, 8);
+        self.bss_len = align_up(off - base, 8) + size;
+        off
     }
 
     pub fn align_data(&mut self, align: usize) -> usize {
@@ -241,6 +251,8 @@ impl Elf64Builder {
 
         let data_off = file_text_off + align_up(text.len(), l.align);
         let data_vsize = align_up(data.len(), l.align);
+        let bss_off = align_up(data.len(), 8);
+        let data_memsz = if self.bss_len > 0 { align_up(bss_off + self.bss_len, l.align) } else { data_vsize };
         let text_filesz = file_text_off + text.len();
         let text_memsz = align_up(text_filesz, l.align);
         let mut out = vec![0u8; data_off + data_vsize];
@@ -269,9 +281,9 @@ impl Elf64Builder {
         // PT_LOAD #1：R+X，覆盖 ELF 头与 .text
         write_phdr(&mut out, EHDR_SIZE + ph_i * PHDR_SIZE, 1, 5, 0, l.image_base, text_filesz, text_memsz, l.align);
         ph_i += 1;
-        // PT_LOAD #2：R+W，覆盖 .data
+        // PT_LOAD #2：R+W，覆盖 .data（memsz 含 .bss，文件里不写 bss 字节）
         write_phdr(&mut out, EHDR_SIZE + ph_i * PHDR_SIZE, 1, 6, data_off, l.data_rva,
-            data.len(), data_vsize, l.align);
+            data.len(), data_memsz, l.align);
         ph_i += 1;
         if total_ph == 5 {
             // PT_INTERP
@@ -310,7 +322,7 @@ impl Elf64Builder {
         write_sh(&mut out, 2, 7, 1, 0x2, (l.text_rva + text.len()) as u64,
                  (file_text_off + text.len()) as u64, 0, 1);
         write_sh(&mut out, 3, 15, 1, 0x3, l.data_rva as u64, data_off as u64, data.len() as u64, 8);
-        write_sh(&mut out, 4, 21, 8, 0x3, (l.data_rva + data.len()) as u64, 0, 0, 8);
+        write_sh(&mut out, 4, 21, 8, 0x3, (l.data_rva + bss_off) as u64, 0, self.bss_len as u64, 8);
         write_sh(&mut out, 5, 26, 3, 0, 0, shstr_off as u64, shstr.len() as u64, 1);
         out[0x28..0x30].copy_from_slice(&(shoff as u64).to_le_bytes());
         out[0x3A..0x3C].copy_from_slice(&64u16.to_le_bytes());
@@ -329,6 +341,7 @@ impl Image for Elf64Builder {
     fn data_base(&self) -> usize { self.layout.data_rva }
     fn align_data(&mut self, align: usize) -> usize { Self::align_data(self, align) }
     fn add_data(&mut self, bytes: &[u8]) -> usize { Self::add_data(self, bytes) }
+    fn add_bss(&mut self, size: usize) -> usize { Self::add_bss(self, size) }
     fn add_u64_slot(&mut self) -> usize { Self::add_u64_slot(self) }
     fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> { Self::add_extern_slot(self, name) }
     fn build(&self) -> Result<Vec<u8>, String> { Self::build(self) }

@@ -12,7 +12,7 @@ use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, SP, T0, T1, T2, T3, T4, 
 use crate::opcode::{OP_PUSH_CONST, OP_MAKE_LIST};
 use crate::target::{lea_data, Image, TargetAbi};
 
-pub const MAX_STR: i64 = 1048576;
+pub const MAX_STR: i64 = 65536;
 /// 裸机目标使用较小的字符串表，避免镜像体积过大。
 pub const MAX_STR_BARE: i64 = 4096;
 /// POSIX 虚拟内存保留上限：mmap 只保留地址空间，物理页在写入时按需提交。
@@ -562,9 +562,6 @@ impl RuntimeLayout {
         let str_caps_off = img.align_data(8);
         for _ in 0..str_table { img.add_u64_slot(); }
         let arena_off = img.add_u64_slot();
-        let arena_static_off = img.add_data(&vec![0u8; 64 * 1024]);
-        let json_int_cache_off = img.add_data(&vec![0u8; JSON_INT_CACHE * 8]);
-        let json_str_cache_off = img.add_data(&vec![0u8; str_table * 8]);
         let num_buf_end_off = img.add_data(&[0u8; 32]) + 32;
         let written_off = img.add_u64_slot();
         let mut k_bytes = Vec::new();
@@ -572,29 +569,9 @@ impl RuntimeLayout {
             k_bytes.extend_from_slice(&(*c as u64).to_le_bytes());
         }
         let sha_k_off = img.add_data(&k_bytes);
-        let rand_state_off = img.add_data(&[0u8; 32]);
         let rand_testing_off = img.add_u64_slot();
-        let input_buf_off = img.add_data(&[0u8; 4096]);
         let input_len_off = img.add_u64_slot();
-        let fs_path_off = img.add_data(&[0u8; 4096]);
-        let file_buf_off = img.add_data(&[0u8; 32768]);
-        let dir_buf_off = img.add_data(&[0u8; 4096]);
-        let region_used_off = img.add_data(&vec![0u8; (REGION_DEPTH as usize) * 8]);
-        let region_count_off = img.add_data(&vec![0u8; (REGION_DEPTH as usize) * 8]);
-        let user_globals_off = img.align_data(8);
-        if global_count > 0 {
-            let bytes = img.add_data(&vec![0u8; global_count * 8]);
-            debug_assert_eq!(bytes, user_globals_off);
-        }
-        let task_results_off = img.add_data(&vec![0u8; 64 * 8]);
-        let channel_read_off = img.add_data(&vec![0u8; 16 * 8]);
-        let channel_len_off = img.add_data(&vec![0u8; 16 * 8]);
-        let channel_buf_off = img.add_data(&vec![0u8; 16 * 64 * 8]);
         let channel_lock_off = img.add_u64_slot();
-        let task_func_ids_off = img.add_data(&vec![0u8; 64 * 8]);
-        let task_args_off = img.add_data(&vec![0u8; 64 * 6 * 8]);
-        let task_done_off = img.add_data(&vec![0u8; 64 * 8]);
-        let thread_stacks_off = img.add_data(&vec![0u8; 8 * 65536]);
         let func_entries_off = img.add_data(&vec![0u8; funcs.len().max(1) * 8]);
 
         // 静态字符串直接指向 .data，不占 arena；指针与长度在构造期填好。
@@ -628,6 +605,27 @@ impl RuntimeLayout {
         let msg_task_missing = add_msg(img, "runtime error: task function not found");
         let msg_task_joined = add_msg(img, "runtime error: task already joined");
         let space_off = add_msg(img, " ").0;
+
+        // 零初始化的大表放在 .bss（不占文件体积）：必须安排在所有 .data 之后。
+        let arena_static_off = img.add_bss(64 * 1024);
+        let json_int_cache_off = img.add_bss(JSON_INT_CACHE * 8);
+        let json_str_cache_off = img.add_bss(str_table * 8);
+        let rand_state_off = img.add_bss(32);
+        let input_buf_off = img.add_bss(4096);
+        let fs_path_off = img.add_bss(4096);
+        let file_buf_off = img.add_bss(32768);
+        let dir_buf_off = img.add_bss(4096);
+        let region_used_off = img.add_bss((REGION_DEPTH as usize) * 8);
+        let region_count_off = img.add_bss((REGION_DEPTH as usize) * 8);
+        let user_globals_off = img.add_bss(global_count * 8);
+        let task_results_off = img.add_bss(64 * 8);
+        let channel_read_off = img.add_bss(16 * 8);
+        let channel_len_off = img.add_bss(16 * 8);
+        let channel_buf_off = img.add_bss(16 * 64 * 8);
+        let task_func_ids_off = img.add_bss(64 * 8);
+        let task_args_off = img.add_bss(64 * 6 * 8);
+        let task_done_off = img.add_bss(64 * 8);
+        let thread_stacks_off = img.add_bss(8 * 65536);
 
         Ok(Self {
             globals_off, str_ptrs_off, str_lens_off, str_caps_off, arena_off, arena_static_off,
