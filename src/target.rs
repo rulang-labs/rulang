@@ -1394,10 +1394,18 @@ pub const BARE_ARM64_VBAR: u64 = 0x4007_F000;
 pub const BARE_ARM64_PT_L1: u64 = 0x43F0_0000;
 /// 定时器节拍计数（32 位）：IRQ 存根每次中断递增，rulang 侧可用 `mmio::read32` 读取。
 pub const BARE_ARM64_TICKS: u64 = 0x43F0_F000;
+/// 抢占式调度器状态：+0 = 当前上下文号，+4 = 上下文总数；其后 0x1000 起为每上下文 512B 的现场块。
+pub const BARE_ARM64_SCHED: u64 = 0x43F1_0000;
+/// 任务初始化例程的固定虚拟地址（位于向量表页内，启动序言调用）。
+pub const BARE_ARM64_TASK_INIT: u64 = 0x4007_FC00;
+/// 任务返回时的停机桩（`b .`）。
+pub const BARE_ARM64_TASK_EXIT: u64 = 0x4007_FE00;
 
 pub struct BareMetalAarch64Abi {
     /// 程序带 `#[interrupt]` 函数时，启动序言负责打开 GICv2 与 EL1 物理定时器并解除 IRQ 屏蔽。
     pub interrupts: bool,
+    /// 程序带 `#[task]` 函数时的任务个数（含 main 上下文共 tasks+1 个）。
+    pub tasks: usize,
 }
 
 impl TargetAbi for BareMetalAarch64Abi {
@@ -1476,6 +1484,13 @@ impl TargetAbi for BareMetalAarch64Abi {
             a.mov_imm64(T0, BARE_ARM64_TICKS);
             a.mov_imm32(T1, 0);
             a.store_u32(T0, 0, T1);
+        }
+        if self.tasks > 0 {
+            // 初始化任务上下文并建立任务表（代码位于向量表页内的固定地址）。
+            a.mov_imm64(T0, BARE_ARM64_TASK_INIT);
+            a.call_reg(T0);
+        }
+        if self.interrupts {
             a.irq_unmask();
         }
         emit_relocate_static_strings(a, base, img, rt);

@@ -4458,6 +4458,25 @@ fn 裸机MMU页表与地址翻译() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 裸机抢占式任务上下文切换() {
+    let out = root().join(".ruc").join("test").join("embedded_tasks.elf");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--target", "aarch64-unknown-none",
+        "examples/embedded_tasks.ru", "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "bare-metal preemptive tasks example failed to build: {}", err);
+    let bytes = fs::read(&out).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("PREEMPTIVE TASKS OK"), "task example strings missing");
+    let word = u32::from_le_bytes(bytes[0x7f000..0x7f004].try_into().unwrap());
+    assert_eq!(word >> 26, 0x5, "vector entry must be a B instruction");
+    assert_ne!(word, 0x1400_0000, "vector entry must branch to the scheduler stub");
+    let exit = u32::from_le_bytes(bytes[0x7fe00..0x7fe04].try_into().unwrap());
+    assert_eq!(exit, 0x1400_0000, "task exit stub must be `b .`");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn elf节头表含链接段布局() {
     let src = temp_file("elf_sections.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    println(\"sections\");\n}\n");
     let out = root().join(".ruc").join("test").join("elf_sections.bin");

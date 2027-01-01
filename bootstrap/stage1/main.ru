@@ -1910,6 +1910,7 @@ fn scan_top_items(st: map) -> list {
     let out = [];
     var q = 0;
     var pending_test = false;
+    var pending_attr = "";
     while q < len(toks) {
         let tk = get(toks, q);
         let k = get(tk, "k");
@@ -1919,8 +1920,10 @@ fn scan_top_items(st: map) -> list {
         } else if k == 32 {
             q = q + 1;
         } else if k == 4 {
-            if t != "test" { fail_at(st, q, "attribute `#[" + t + "]` is not supported; only `#[test]` is supported"); }
+            if t != "test" && t != "repr(C)" && t != "interrupt" && t != "task" { fail_at(st, q, "attribute `#[" + t + "]` is not supported; only `#[test]`, `#[repr(C)]`, `#[interrupt]` and `#[task]` are supported"); }
+            pending_attr = t;
             pending_test = true;
+            if t == "repr(C)" || t == "interrupt" || t == "task" { pending_test = false; }
             q = q + 1;
         } else if k == 1 && t == "use" {
             let start = q;
@@ -1931,6 +1934,7 @@ fn scan_top_items(st: map) -> list {
             if q < len(toks) { q = q + 1; }
             push(out, {"kind": "use", "pos": start});
             pending_test = false;
+            pending_attr = "";
         } else if k == 1 && (t == "let" || t == "var") {
             let start = q;
             q = q + 1;
@@ -1947,6 +1951,7 @@ fn scan_top_items(st: map) -> list {
             }
             push(out, {"kind": "global", "pos": start});
             pending_test = false;
+            pending_attr = "";
         } else if k == 1 && t == "fn" {
             let start = q;
             var fname = "";
@@ -1968,8 +1973,9 @@ fn scan_top_items(st: map) -> list {
                     q = q + 1;
                 }
             }
-            push(out, {"kind": "fn", "pos": start, "is_test": pending_test, "name": fname});
+            push(out, {"kind": "fn", "pos": start, "is_test": pending_test, "attr": pending_attr, "name": fname});
             pending_test = false;
+            pending_attr = "";
         } else {
             set(st, "pos", q);
             fail_at(st, q, "only `use`, `fn`, `let`, and `var` are allowed at top level; found " + token_desc(st));
@@ -2120,6 +2126,13 @@ fn compile_program(st: map) -> unit {
         if get(it, "kind") == "fn" {
             set(st, "pos", get(it, "pos"));
             compile_fn(st);
+            // 与 Stage 0 一致：`#[interrupt]` / `#[task]` 函数编译后追加标记常量
+            let attr = get(it, "attr");
+            if attr == "interrupt" {
+                intern_str(st, "$interrupt:" + get(it, "name"));
+            } else if attr == "task" {
+                intern_str(st, "$task:" + get(it, "name"));
+            }
         }
         i = i + 1;
     }

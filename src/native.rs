@@ -3966,8 +3966,9 @@ fn emit_bare_arm64_vector_table(img: &mut Elf64Builder, bc: &Bytecode, entries: 
     if img.text.len() < off {
         img.text.resize(off, 0);
     }
-    // `#[interrupt]` 函数（由 codegen 写入常量池的 `$interrupt:<name>` 标记）地址
+    // `#[interrupt]` / `#[task]` 函数（由 codegen 写入常量池的标记）地址
     let mut handlers: Vec<usize> = Vec::new();
+    let mut tasks: Vec<usize> = Vec::new();
     for c in &bc.consts {
         if let Const::Str(s) = c {
             if let Some(name) = s.strip_prefix("$interrupt:") {
@@ -3977,10 +3978,44 @@ fn emit_bare_arm64_vector_table(img: &mut Elf64Builder, bc: &Bytecode, entries: 
                     }
                 }
             }
+            if let Some(name) = s.strip_prefix("$task:") {
+                if let Some(i) = bc.funcs.iter().position(|f| f.name == name) {
+                    if i < entries.len() {
+                        tasks.push(entries[i]);
+                    }
+                }
+            }
         }
     }
     let mut target: Option<usize> = None;
-    if let Some(&handler) = handlers.first() {
+    if !tasks.is_empty() {
+        // 抢占式调度：定时器 IRQ 存根保存/恢复完整现场并在上下文间轮转。
+        let stub_off = off + 0x800;
+        let words = bare_arm64_sched_stub();
+        let mut bytes = Vec::with_capacity(words.len() * 4);
+        for w in &words {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        img.text.resize(stub_off + bytes.len(), 0);
+        img.text[stub_off..stub_off + bytes.len()].copy_from_slice(&bytes);
+        target = Some(stub_off);
+        // 任务上下文初始化例程（固定地址，启动序言调用）
+        let init_off = (crate::target::BARE_ARM64_TASK_INIT - base) as usize;
+        let vas: Vec<u64> = tasks.iter().map(|&e| base + e as u64).collect();
+        let init_words = bare_arm64_task_init(&vas);
+        let mut init_bytes = Vec::with_capacity(init_words.len() * 4);
+        for w in &init_words {
+            init_bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        img.text.resize(init_off + init_bytes.len(), 0);
+        img.text[init_off..init_off + init_bytes.len()].copy_from_slice(&init_bytes);
+        // 任务返回后的停机桩
+        let exit_off = (crate::target::BARE_ARM64_TASK_EXIT - base) as usize;
+        if img.text.len() < exit_off + 4 {
+            img.text.resize(exit_off + 4, 0);
+        }
+        img.text[exit_off..exit_off + 4].copy_from_slice(&0x1400_0000u32.to_le_bytes());
+    } else if let Some(&handler) = handlers.first() {
         let stub_off = off + 0x800;
         let words = bare_arm64_irq_stub(handler, stub_off);
         let mut bytes = Vec::with_capacity(words.len() * 4);
@@ -4006,6 +4041,134 @@ fn emit_bare_arm64_vector_table(img: &mut Elf64Builder, bc: &Bytecode, entries: 
         };
         img.text[p..p + 4].copy_from_slice(&word.to_le_bytes());
     }
+}
+
+/// stp/ldp：base 为 64 位寄存器号，off 为字节偏移（16 的倍数）。
+fn a64_stp_ldp(base: u32, off: u32, rt: u32, rt2: u32, load: bool) -> u32 {
+    let op = if load { 0xA940_0000u32 } else { 0xA900_0000u32 };
+    op | ((off >> 3) << 15) | (rt2 << 10) | (base << 5) | rt
+}
+
+fn a64_str_x(base: u32, off: u32, rt: u32) -> u32 {
+    0xF900_0000 | ((off >> 3) << 10) | (base << 5) | rt
+}
+
+fn a64_ldr_x(base: u32, off: u32, rt: u32) -> u32 {
+    0xF940_0000 | ((off >> 3) << 10) | (base << 5) | rt
+}
+
+/// 32 位 mov 立即数（高位清零）。
+fn a64_mov_w(rd: u32, imm: u32) -> u32 {
+    0x5280_0000 | (imm << 5) | rd
+}
+
+/// movz/movk 组合把 32 位地址装入 x 寄存器。
+fn a64_load_addr(rd: u32, value: u32) -> Vec<u32> {
+    vec![
+        0xD280_0000 | ((value & 0xFFFF) << 5) | rd,
+        0xF2A0_0000 | (((value >> 16) & 0xFFFF) << 5) | rd,
+    ]
+}
+
+/// 抢占式调度的 IRQ 存根：保存 x0..x30 / SP / ELR / SPSR 到当前上下文块，
+/// 处理 GIC 与定时器、递增节拍，切到下一个上下文并恢复现场后 `eret`。
+fn bare_arm64_sched_stub() -> Vec<u32> {
+    let mut w: Vec<u32> = Vec::new();
+    // x9 = 调度器状态基址（0x43F10000），x10 = 当前上下文号
+    w.push(0xD2A8_7E29);                      // movz x9, #0x43F1, lsl #16
+    w.push(0xB940_012A);                      // ldr w10, [x9]（cur）
+    w.push(0x9140_052B);                      // add x11, x9, #0x1000（上下文块基址）
+    w.push(0x8B0A_256B);                      // add x11, x11, x10, lsl #9（cur * 512）
+    for i in 0..15u32 {
+        w.push(a64_stp_ldp(11, i * 16, i * 2, i * 2 + 1, false)); // stp x{2i}, x{2i+1}
+    }
+    w.push(a64_str_x(11, 240, 30));           // x30
+    w.push(0x9100_03EC);                      // mov x12, sp
+    w.push(a64_str_x(11, 248, 12));           // SP
+    w.push(0xD538_402C);                      // mrs x12, elr_el1
+    w.push(a64_str_x(11, 256, 12));           // ELR
+    w.push(0xD538_400C);                      // mrs x12, spsr_el1
+    w.push(a64_str_x(11, 264, 12));           // SPSR
+    // GIC 应答 + 重装定时器 + 节拍++
+    w.push(0xD2A1_0029);                      // movz x9, #0x0801, lsl #16（GICC）
+    w.push(0xB940_0D2A);                      // ldr w10, [x9, #0x0c]（GICC_IAR）
+    w.push(0x710F_FD5F);                      // cmp w10, #1023
+    let eq_at = w.len();
+    w.push(0x5400_0000);                      // b.eq skip
+    w.push(0xB900_112A);                      // str w10, [x9, #0x10]（GICC_EOIR）
+    w.push(0xD53B_E00B);                      // mrs x11, cntfrq_el0
+    w.push(0xD280_0C8C);                      // movz x12, #100
+    w.push(0x9ACC_096B);                      // udiv x11, x11, x12
+    w.push(0xD51B_E20B);                      // msr cntp_tval_el0, x11
+    w.push(0xD29E_000D);                      // movz x13, #0xf000
+    w.push(0xF2A8_7E0D);                      // movk x13, #0x43f0, lsl #16
+    w.push(0xB940_01AE);                      // ldr w14, [x13]
+    w.push(0x1100_05CE);                      // add w14, w14, #1
+    w.push(0xB900_01AE);                      // str w14, [x13]
+    let skip = w.len();
+    // cur = (cur + 1) % count
+    w.push(0xD2A8_7E29);                      // movz x9, #0x43F1, lsl #16
+    w.push(0xB940_012A);                      // ldr w10, [x9]
+    w.push(0xB940_052C);                      // ldr w12, [x9, #4]
+    w.push(0x1100_054A);                      // add w10, w10, #1
+    w.push(0x6B0C_015F);                      // cmp w10, w12
+    let lt_at = w.len();
+    w.push(0x5400_0000);                      // b.lt keep
+    w.push(0x5280_000A);                      // mov w10, #0
+    let keep = w.len();
+    w.push(0xB900_012A);                      // str w10, [x9]
+    w.push(0x9140_052B);                      // add x11, x9, #0x1000
+    w.push(0x8B0A_256B);                      // add x11, x11, x10, lsl #9
+    // 恢复现场
+    w.push(a64_ldr_x(11, 248, 12));           // ldr x12, [x11, #248]
+    w.push(0x9100_019F);                      // mov sp, x12
+    w.push(a64_ldr_x(11, 256, 12));
+    w.push(0xD518_402C);                      // msr elr_el1, x12
+    w.push(a64_ldr_x(11, 264, 12));
+    w.push(0xD518_400C);                      // msr spsr_el1, x12
+    for i in 0..15u32 {
+        if i == 5 {
+            continue; // 含 x11 的一对最后再恢复
+        }
+        w.push(a64_stp_ldp(11, i * 16, i * 2, i * 2 + 1, true));
+    }
+    w.push(a64_ldr_x(11, 240, 30));           // x30
+    w.push(a64_stp_ldp(11, 80, 10, 11, true)); // ldp x10, x11, [x11, #80]
+    w.push(0xD69F_03E0);                      // eret
+    let eq_delta = (skip as i64 - eq_at as i64) * 4;
+    w[eq_at] = 0x5400_0000 | ((((eq_delta >> 2) as u32) & 0x7FFFF) << 5);
+    let lt_delta = (keep as i64 - lt_at as i64) * 4;
+    w[lt_at] = 0x5400_0000 | ((((lt_delta >> 2) as u32) & 0x7FFFF) << 5) | 0xB;
+    w
+}
+
+/// 任务上下文初始化：写调度器状态（cur=0、count=任务数+1），为每个任务建立现场块
+/// （x0..x30/sp 清零，ELR=入口、SPSR=EL1h、SP=独立栈顶、x30=停机桩）。
+fn bare_arm64_task_init(task_vas: &[u64]) -> Vec<u32> {
+    let mut w: Vec<u32> = Vec::new();
+    w.push(0xD2A8_7E29);                      // movz x9, #0x43F1, lsl #16
+    w.push(a64_mov_w(10, 0));                 // mov w10, #0
+    w.push(0xB900_012A);                      // str w10, [x9]（cur = 0）
+    w.push(a64_mov_w(10, task_vas.len() as u32 + 1));
+    w.push(0xB900_052A);                      // str w10, [x9, #4]（count）
+    for (i, &va) in task_vas.iter().enumerate() {
+        let ctx = (crate::target::BARE_ARM64_SCHED + 0x1000 + (i as u64 + 1) * 512) as u32;
+        w.extend(a64_load_addr(11, ctx));
+        for k in 0..32u32 {
+            w.push(a64_stp_ldp(11, k * 16, 31, 31, false)); // stp xzr, xzr, [x11, #k*16]
+        }
+        w.extend(a64_load_addr(10, va as u32));
+        w.push(a64_str_x(11, 256, 10));       // ELR = 任务入口
+        w.push(a64_mov_w(10, 5));             // SPSR = EL1h
+        w.push(a64_str_x(11, 264, 10));
+        let stack_top = (0x4300_0000u64 + (i as u64 + 1) * 0x10000) as u32;
+        w.extend(a64_load_addr(10, stack_top));
+        w.push(a64_str_x(11, 248, 10));       // SP = 任务独立栈顶
+        w.extend(a64_load_addr(10, crate::target::BARE_ARM64_TASK_EXIT as u32));
+        w.push(a64_str_x(11, 240, 10));       // x30 = 任务返回停机桩
+    }
+    w.push(0xD65F_03C0);                      // ret
+    w
 }
 
 /// IRQ 存根机器码：保存 x0..x18 与 x30，读 GICC_IAR、写 GICC_EOIR、重装定时器，
@@ -4103,11 +4266,14 @@ pub fn compile_target_with_link(
         Target::MacosAarch64 =>
             compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi, crate::native_rt::MAX_STR, &ex_map),
         Target::Aarch64None => {
-            let interrupts = bc.consts.iter().any(|c| {
+            let tasks = bc.consts.iter().filter(|c| {
+                matches!(c, Const::Str(s) if s.starts_with("$task:"))
+            }).count();
+            let interrupts = tasks > 0 || bc.consts.iter().any(|c| {
                 matches!(c, Const::Str(s) if s.starts_with("$interrupt:"))
             });
             let (mut img, entries) = compile_with_img::<_, _, Arm64Asm>(
-                bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi { interrupts },
+                bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi { interrupts, tasks },
                 crate::native_rt::MAX_STR_BARE, &ex_map)?;
             emit_bare_arm64_vector_table(&mut img, bc, &entries);
             img.build()

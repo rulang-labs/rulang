@@ -1894,9 +1894,9 @@ fn scan_top_items(st: map) -> list {
         } else if k == 32 {
             q = q + 1;
         } else if k == 4 {
-            if t != "test" && t != "repr(C)" { fail_at(st, q, "attribute `#[" + t + "]` is not supported; only `#[test]` and `#[repr(C)]` are supported"); }
+            if t != "test" && t != "repr(C)" && t != "interrupt" && t != "task" { fail_at(st, q, "attribute `#[" + t + "]` is not supported; only `#[test]`, `#[repr(C)]`, `#[interrupt]` and `#[task]` are supported"); }
             pending_test = true;
-            if t == "repr(C)" { pending_test = false; }
+            if t == "repr(C)" || t == "interrupt" || t == "task" { pending_test = false; }
             q = q + 1;
         } else if k == 1 && t == "extern" {
             let start = q;

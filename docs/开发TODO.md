@@ -215,12 +215,13 @@
   - 已完成（部分）：页表与地址空间映射 `std/kernel/mmu.ru`——AArch64 风格三级页表（L1 1 GiB 块、L2 2 MiB 块、L3 4 KiB 页，每级 512 项），`mmu_table_new`/`mmu_map`/`mmu_lookup`/`mmu_unmap`/`mmu_translate`（含对齐与档位校验、块与页混用不互相干扰）；测试 `mmu_maps_4k_pages`、`mmu_maps_blocks_and_giant_pages`。
   - 已完成：真实 MMU——启动序言在 RAM 顶部（0x43F00000 起）写 L1/L2/L3 三级页表：L1[0] 以 1 GiB 块恒等映射设备区（Device-nGnRnE）、L1[1] 以 1 GiB 块恒等映射 RAM（Normal WB、inner shareable），L1[2]→L2[0]→L3[0] 把 VA 0x80000000 的 4 KiB 页映射到 PA 0x40000000；写 MAIR_EL1（Attr0=0x00、Attr1=0xFF）、TCR_EL1（4 KiB 粒度、T0SZ=25、IPS=40 位、禁用 TTBR1）、TTBR0_EL1，`dsb`/`isb` 后置 SCTLR_EL1.M 打开 MMU；新增 arm64 指令 `read_sctlr`/`write_sctlr`/`write_mair`/`write_tcr`/`write_ttbr0`/`instruction_barrier`/`data_sync_barrier`；新增 `examples/embedded_mmu.ru`（QEMU 输出 `MMU TRANSLATION OK`），CI `embedded-qemu` job 增加该回归，测试 `裸机MMU页表与地址翻译`。
   - 验收：打开 MMU 后内核继续运行；页表映射测试在 QEMU 通过。（已达成）
-- [ ] **K3 调度与并发**：定时器中断与时钟节拍、调度器（协作 → 抢占）、上下文切换、语言级原子操作（`fetch_add`、`compare_exchange`、fence）。
+- [x] **K3 调度与并发**：定时器中断与时钟节拍、调度器（协作 → 抢占）、上下文切换、语言级原子操作（`fetch_add`、`compare_exchange`、fence）。
   - 已完成（部分）：语言级原子操作内建 `std::atomic::new/load/store/fetch_add/compare_exchange/fence`（VM 实现，`sema` 已知能力 `std::atomic`）；测试 `原子操作内建`。
   - 已完成（部分）：时钟节拍——IRQ 存根在每次定时器中断递增固定地址 `0x43F0F000` 的 32 位节拍计数（启动序言清零，rulang 侧用 `mmio::read32` 读取）；新增 `examples/embedded_ticks.ru`（QEMU 输出 `ticks = 5` / `TICK COUNTER OK`），CI `embedded-qemu` job 增加该回归。
   - 已完成（部分）：协作式轮转调度器 `std/kernel/sched.ru`（`sched_init`/`sched_spawn`/`sched_ready`/`sched_pick`/`sched_finish`，任务表 + 轮转指针，跳过已完成任务）；测试 `sched_round_robin_and_finish`、`sched_empty_and_single`。
-  - 待做：抢占式调度与上下文切换。
-  - 验收：两个内核任务交替运行，输出顺序确定。
+  - 已完成：抢占式调度与上下文切换——新增 `#[task]` 属性（解析器/语义/代码生成写入 `$task:<name>` 标记）；启动序言调用固定地址 0x4007FC00 的任务初始化例程，为每个任务建立 512 字节现场块（x0..x30、SP、ELR=入口、SPSR=EL1h、独立 64KB 栈、x30=停机桩）；定时器 IRQ 存根保存当前上下文 → GIC 应答/重装定时器/节拍++ → `cur = (cur+1) % count` 轮转 → 恢复下一上下文并 `eret`（含 main 上下文，共 tasks+1 个）；新增 `examples/embedded_tasks.ru`（QEMU 输出 `PREEMPTIVE TASKS OK`），CI `embedded-qemu` job 增加回归，测试 `裸机抢占式任务上下文切换`。
+  - Stage 1 与 `native_compiler` 同步接受 `#[interrupt]`/`#[task]`/`#[repr(C)]` 属性并在编译后追加同名标记常量（与 Stage 0 字节码一致）；种子重建：`bootstrap/seed_py/stage1.rubc`（SHA-256 `6c5b24cb…`）、`bootstrap/native_seed/linux-x86_64/ruc`（SHA-256 `1b246571…`）。
+  - 验收：两个内核任务交替运行，输出顺序确定。（已达成）
 - [ ] **K4 内核对象与文件系统**：句柄表、内存文件系统 / initrd、启动流程、UEFI / 多启动 / 自带 bootloader 三选一。
   - 验收：QEMU 启动后挂载 initrd 并运行第一个用户任务。
 - [ ] **K5 用户态与 syscall**：特权级切换（EL0/EL1）、用户地址空间、自研 syscall ABI、简单进程生命周期。
