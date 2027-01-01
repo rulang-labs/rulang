@@ -1199,8 +1199,11 @@ fn main() {
     println(text_of(bytes_of("hi")));
     println(json::stringify(json::parse("[1, 2]")));
     println(hex_encode("hi"));
+    let decoded = hex_decode("6869");
+    println(str(len(decoded)));
+    println(text_of(decoded));
     println(str(now_ms() > 0));
-    println(str(len(env::cwd()) > 0));
+    println(str(now_sec() > 0));
 }
 "#).unwrap();
     let vm = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -1211,5 +1214,5 @@ fn main() {
     assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
     assert_eq!(native.stdout, vm.stdout);
     assert_eq!(String::from_utf8_lossy(&native.stdout).trim(),
-        "hi\nABC\nabc\n6\na:b:c\ntrue\ntrue\nbcd\n[a, b, c]\n65\nA\n1024\n4\n6\n10\n42\ntrue\nhi\n[1,2]\n6869\ntrue\ntrue");
+        "hi\nABC\nabc\n6\na:b:c\ntrue\ntrue\nbcd\n[a, b, c]\n65\nA\n1024\n4\n6\n10\n42\ntrue\nhi\n[1,2]\n6869\n2\nhi\ntrue\ntrue");
 }

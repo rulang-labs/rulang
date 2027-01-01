@@ -2746,6 +2746,23 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
         push(stack, std::json::stringify(pop(stack)));
     } else if name == "hex_encode" || name == "std::encoding::hex_encode" {
         push(stack, hex_encode(str(pop(stack))));
+    } else if name == "hex_decode" || name == "std::encoding::hex_decode" {
+        // 逐字节构造 bytes（与 bytes_of 相同布局），避免直接使用 hex_decode 助手时 any 盒化异常。
+        let text = lower(str(pop(stack)));
+        let digits = "0123456789abcdef";
+        let decoded = bytes_of("");
+        var hi = 0;
+        while hi + 1 < len(text) {
+            let high = find(digits, slice(text, hi, hi + 1));
+            let low = find(digits, slice(text, hi + 1, hi + 2));
+            if high < 0 || low < 0 {
+                println("hex_decode: invalid hex input");
+                exit(1);
+            }
+            push(decoded, high * 16 + low);
+            hi = hi + 2;
+        }
+        push(stack, decoded);
     } else if name == "now_ms" || name == "std::time::now_ms" {
         push(stack, std::time::now_ms());
     } else if name == "now_sec" || name == "std::time::now_sec" {
