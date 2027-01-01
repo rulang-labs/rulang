@@ -492,6 +492,7 @@
 - [x] **#9 `for` 循环变量一律当 int**：循环变量类型跟随被迭容器（map→str、str→str、bytes→int、list→any、[T;N]→T）。测试见 `VM支持option与result内建和问号`。
 - [x] **#10 `ruc check` / `ruc test` 不加载 path 依赖**：两者改为走 `collect_dependency_bundle`（合并依赖源码 + 外部契约签名）。测试 `check与test加载path依赖`。
 - [ ] 已知未修：原生后端 `option/result` 的 `str()` 输出（与 VM 表示不一致）；无函数值/闭包（P9-9）。（`tcp_serve` 的限制已在 2027-01-02 后续批次解决：可绑 host、多线程、超时、完整请求。）
+- [ ] 待查：native-compiled 编译器在展开「多个较大 mod 模块」时仍报 `runtime error: invalid argument`（已加入堆耗尽专用诊断 `runtime error: out of memory (heap exhausted)`，但最小复现仍报前者 → 不是堆耗尽，是另一处 guard；拆 main.ru 为 mod 的工作因此暂停，临时产物在 `/tmp/split_attempt2/`）。
 
 ### 第二轮实测反馈（2027-01-02）
 

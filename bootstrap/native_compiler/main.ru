@@ -2565,7 +2565,7 @@ fn emit_cstr_convert(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [73, 131, 195, 1]);               // add r11, 1
     emit_bytes(code, [77, 57, 243]);                   // cmp r11, r14
     let oom = emit_branch(code, [15, 135]);            // ja fail
-    add_relocation(relocations, oom, -2);
+    add_relocation(relocations, oom, -106);
     emit_bytes(code, [73, 141, 125, 0]);               // lea rdi, [r13]
     emit_bytes(code, [72, 141, 112, 8]);               // lea rsi, [rax+8]
     emit_bytes(code, [76, 137, 193]);                  // mov rcx, r8
@@ -5587,7 +5587,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     emit_bytes(code, [73, 131, 195, 1]);
                     emit_bytes(code, [77, 57, 243]);
                     let oom = emit_branch(code, [15, 135]);
-                    add_relocation(relocations, oom, -2);
+                    add_relocation(relocations, oom, -106);
                     emit_bytes(code, [73, 141, 125, 0]);
                     emit_bytes(code, [72, 141, 112, 8]);
                     emit_bytes(code, [76, 137, 193]);
@@ -5603,7 +5603,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     emit_bytes(code, [77, 141, 92, 5, 0]);
                     emit_bytes(code, [77, 57, 243]);
                     let oom = emit_branch(code, [15, 135]);
-                    add_relocation(relocations, oom, -2);
+                    add_relocation(relocations, oom, -106);
                     emit_bytes(code, [76, 137, 232]);
                     emit_bytes(code, [77, 137, 221]);
                     emit_bytes(code, [80]);
@@ -5619,7 +5619,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     emit_bytes(code, [72, 141, 72, 8, 76, 137, 234, 72, 1, 202]); // rcx=len+8; rdx=r13+size
                     emit_bytes(code, [76, 57, 242]);                      // cmp rdx, r14
                     let oom = emit_branch(code, [15, 135]);               // ja fail
-                    add_relocation(relocations, oom, -2);
+                    add_relocation(relocations, oom, -106);
                     emit_bytes(code, [73, 137, 69, 0]);                   // [r13] = len
                     emit_bytes(code, [73, 141, 125, 8, 72, 137, 230, 72, 137, 193, 243, 164]); // copy bytes
                     emit_bytes(code, [76, 137, 233, 73, 137, 213, 72, 137, 200]); // rcx=r13; r13=rdx; rax=rcx
@@ -6382,7 +6382,7 @@ fn emit_env_get(code: bytes, relocations: list, global_count: int) -> unit {
     emit_bytes(code, [77, 141, 93, 0, 73, 1, 203]);                  // lea r11,[r13]; add r11,rcx
     emit_bytes(code, [77, 57, 243]);                                 // cmp r11, r14
     let oom = emit_branch(code, [15, 135]);                          // ja fail
-    add_relocation(relocations, oom, -2);
+    add_relocation(relocations, oom, -106);
     emit_bytes(code, [73, 137, 85, 0]);                              // mov [r13], rdx
     emit_bytes(code, [49, 255]);                                     // xor edi, edi
     let copy_loop = len(code);
@@ -6402,7 +6402,7 @@ fn emit_env_get(code: bytes, relocations: list, global_count: int) -> unit {
     emit_bytes(code, [76, 137, 232]);                                // mov rax, r13
     emit_bytes(code, [76, 57, 241]);                                 // cmp rcx, r14
     let oom2 = emit_branch(code, [15, 135]);
-    add_relocation(relocations, oom2, -2);
+    add_relocation(relocations, oom2, -106);
     emit_bytes(code, [73, 199, 69, 0, 0, 0, 0, 0]);                  // mov qword [r13], 0
     emit_bytes(code, [73, 137, 205]);                                // mov r13, rcx
     emit_bytes(code, [195]);                                         // ret
@@ -6434,7 +6434,7 @@ fn emit_env_set(code: bytes, relocations: list, global_count: int) -> unit {
     emit_bytes(code, [76, 137, 234]);                                // mov rdx, r13
     emit_bytes(code, [77, 141, 69, 24]);                             // lea r8, [r13+24]
     emit_bytes(code, [77, 57, 240]);                                 // cmp r8, r14
-    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -106);
     emit_bytes(code, [77, 139, 143]); write_integer(code, (global_count + 1) * 8, 4); // r9 = 旧表头
     emit_bytes(code, [77, 137, 77, 0]);                              // [r13] = r9
     emit_bytes(code, [77, 137, 85, 8]);                              // [r13+8] = r10
@@ -6489,7 +6489,7 @@ fn emit_env_all(code: bytes, relocations: list, global_count: int) -> unit {
     emit_bytes(code, [73, 1, 202]);                                  // add r10, rcx（key 长度）
     emit_bytes(code, [73, 131, 194, 8]);                             // add r10, 8
     emit_bytes(code, [77, 57, 242]);                                 // cmp r10, r14
-    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -106);
     emit_bytes(code, [73, 137, 77, 0]);                              // [r13] = key_len
     emit_bytes(code, [49, 255]);                                     // xor edi, edi
     let key_copy = len(code);
@@ -6507,7 +6507,7 @@ fn emit_env_all(code: bytes, relocations: list, global_count: int) -> unit {
     emit_bytes(code, [77, 1, 202]);                                  // add r10, r9
     emit_bytes(code, [73, 131, 194, 8]);                             // add r10, 8
     emit_bytes(code, [77, 57, 242]);                                 // cmp r10, r14
-    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -106);
     emit_bytes(code, [77, 137, 77, 0]);                              // [r13] = value_len
     emit_bytes(code, [72, 137, 214]);                                // mov rsi, rdx（value 字节源）
     emit_bytes(code, [49, 201]);                                     // xor ecx, ecx
@@ -6778,7 +6778,7 @@ fn emit_ascii_case(code: bytes, relocations: list, make_upper: bool) -> unit {
     emit_bytes(code, [83, 72, 137, 195, 72, 139, 8]);
     // 检查堆空间：rax = r13 + len + 8 <= r14
     emit_bytes(code, [73, 141, 69, 8, 72, 1, 200, 76, 57, 240]);
-    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -106);
     emit_bytes(code, [73, 137, 77, 0, 73, 141, 125, 8, 72, 141, 115, 8, 72, 137, 202]);
     let copy = len(code);
     emit_bytes(code, [72, 133, 210]);
@@ -7193,7 +7193,7 @@ fn emit_format_utc(code: bytes, relocations: list) -> unit {
 
     emit_bytes(code, [77, 141, 93, 28]);                             // lea r11,[r13+28]
     emit_bytes(code, [77, 57, 243]);                                 // cmp r11,r14
-    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -106);
     emit_bytes(code, [77, 137, 234]);                                // mov r10,r13
     emit_bytes(code, [73, 199, 66, 0, 20, 0, 0, 0]);                 // mov qword [r10],20
     emit_bytes(code, [73, 141, 125, 8]);                             // lea rdi,[r13+8]
@@ -7212,7 +7212,7 @@ fn emit_any_literal(code: bytes, relocations: list, text: str) -> unit {
     let total = 8 + len(body);
     emit_bytes(code, [77, 141, 93, total]);                          // lea r11,[r13+8+len]
     emit_bytes(code, [77, 57, 243]);                                 // cmp r11,r14
-    add_relocation(relocations, emit_branch(code, [15, 135]), -2);   // ja fail
+    add_relocation(relocations, emit_branch(code, [15, 135]), -106);   // ja fail
     emit_bytes(code, [73, 199, 69, 0]);                              // mov qword [r13],len
     write_integer(code, len(body), 4);
     var i = 0;
@@ -7227,7 +7227,7 @@ fn emit_any_literal(code: bytes, relocations: list, text: str) -> unit {
 fn emit_any_box(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [77, 141, 93, 16]);                             // lea r11,[r13+16]
     emit_bytes(code, [77, 57, 243]);                                 // cmp r11,r14
-    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -106);
     emit_bytes(code, [73, 137, 77, 0, 73, 137, 69, 8]);              // [r13]=tag; [r13+8]=payload
     emit_bytes(code, [76, 137, 232, 77, 137, 221, 195]);             // mov rax,r13; mov r13,r11; ret
 }
@@ -7786,7 +7786,7 @@ fn emit_str_slice_new(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 131, 194, 8]);              // add rdx, 8
     emit_bytes(code, [76, 1, 234]);                   // add rdx, r13
     emit_bytes(code, [76, 57, 242]);                  // cmp rdx, r14
-    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -106);
     emit_bytes(code, [73, 137, 77, 0]);               // mov [r13], rcx
     emit_bytes(code, [73, 141, 125, 8]);              // lea rdi, [r13+8]
     emit_bytes(code, [243, 164]);                     // rep movsb
@@ -8288,7 +8288,7 @@ fn emit_task_spawn(code: bytes, relocations: list, global_count: int) -> unit {
     emit_bytes(code, [15, 5]);                                       // syscall
     emit_bytes(code, [72, 133, 192]);                                // test rax,rax
     let oom = emit_branch(code, [15, 136]);                          // js fail
-    add_relocation(relocations, oom, -2);
+    add_relocation(relocations, oom, -106);
     emit_bytes(code, [72, 141, 176, 224, 255, 0, 0]);                // lea rsi,[rax+0xFFE0]
     emit_bytes(code, [72, 131, 230, 240]);                           // and rsi,-16
     emit_bytes(code, [72, 137, 70, 24]);                             // mov [rsi+24],rax（私有区基址）
@@ -9103,7 +9103,7 @@ fn emit_list_dir(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 131, 192, 8]);                     // add rax, 8
     emit_bytes(code, [72, 1, 200]);                          // add rax, rcx
     emit_bytes(code, [76, 57, 240]);                         // cmp rax, r14
-    add_relocation(relocations, emit_branch(code, [15, 135]), -2); // ja fail
+    add_relocation(relocations, emit_branch(code, [15, 135]), -106); // ja fail
     emit_bytes(code, [73, 137, 77, 0]);                      // mov [r13], rcx
     emit_bytes(code, [73, 141, 125, 8]);                     // lea rdi, [r13+8]
     emit_bytes(code, [243, 164]);                            // rep movsb
@@ -9189,7 +9189,7 @@ fn emit_json_literal_bytes(code: bytes, relocations: list, text: str) -> unit {
     let body = bytes_of(text);
     emit_bytes(code, [77, 141, 93, 8 + n]);                  // lea r11, [r13+8+n]
     emit_bytes(code, [77, 57, 243]);                         // cmp r11, r14
-    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -106);
     emit_bytes(code, [73, 199, 69, 0]);                      // mov qword [r13], n
     write_integer(code, n, 4);
     var i = 0;
@@ -9263,7 +9263,7 @@ fn emit_json_stringify(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [77, 137, 235]);                        // mov r11, r13
     emit_bytes(code, [73, 1, 195]);                          // add r11, rax
     emit_bytes(code, [77, 57, 243]);                         // cmp r11, r14
-    add_relocation(relocations, emit_branch(code, [15, 135]), -2);
+    add_relocation(relocations, emit_branch(code, [15, 135]), -106);
     emit_bytes(code, [77, 137, 239]);                        // mov r15, r13
     emit_bytes(code, [73, 141, 125, 8]);                     // lea rdi, [r13+8]
     emit_bytes(code, [198, 7, 34]);                          // mov byte [rdi], '"'
@@ -9637,7 +9637,7 @@ fn emit_json_parse(code: bytes, relocations: list) -> unit {
     let ps_esc = emit_branch(code, [15, 132]);
     let ps_write = len(code);
     emit_bytes(code, [77, 57, 245]);                         // cmp r13, r14
-    add_relocation(relocations, emit_branch(code, [15, 131]), -2);
+    add_relocation(relocations, emit_branch(code, [15, 131]), -106);
     emit_bytes(code, [65, 136, 69, 0]);                      // mov [r13], al
     emit_bytes(code, [73, 255, 197]);                        // inc r13
     let ps_back = emit_branch(code, [233]);
@@ -10402,6 +10402,19 @@ fn nx_compile_program(program: map) -> bytes {
     emit_task_recv(code, relocations, len(global_slots));
     let integer_parse = len(code);
     emit_integer_parse(code, relocations);
+    // 堆分配失败（堆耗尽）专用出口：与普通 "invalid argument" 区分
+    let oom_fail = len(code);
+    let oom_bytes = bytes_of("runtime error: out of memory (heap exhausted)\n");
+    emit_bytes(code, [184, 1, 0, 0, 0]);
+    emit_bytes(code, [191, 2, 0, 0, 0]);
+    let oom_lea = emit_branch(code, [72, 141, 53]);
+    emit_bytes(code, [186]);
+    write_integer(code, len(oom_bytes), 4);
+    emit_bytes(code, [15, 5]);
+    emit_bytes(code, [184, 231, 0, 0, 0, 191, 1, 0, 0, 0, 15, 5]);
+    patch_branch(code, oom_lea, len(code));
+    var oom_index = 0;
+    while oom_index < len(oom_bytes) { push(code, get(oom_bytes, oom_index)); oom_index = oom_index + 1; }
     let fail = len(code);
     let fail_bytes = bytes_of("runtime error: invalid argument\n");
     emit_bytes(code, [184, 1, 0, 0, 0]);                      // mov eax, 1（write）
@@ -10503,6 +10516,7 @@ fn nx_compile_program(program: map) -> bytes {
         else if target == -103 { offset = upper_entry; }
         else if target == -104 { offset = lower_entry; }
         else if target == -105 { offset = is_dir_entry; }
+        else if target == -106 { offset = oom_fail; }
         else if target <= -1000 { offset = extern_data_rel + (0 - target - 1000) * 8; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
