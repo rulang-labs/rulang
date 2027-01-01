@@ -218,7 +218,13 @@ impl<'a> Parser<'a> {
     fn parse_fn(&mut self, is_test: bool, is_interrupt: bool, is_task: bool, is_export: bool) -> Result<NodeId, ParseError> {
         let tok = self.expect(TokKind::Fn, "`fn`")?;
         let (line, col) = (tok.line, tok.col);
-        let name = self.expect(TokKind::Ident, "function name")?.lexeme.clone();
+        // P9-2：模块函数在展开后会带命名空间前缀（如 `std::collections::sort`），所以函数名允许 `::`。
+        let mut name = self.expect(TokKind::Ident, "function name")?.lexeme.clone();
+        while self.at(TokKind::ColonColon) {
+            self.bump();
+            name.push_str("::");
+            name.push_str(&self.expect(TokKind::Ident, "identifier")?.lexeme);
+        }
         self.expect(TokKind::LParen, "`(`")?;
         let mut params = Vec::new();
         while !self.at(TokKind::RParen) {

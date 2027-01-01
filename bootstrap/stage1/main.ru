@@ -1841,10 +1841,19 @@ fn skip_needs(st: map) -> unit {
     if at_op(st, ";") { bump(st); }
 }
 
+fn parse_fn_name(st: map) -> str {
+    var name = expect_ident_as(st, "function name");
+    while at_op(st, "::") {
+        bump(st);
+        name = name + "::" + expect_ident_as(st, "identifier");
+    }
+    return name;
+}
+
 fn compile_fn(st: map) -> unit {
     let at = get(st, "pos");
     expect_kw(st, "fn");
-    let name = expect_ident_as(st, "function name");
+    let name = parse_fn_name(st);
     // 与 Stage 0 一致：先 intern 函数名，再 intern 副作用名，再编译函数体
     let name_idx = intern_str(st, name);
     set(st, "code", bytes_of(""));
@@ -2014,7 +2023,7 @@ fn collect_symbols(st: map, items: list) -> unit {
             let at = get(st, "pos");
             let is_test = get(it, "is_test");
             expect_kw(st, "fn");
-            let name = expect_ident_as(st, "function name");
+            let name = parse_fn_name(st);
             expect_op(st, "(");
             var params = 0;
             let pdesc = [];

@@ -19,9 +19,8 @@
 > `mod` 提前到本档第一位：它同时是 stdlib 源码可用（`std/collections.ru`）、path 依赖命名空间、
 > 多文件大项目的地基，不依赖去 Rust，做了立刻收益。
 
-1. **P9-2 多文件 `mod` 命名空间**（提前）：`mod foo;` 加载 `foo.ru`，`use pkg::sub::fn` 路径引用；
-   同时解掉 stdlib-lab 的「`std/collections.ru` 不能 import」与 path 依赖扁平命名空间；
-   语言改动需同步 Rust Stage 0、Stage 1 与 native_compiler 三处
+1. ✅ **P9-2 多文件 `mod` 命名空间**（已完成，2027-01-02）：`mod foo;` / `use foo;` / `foo::bar(...)`；
+   `use std::collections;` 可用；path 依赖按包名命名空间化。设计见 `docs/模块系统设计.md`。
 2. **P10-1 剩余**：native_compiler CLI 对齐 —— `spec`、`explain`、`doc`、`targets`、`bindgen`、`ar`、`manifest`、`add/remove/tree/why/fetch/update/vendor`、`publish/yank`、`self-update`（`build --interface/--lib/--target`、`serve/remote`、`keygen/sign/verify` 已完成）
 3. **P10-2** 新语义对齐：`.rui` 闭源依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希在 rulang 编译器里重做
 4. **P10-3** 六平台原生种子（windows/macos/linux × x86_64/aarch64）
@@ -366,7 +365,8 @@
 
 - [ ] **P9-1** 构建缓存 `target/`：按源文件内容哈希 + 编译器版本哈希缓存 `.rubc` 与原生对象，命中直接复用；`ruc build --cache-dir` 可指定，`ruc clean` 清空。
   - 验收：二次构建不重编未变文件；改一个文件只重编它；缓存目录有上限（默认 256 MiB，LRU 淘汰）。
-- [ ] **P9-2** 多文件模块：`mod foo;` 加载 `foo.ru`，`use pkg::sub::fn` 路径引用；依赖图与 `ruc tree` 一致。（**已提前到第一档第 1 项**）
+- [x] **P9-2** 多文件模块：`mod foo;` 加载 `foo.ru`，`use pkg::sub::fn` 路径引用；依赖图与 `ruc tree` 一致。（已提前到第一档第 1 项）
+  - 已完成（2027-01-02）：`src/parser.rs` 允许 `::` 函数名；`src/main.rs` 增加 `expand_modules`/`mangle_module_text`（源码级模块展开 + 名称改写）并接入 `compile_with_deps`/`cmd_check`/`cmd_test`；`collect_dependency_bundle` 给 path 依赖按包名加 `std::<包名>::` 前缀（不再扁平）；`sema` 放行 `use 用户模块;`；Stage 1 与 native_compiler 增加 `parse_fn_name`（允许 `::`）。`use std::collections;` 可用；设计见 `docs/模块系统设计.md`；测试 `mod命名空间与std_collections可用`；种子重建（native `6b41c573…`、stage1 `0f2e4935…`）。
   - 验收：一个 3 文件小工程可 `ruc build` 且与单文件等价。
 - [ ] **P9-3** 标准库源码拆分到 `std/`（`std/io.ru`、`std/json.ru` …，当前为单文件）：构建时按需合并；`ruc test examples std` 不变。
   - 验收：每个 std 模块独立文件，`ruc test examples std` 通过。
@@ -433,7 +433,7 @@
 - [x] **#5 全局量无类型标注推断成 any**：第二遍对未标注类型的全局量用初始化表达式推断。测试 `无类型标注的全局量从初始化推断`。
 - [x] **#9 `for` 循环变量一律当 int**：循环变量类型跟随被迭容器（map→str、str→str、bytes→int、list→any、[T;N]→T）。测试见 `VM支持option与result内建和问号`。
 - [x] **#10 `ruc check` / `ruc test` 不加载 path 依赖**：两者改为走 `collect_dependency_bundle`（合并依赖源码 + 外部契约签名）。测试 `check与test加载path依赖`。
-- [ ] 已知未修：原生后端 `option/result` 的 `str()` 输出（与 VM 表示不一致）；无函数值/闭包（P9-9）；无多文件 `mod` 命名空间（P9-2）。（`tcp_serve` 的限制已在 2027-01-02 后续批次解决：可绑 host、多线程、超时、完整请求。）
+- [ ] 已知未修：原生后端 `option/result` 的 `str()` 输出（与 VM 表示不一致）；无函数值/闭包（P9-9）。（`tcp_serve` 的限制已在 2027-01-02 后续批次解决：可绑 host、多线程、超时、完整请求。）
 
 ### 第二轮实测反馈（2027-01-02）
 

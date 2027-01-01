@@ -95,7 +95,9 @@ pub fn check_with_externs(
         let (line, col) = prog.span(id);
         match prog.get(id) {
             Node::Use { path } => {
-                if !KNOWN_EFFECTS.contains(&path.as_str()) && !path.starts_with("std::") && !ext_modules.contains(path) {
+                // P9-2：用户模块（`mod foo;` 展开后函数名为 `std::foo::*`）也允许 `use foo;`。
+                let user_module = funcs.keys().any(|k| k.starts_with(&format!("std::{}::", path)));
+                if !KNOWN_EFFECTS.contains(&path.as_str()) && !path.starts_with("std::") && !ext_modules.contains(path) && !user_module {
                     diags.push(Diag { line, col, message: format!("unknown standard library module `{}`", path) });
                 }
                 uses.insert(path.clone());

@@ -3746,7 +3746,7 @@ fn 构建按依赖图合并依赖源码() {
     .unwrap();
     fs::write(
         app.join("main.ru"),
-        "use std::io;\nfn main() {\n    needs { std::io }\n    println(str(answer()));\n}\n",
+        "use std::io;\nuse lib;\nfn main() {\n    needs { std::io }\n    println(str(lib::answer()));\n}\n",
     )
     .unwrap();
     let out = base.join("app.rubc");
@@ -5300,7 +5300,7 @@ fn check与test加载path依赖() {
     fs::write(lib.join("ru.toml"), "[package]\nname = \"myutil\"\nversion = \"0.1.0\"\nentry = \"util.ru\"\n").unwrap();
     fs::write(lib.join("util.ru"), "fn add2(x: int) -> int { return x + 2; }\n").unwrap();
     fs::write(app.join("ru.toml"), "[package]\nname = \"depapp\"\nversion = \"0.1.0\"\nentry = \"main.ru\"\n\n[dependencies]\nmyutil = { path = \"../lib\" }\n").unwrap();
-    fs::write(app.join("main.ru"), "use std::assert;\n#[test]\nfn t_dep() { assert::eq(add2(3), 5); }\nfn main() { let x = add2(3); }\n").unwrap();
+    fs::write(app.join("main.ru"), "use std::assert;\nuse myutil;\n#[test]\nfn t_dep() { assert::eq(myutil::add2(3), 5); }\nfn main() { let x = myutil::add2(3); }\n").unwrap();
     let main_ru = app.join("main.ru");
     let (ok, out, err) = run_cli(&["check", main_ru.to_str().unwrap()]);
     assert!(ok, "ruc check should load path deps: {}{}", out, err);
@@ -5904,6 +5904,51 @@ fn main() {
     for want in [
         "true", "123", "[1, 22, 333]", "a#b#c#", "X X baz", "false", "true",
     ] {
+        assert!(out.contains(want), "expected `{}` in:\n{}", want, out);
+    }
+}
+
+#[test]
+fn mod命名空间与std_collections可用() {
+    let dir = root().join(".ruc").join("test").join("mod_ns");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("mathutil.ru"), r#"
+fn add(a: int, b: int) -> int { return a + b; }
+
+fn double(x: int) -> int { return add(x, x); }
+"#).unwrap();
+    let main_ru = dir.join("main.ru");
+    fs::write(&main_ru, r#"
+use std::io;
+mod mathutil;
+
+fn main() {
+    needs { std::io }
+    println(str(mathutil::add(1, 2)));
+    println(str(mathutil::double(5)));
+}
+"#).unwrap();
+    let (ok, out, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
+    assert!(ok, "mod run failed: {}{}", out, err);
+    assert!(out.starts_with("3\n10"), "{}", out);
+
+    // use std::collections; 现在可用
+    let col_ru = dir.join("col.ru");
+    fs::write(&col_ru, r#"
+use std::io;
+use std::collections;
+
+fn main() {
+    needs { std::io }
+    println(str(collections::sort([3, 1, 2])));
+    println(str(collections::unique([1, 2, 2, 3])));
+    println(str(collections::reverse([1, 2, 3])));
+}
+"#).unwrap();
+    let (ok, out, err) = run_cli(&["run", col_ru.to_str().unwrap()]);
+    assert!(ok, "collections run failed: {}{}", out, err);
+    for want in ["[1, 2, 3]", "[3, 2, 1]"] {
         assert!(out.contains(want), "expected `{}` in:\n{}", want, out);
     }
 }

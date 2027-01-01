@@ -321,6 +321,136 @@ struct DependencyBundle {
 }
 
 /// 把 `ru.toml` 依赖图里的源码依赖与闭源库依赖（`.rui` + `.rubc`）收集到一起。
+/// 依赖包内收集到的 `.ru` 文件（带包名，用于命名空间前缀）。
+type DepFile = (String, PathBuf);
+
+/// P9-2：模块展开与名称改写（设计见 `docs/模块系统设计.md`）。
+///
+/// - `mod foo;` 加载同目录 `foo.ru`，其顶层函数改名为 `std::foo::<名>`（与 `use foo;` 后
+///   `foo::bar(...)` 经 `resolve_callee` 得到的 `std::foo::bar` 一致）；
+/// - `use std::collections;` 加载 `std/collections.ru`（前缀 `std::collections::`）；
+/// - `use foo;` 本身原样保留，由 sema 识别 `std::foo::*` 存在后放行。
+fn parse_mod_decl(line: &str) -> Option<String> {
+    let t = line.trim();
+    let rest = t.strip_prefix("mod ")?;
+    let rest = rest.trim_end();
+    let name = rest.strip_suffix(';')?.trim();
+    if name.is_empty() { return None; }
+    if name.chars().all(|c| c.is_alphanumeric() || c == '_') { Some(name.to_string()) } else { None }
+}
+
+/// 把 `name(` 形式的独立调用替换成 `repl(`（不碰更长标识符的一部分）。
+fn replace_ident_call(line: &str, name: &str, repl: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let nchars: Vec<char> = name.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let boundary = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+        if boundary
+            && i + nchars.len() < chars.len()
+            && chars[i..i + nchars.len()] == nchars[..]
+            && chars[i + nchars.len()] == '('
+        {
+            out.push_str(repl);
+            i += nchars.len();
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// 给模块源码的顶层函数加上命名空间前缀（声明与调用一起改）。
+fn mangle_module_text(text: &str, prefix: &str) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix("fn ") {
+            let name: String = rest.chars().take_while(|c| *c != '(').collect();
+            let name = name.trim().to_string();
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    let mut out = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("//") || trimmed.starts_with("use ") {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let mut l = line.to_string();
+        for n in &names {
+            l = replace_ident_call(&l, n, &format!("{}{}", prefix, n));
+        }
+        out.push_str(&l);
+        out.push('\n');
+    }
+    out
+}
+
+fn std_source_dir(entry: &str) -> Option<PathBuf> {
+    let mut dir = Path::new(entry).parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    if dir.as_os_str().is_empty() { dir = PathBuf::from("."); }
+    loop {
+        if dir.join("std").join("collections.ru").is_file() {
+            return Some(dir.join("std"));
+        }
+        match dir.parent() {
+            Some(p) if !p.as_os_str().is_empty() => dir = p.to_path_buf(),
+            _ => break,
+        }
+    }
+    if Path::new("std/collections.ru").is_file() {
+        return Some(PathBuf::from("std"));
+    }
+    None
+}
+
+/// 递归展开 `mod` 声明与 `use std::collections;`，返回合并后的源码。
+fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<String, String> {
+    let base = Path::new(entry).parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    let mut prefix_text = String::new();
+    let mut body: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut has_std_collections = false;
+    for line in src.lines() {
+        if let Some(name) = parse_mod_decl(line) {
+            if seen.contains(&name) { continue; }
+            seen.push(name.clone());
+            let path = base.join(format!("{}.ru", name));
+            let text = fs::read_to_string(&path)
+                .map_err(|e| format!("failed to load module `{}` from `{}`: {}", name, path.display(), e))?;
+            let inner = expand_modules_prefixed(&path.to_string_lossy(), &text, &format!("{}{}::", prefix, name))?;
+            prefix_text.push_str(&mangle_module_text(&inner, &format!("{}{}::", prefix, name)));
+            prefix_text.push('\n');
+            continue;
+        }
+        if line.trim() == "use std::collections;" { has_std_collections = true; }
+        body.push(line.to_string());
+    }
+    if has_std_collections && !seen.iter().any(|s| s == "collections") && prefix.is_empty() {
+        if let Some(std_dir) = std_source_dir(entry) {
+            if let Ok(text) = fs::read_to_string(std_dir.join("collections.ru")) {
+                prefix_text.push_str(&mangle_module_text(&text, "std::collections::"));
+                prefix_text.push('\n');
+            }
+        }
+    }
+    if prefix_text.is_empty() {
+        return Ok(src.to_string());
+    }
+    Ok(format!("{}\n{}", prefix_text, body.join("\n")))
+}
+
+fn expand_modules(entry: &str, src: &str) -> Result<String, String> {
+    expand_modules_prefixed(entry, src, "")
+}
+
 fn collect_dependency_bundle(entry: &str) -> Result<DependencyBundle, String> {
     let mut bundle = DependencyBundle { source: None, externs: Vec::new(), rubc: Vec::new() };
     let entry_path = Path::new(entry);
@@ -334,7 +464,7 @@ fn collect_dependency_bundle(entry: &str) -> Result<DependencyBundle, String> {
     }
     let cfg = manifest::load_config();
     let packages = manifest::resolve_packages(&cfg, &root, &project_dir, true)?;
-    let mut files: Vec<PathBuf> = Vec::new();
+    let mut files: Vec<DepFile> = Vec::new();
     for p in &packages {
         if p.source == "path:." {
             continue;
@@ -419,13 +549,19 @@ fn collect_dependency_bundle(entry: &str) -> Result<DependencyBundle, String> {
                 continue;
             }
         }
-        collect_ru_source_files(&d, &mut files)?;
+        let mut tmp: Vec<PathBuf> = Vec::new();
+        collect_ru_source_files(&d, &mut tmp)?;
+        for f in tmp {
+            files.push((p.name.clone(), f));
+        }
     }
     if !files.is_empty() {
         let mut combined = String::new();
-        for f in &files {
-            combined.push_str(&fs::read_to_string(f)
-                .map_err(|e| format!("failed to read `{}`: {}", f.display(), e))?);
+        for (pkg, f) in &files {
+            let text = fs::read_to_string(f)
+                .map_err(|e| format!("failed to read `{}`: {}", f.display(), e))?;
+            // P9-2：依赖函数按包名加命名空间前缀，不再扁平地并入全局命名空间。
+            combined.push_str(&mangle_module_text(&text, &format!("std::{}::", pkg)));
             combined.push('\n');
         }
         combined.push_str(&read_src(entry)?);
@@ -449,6 +585,7 @@ fn compile_with_deps(entry: &str) -> Result<Bytecode, String> {
         Some(s) => s.clone(),
         None => read_src(entry)?,
     };
+    let combined = expand_modules(entry, &combined)?;
     let mut bc = daemon::compile_source_with_externs(&combined, &bundle.externs)?;
     if !bundle.rubc.is_empty() {
         let mut deps: Vec<(String, Bytecode)> = Vec::new();
@@ -670,6 +807,7 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
         Some(s) => s.clone(),
         None => read_src(file)?,
     };
+    let src = expand_modules(file, &src)?;
 
     let mut items: Vec<String> = Vec::new();
     let mut human: Vec<String> = Vec::new();
@@ -805,6 +943,7 @@ fn cmd_test(args: &[String]) -> Result<(), String> {
             Some(s) => s.clone(),
             None => read_src(&path)?,
         };
+        let src = expand_modules(&path, &src)?;
         let tokens = lexer::lex(&src)
             .map_err(|e| format!("{}:{}:{}：{}", file.display(), e.line, e.col, e.message))?;
         let prog = parser::parse(&tokens)
