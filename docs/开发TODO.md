@@ -135,7 +135,8 @@
   - 已完成（部分）：复查修复——`any_index` 补齐 str（`char_slice` 后装箱）、bytes、map（字符串键）标签分派，动态下标键类型在分析期限定为 int/str；异构列表（`tuple:N`）与异构映射（`record:N`）装箱前分别经 `emit_tuple_to_any_list`/`emit_record_to_any_map` 转成盒元素/盒值容器，避免动态下标/取值把裸值当盒值；同构 `list:T`/`map:T` 装箱前经 `emit_list_to_any_list`/`emit_map_to_any_map` 转成盒元素表示（`list:any`/`map:any` 不重复转换），record 字段表跳过开放记录标记键；全局槽（op 5）写入动态值时同样按标签拆箱；统一失败出口先向 stderr 写 `runtime error: invalid argument` 再退出；`native_x64` 的 `len` 内建分析补上 `any`；测试 `自托管整数后端支持any容器下标分派`、`自托管整数后端支持嵌套any容器`（bytes、同构列表/映射、嵌套 tuple/record，与 VM 输出比对）；重建原生种子（SHA-256 `1d5001b9…`）。
   - 已完成（部分）：`native_compiler` 新增 `bench <directory>` 子命令（逐文件编译并统计字节码字节数与耗时），原生种子可直接 `ruc bench examples`。
   - 已完成（部分）：两个后端补齐 `println`/`print` 多参输出（各实参空格分隔，`println` 末尾换行）、`str(list)`/`str(map)`（列表 `[a, b]`、映射按键排序 `{k: v}`、遍历用排序键）、`now_ms`/`now_sec`/`sleep_ms` 裸别名；修复 `analyze_function` 构造调用实参类型串时多出空元素导致的 `function signature parameter count mismatch`（`let formal_params = [];`）。至此 `examples/` 全部 22 个 `.ru` 文件均可由 `native_compiler` 原生编译且输出与 VM 一致（`algo.ru`、`native_bench.ru`、`native_env_time.ru`、`tests.ru` 均已对照）；测试 `自托管整数后端支持容器显示与多参输出`；重建原生种子（SHA-256 `4605afe8…`）。
-  - 待做：native_x64 其余 std 同步（`json`、`list_dir`、`net` 等）；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
+  - 已完成：native_x64 补齐 option/result（`some`/`none`/`ok`/`err`/`is_some`/`is_none`/`is_ok`/`is_err`/`unwrap`/`unwrap_err`/`unwrap_or`，二元组表示 + `emit_pair_make` 助手）与 `assert::fail` 别名；此前已含 `json`/`list_dir`/`net`/`env`/`time`/`hash`/`encoding` 等；测试 `自托管整数后端支持option与result`。
+  - 待做：native_x64 任务/通道（`std::task::*` 依赖参数类型推断，字节码层无声明类型）；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
   - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。
   - 已完成：`std::testing::seed` 后端 no-op 支持，重建原生种子。

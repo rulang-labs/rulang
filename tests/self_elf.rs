@@ -1361,3 +1361,48 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&native.stdout).trim(),
         "10\n20\n20\n25\ntrue\n100\n127\n255\n-5\n7\n9\n11");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 自托管整数后端支持option与result() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_nx_option");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    let bc = dir.join("input.rubc");
+    let elf = dir.join("out.elf");
+    fs::write(&src, r#"use std::io;
+use std::option;
+use std::result;
+
+fn main() {
+    needs { std::io }
+    let a = option::some(42);
+    let b = option::none();
+    println(str(option::is_some(a)));
+    println(str(option::is_none(b)));
+    println(str(option::unwrap(a)));
+    println(str(option::unwrap_or(b, 99)));
+    let r = result::ok(7);
+    let e = result::err(8);
+    println(str(result::is_ok(r)));
+    println(str(result::is_err(e)));
+    println(str(result::unwrap(r)));
+    println(str(result::unwrap_err(e)));
+    println(str(result::unwrap_or(e, 5)));
+}
+"#).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "bootstrap/native_x64/main.ru", "--", bc.to_str().unwrap(), elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&elf, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let native = Command::new(&elf).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(),
+        "true\ntrue\n42\n99\ntrue\ntrue\n7\n8\n5");
+}
