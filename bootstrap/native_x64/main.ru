@@ -4798,8 +4798,96 @@ fn emit_box_any_value(code: bytes, relocations: list, kind: str, box_target: int
         emit_record_to_any_map(code, relocations, kind, box_target);
         return;
     }
+    if starts_with(kind, "list:") {
+        let element = base_type(slice(kind, 5, len(kind)));
+        if element != "any" {
+            emit_list_to_any_list(code, relocations, element, box_target);
+            return;
+        }
+    }
+    if starts_with(kind, "map:") {
+        let element = base_type(slice(kind, 4, len(kind)));
+        if element != "any" {
+            emit_map_to_any_map(code, relocations, element, box_target);
+            return;
+        }
+    }
     emit_bytes(code, [185]);                                         // mov ecx, 标签
     write_integer(code, any_tag_for(kind), 4);
+    add_relocation(relocations, emit_branch(code, [232]), box_target);
+}
+
+// 把同构列表（裸元素）复制成盒元素列表并装箱。入参 rax=列表指针，返回 rax=any 盒。
+fn emit_list_to_any_list(code: bytes, relocations: list, element: str, box_target: int) -> unit {
+    push(code, 80);                                                  // push rax（旧列表）
+    emit_bytes(code, [72, 139, 0]);                                  // mov rax, [rax]（长度）
+    add_relocation(relocations, emit_branch(code, [232]), -11);      // new_list(len)
+    push(code, 80);                                                  // push rax（新列表）
+    emit_bytes(code, [49, 192]);                                     // xor eax, eax
+    push(code, 80);                                                  // push rax（下标）
+    let loop = len(code);
+    emit_bytes(code, [72, 139, 68, 36, 16]);                         // mov rax, [rsp+16]（旧列表）
+    emit_bytes(code, [72, 139, 12, 36]);                             // mov rcx, [rsp]（下标）
+    emit_bytes(code, [72, 59, 8]);                                   // cmp rcx, [rax]（长度）
+    let done = emit_branch(code, [15, 131]);                         // jae done
+    emit_bytes(code, [72, 139, 80, 16]);                             // mov rdx, [rax+16]（数据区）
+    emit_bytes(code, [72, 139, 12, 202]);                            // mov rcx, [rdx+rcx*8]（原始元素）
+    emit_bytes(code, [72, 137, 200]);                                // mov rax, rcx
+    emit_box_any_value(code, relocations, element, box_target);      // rax = 盒
+    emit_bytes(code, [76, 139, 68, 36, 8]);                          // mov r8, [rsp+8]（新列表）
+    emit_bytes(code, [77, 139, 64, 16]);                             // mov r8, [r8+16]（新数据区）
+    emit_bytes(code, [72, 139, 12, 36]);                             // mov rcx, [rsp]（下标）
+    emit_bytes(code, [73, 137, 4, 200]);                             // mov [r8+rcx*8], rax
+    emit_bytes(code, [72, 255, 193]);                                // inc rcx
+    emit_bytes(code, [72, 137, 12, 36]);                             // mov [rsp], rcx
+    let back = emit_branch(code, [233]);                             // jmp loop
+    patch_branch(code, back, loop);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [72, 131, 196, 8]);                             // add rsp, 8（丢弃下标）
+    emit_bytes(code, [88]);                                          // pop rax（新列表）
+    emit_bytes(code, [72, 131, 196, 8]);                             // add rsp, 8（丢弃旧列表）
+    emit_bytes(code, [185]);                                         // mov ecx, 4（list 标签）
+    write_integer(code, 4, 4);
+    add_relocation(relocations, emit_branch(code, [232]), box_target);
+}
+
+// 把同构映射（裸值）复制成盒值映射并装箱。入参 rax=映射指针，返回 rax=any 盒。
+fn emit_map_to_any_map(code: bytes, relocations: list, element: str, box_target: int) -> unit {
+    push(code, 80);                                                  // push rax（旧映射）
+    emit_bytes(code, [49, 192]);                                     // xor eax, eax
+    add_relocation(relocations, emit_branch(code, [232]), -11);      // new_list(0)（新映射）
+    push(code, 80);                                                  // push rax（新映射）
+    emit_bytes(code, [49, 192]);                                     // xor eax, eax
+    push(code, 80);                                                  // push rax（下标 j）
+    let loop = len(code);
+    emit_bytes(code, [72, 139, 68, 36, 16]);                         // mov rax, [rsp+16]（旧映射）
+    emit_bytes(code, [72, 139, 12, 36]);                             // mov rcx, [rsp]（j）
+    emit_bytes(code, [72, 1, 201]);                                  // add rcx, rcx（2j）
+    emit_bytes(code, [72, 59, 8]);                                   // cmp rcx, [rax]（槽位数）
+    let done = emit_branch(code, [15, 131]);                         // jae done
+    emit_bytes(code, [72, 139, 80, 16]);                             // mov rdx, [rax+16]（数据区）
+    emit_bytes(code, [76, 139, 12, 202]);                            // mov r9, [rdx+rcx*8]（键）
+    emit_bytes(code, [65, 81]);                                      // push r9（键）
+    emit_bytes(code, [76, 139, 76, 202, 8]);                         // mov r9, [rdx+rcx*8+8]（原始值）
+    emit_bytes(code, [76, 137, 200]);                                // mov rax, r9
+    emit_box_any_value(code, relocations, element, box_target);      // rax = 盒值
+    emit_bytes(code, [72, 137, 194]);                                // mov rdx, rax（盒值）
+    emit_bytes(code, [89]);                                          // pop rcx（键）
+    emit_bytes(code, [72, 139, 68, 36, 8]);                          // mov rax, [rsp+8]（新映射）
+    emit_bytes(code, [82]);                                          // push rdx（值）
+    add_relocation(relocations, emit_branch(code, [232]), -16);      // map_set
+    emit_bytes(code, [88]);                                          // pop rax（丢弃返回值）
+    emit_bytes(code, [72, 139, 12, 36]);                             // mov rcx, [rsp]（j）
+    emit_bytes(code, [72, 255, 193]);                                // inc rcx
+    emit_bytes(code, [72, 137, 12, 36]);                             // mov [rsp], rcx
+    let back = emit_branch(code, [233]);                             // jmp loop
+    patch_branch(code, back, loop);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [72, 131, 196, 8]);                             // add rsp, 8（丢弃 j）
+    emit_bytes(code, [88]);                                          // pop rax（新映射）
+    emit_bytes(code, [72, 131, 196, 8]);                             // add rsp, 8（丢弃旧映射）
+    emit_bytes(code, [185]);                                         // mov ecx, 5（map 标签）
+    write_integer(code, 5, 4);
     add_relocation(relocations, emit_branch(code, [232]), box_target);
 }
 
@@ -4814,18 +4902,20 @@ fn emit_record_to_any_map(code: bytes, relocations: list, kind: str, box_target:
     var i = 0;
     while i < len(names) {
         let name = get(names, i);
-        emit_json_literal_bytes(code, relocations, name);            // rax = 键字符串
-        push(code, 80);                                              // push rax（键）
-        emit_bytes(code, [72, 137, 193]);                            // mov rcx, rax（键）
-        emit_bytes(code, [72, 139, 68, 36, 16]);                     // mov rax, [rsp+16]（旧映射）
-        add_relocation(relocations, emit_branch(code, [232]), -15);  // map_get → 原始值
-        emit_box_any_value(code, relocations, base_type(get(table, name)), box_target);
-        emit_bytes(code, [72, 137, 194]);                            // mov rdx, rax（盒值）
-        emit_bytes(code, [89]);                                      // pop rcx（键）
-        emit_bytes(code, [72, 139, 4, 36]);                          // mov rax, [rsp]（新映射）
-        emit_bytes(code, [82]);                                      // push rdx（值）
-        add_relocation(relocations, emit_branch(code, [232]), -16);  // map_set
-        emit_bytes(code, [88]);                                      // pop rax（丢弃返回值）
+        if name != "__rulang_open_record_type_marker__" {
+            emit_json_literal_bytes(code, relocations, name);            // rax = 键字符串
+            push(code, 80);                                              // push rax（键）
+            emit_bytes(code, [72, 137, 193]);                            // mov rcx, rax（键）
+            emit_bytes(code, [72, 139, 68, 36, 16]);                     // mov rax, [rsp+16]（旧映射）
+            add_relocation(relocations, emit_branch(code, [232]), -15);  // map_get → 原始值
+            emit_box_any_value(code, relocations, base_type(get(table, name)), box_target);
+            emit_bytes(code, [72, 137, 194]);                            // mov rdx, rax（盒值）
+            emit_bytes(code, [89]);                                      // pop rcx（键）
+            emit_bytes(code, [72, 139, 4, 36]);                          // mov rax, [rsp]（新映射）
+            emit_bytes(code, [82]);                                      // push rdx（值）
+            add_relocation(relocations, emit_branch(code, [232]), -16);  // map_set
+            emit_bytes(code, [88]);                                      // pop rax（丢弃返回值）
+        }
         i = i + 1;
     }
     emit_bytes(code, [88]);                                          // pop rax（新映射）

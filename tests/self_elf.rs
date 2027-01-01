@@ -641,6 +641,88 @@ fn main() {
 }
 
 #[test]
+fn 自托管整数后端支持嵌套any容器() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_anynest");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    let bc = dir.join("input.rubc");
+    let elf = dir.join("out.elf");
+    fs::write(&src, r#"use std::io;
+use std::bytes;
+use std::json;
+
+// 同构列表装箱后动态下标（元素为裸值时需转成盒元素）。
+fn nums(b: bool) -> any {
+    if b { return [1, 2]; }
+    return 5;
+}
+
+// 同构映射装箱后动态取值。
+fn table(b: bool) -> any {
+    if b { return {"x": 7, "y": 8}; }
+    return 5;
+}
+
+// 字节串装箱后动态下标与 len。
+fn raw(s: str) -> any {
+    return bytes::from_str(s);
+}
+
+// 嵌套：tuple 里套 tuple。
+fn nested(b: bool) -> any {
+    if b { return [[1, "a"], "b"]; }
+    return 5;
+}
+
+// 嵌套：record 里套 record 与 tuple。
+fn nested_map(b: bool) -> any {
+    if b { return {"inner": {"k": 1}, "pair": [2, "z"]}; }
+    return 5;
+}
+
+// 嵌套：tuple 里套 record。
+fn tuple_record(b: bool) -> any {
+    if b { return [{"a": 1}, 2]; }
+    return 5;
+}
+
+fn main() {
+    needs { std::io, std::bytes, std::json }
+    let v = nums(true);
+    println(str(len(v)) + ":" + str(v[0]) + ":" + str(v[1]));
+    let t = table(true);
+    println(str(t["x"]) + ":" + str(t["y"]));
+    let r = raw("abc");
+    println(str(len(r)) + ":" + str(r[0]) + ":" + str(r[2]));
+    let n = nested(true);
+    println(str(n[0][1]) + ":" + str(n[1]));
+    let m = nested_map(true);
+    println(str(m["inner"]["k"]) + ":" + str(m["pair"][1]));
+    let q = tuple_record(true);
+    println(str(q[0]["a"]) + ":" + str(q[1]));
+}
+"#).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "bootstrap/native_x64/main.ru", "--", bc.to_str().unwrap(), elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&elf, fs::Permissions::from_mode(0o755)).unwrap();
+        let native = Command::new(&elf).output().unwrap();
+        let reference = Command::new(env!("CARGO_BIN_EXE_ruc"))
+            .args(["run-bc", bc.to_str().unwrap()]).output().unwrap();
+        assert!(native.status.success());
+        assert_eq!(native.stdout, reference.stdout);
+        assert_eq!(String::from_utf8_lossy(&native.stdout).trim(),
+            "2:1:2\n7:8\n3:97:99\na:b\n1:z\n1:2");
+    }
+}
+
+#[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 自托管整数后端支持网络() {
     use std::io::{Read, Write};
