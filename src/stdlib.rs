@@ -75,6 +75,9 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::encoding::hex_encode", 1, 1), ("std::encoding::hex_decode", 1, 1),
     ("std::encoding::utf16_encode", 1, 1), ("std::encoding::utf16_decode", 1, 1),
     ("std::encoding::url_encode", 1, 1), ("std::encoding::url_decode", 1, 1),
+    // std::regex
+    ("std::regex::is_match", 2, 2), ("std::regex::find", 2, 2),
+    ("std::regex::find_all", 2, 2), ("std::regex::replace", 3, 3),
     // std::json
     ("std::json::parse", 1, 1), ("std::json::stringify", 1, 1),
     // std::time
@@ -933,6 +936,39 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
                 }
             }
             Ok(Value::str(String::from_utf8_lossy(&out).to_string()))
+        }
+
+        // ── std::regex ──
+        "std::regex::is_match" => {
+            let text = a[0].as_str()?;
+            let pattern = a[1].as_str()?;
+            let re = re_parse(&pattern)?;
+            let cs: Vec<char> = text.chars().collect();
+            Ok(Value::Bool(re_find_at(&re, &cs, 0).is_some()))
+        }
+        "std::regex::find" => {
+            let text = a[0].as_str()?;
+            let pattern = a[1].as_str()?;
+            let re = re_parse(&pattern)?;
+            let cs: Vec<char> = text.chars().collect();
+            let m = match re_find_at(&re, &cs, 0) {
+                Some((s, e)) => cs[s..e].iter().collect::<String>(),
+                None => String::new(),
+            };
+            Ok(Value::str(m))
+        }
+        "std::regex::find_all" => {
+            let text = a[0].as_str()?;
+            let pattern = a[1].as_str()?;
+            let re = re_parse(&pattern)?;
+            Ok(Value::list(re_find_all_str(&re, &text).into_iter().map(Value::str).collect()))
+        }
+        "std::regex::replace" => {
+            let text = a[0].as_str()?;
+            let pattern = a[1].as_str()?;
+            let repl = a[2].as_str()?;
+            let re = re_parse(&pattern)?;
+            Ok(Value::str(re_replace_all(&re, &text, &repl)))
         }
 
         // ── std::json ──
@@ -2206,4 +2242,267 @@ fn http_request(method: &str, url: &str, body: &str) -> Result<String, String> {
         Some(i) => text[i + 4..].to_string(),
         None => text,
     })
+}
+
+// ═══════════════════════ std::regex（内置最小正则引擎） ═══════════════════════
+// 支持：字面量、`.`、`^` `$`、`*` `+` `?`、`{n}` `{n,m}`、`[...]`（含 `a-z` 与 `[^...]`）、
+// `\d \w \s \D \W \S`、反斜杠转义、`|` 交替、`(...)` 分组。
+
+#[derive(Clone, Debug)]
+enum ReClassItem {
+    Ch(char),
+    Range(char, char),
+    Digit, Word, Space,
+    NotDigit, NotWord, NotSpace,
+}
+
+#[derive(Clone, Debug)]
+enum Re {
+    Empty,
+    Char(char),
+    Any,
+    Class(Vec<ReClassItem>, bool),
+    Start,
+    End,
+    Concat(Vec<Re>),
+    Alt(Vec<Re>),
+    Repeat(Box<Re>, usize, usize),
+}
+
+fn re_escape_class(c: char) -> Option<ReClassItem> {
+    match c {
+        'd' => Some(ReClassItem::Digit),
+        'w' => Some(ReClassItem::Word),
+        's' => Some(ReClassItem::Space),
+        'D' => Some(ReClassItem::NotDigit),
+        'W' => Some(ReClassItem::NotWord),
+        'S' => Some(ReClassItem::NotSpace),
+        _ => None,
+    }
+}
+
+fn re_parse(pattern: &str) -> Result<Re, String> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut pos = 0usize;
+    let node = re_parse_alt(&chars, &mut pos)?;
+    if pos < chars.len() {
+        return Err(format!("regex: unexpected `{}` at position {}", chars[pos], pos));
+    }
+    Ok(node)
+}
+
+fn re_parse_alt(chars: &[char], pos: &mut usize) -> Result<Re, String> {
+    let mut branches = vec![re_parse_concat(chars, pos)?];
+    while *pos < chars.len() && chars[*pos] == '|' {
+        *pos += 1;
+        branches.push(re_parse_concat(chars, pos)?);
+    }
+    if branches.len() == 1 { Ok(branches.pop().unwrap()) } else { Ok(Re::Alt(branches)) }
+}
+
+fn re_parse_concat(chars: &[char], pos: &mut usize) -> Result<Re, String> {
+    let mut parts: Vec<Re> = Vec::new();
+    while *pos < chars.len() && chars[*pos] != '|' && chars[*pos] != ')' {
+        let atom = re_parse_atom(chars, pos)?;
+        let mut node = atom;
+        while *pos < chars.len() {
+            match chars[*pos] {
+                '*' => { *pos += 1; node = Re::Repeat(Box::new(node), 0, usize::MAX); }
+                '+' => { *pos += 1; node = Re::Repeat(Box::new(node), 1, usize::MAX); }
+                '?' => { *pos += 1; node = Re::Repeat(Box::new(node), 0, 1); }
+                '{' => {
+                    if let Some((min, max, next)) = re_parse_braces(chars, *pos) {
+                        *pos = next;
+                        node = Re::Repeat(Box::new(node), min, max);
+                    } else { break; }
+                }
+                _ => break,
+            }
+        }
+        parts.push(node);
+    }
+    if parts.is_empty() { Ok(Re::Empty) } else if parts.len() == 1 { Ok(parts.pop().unwrap()) } else { Ok(Re::Concat(parts)) }
+}
+
+fn re_parse_braces(chars: &[char], pos: usize) -> Option<(usize, usize, usize)> {
+    let mut i = pos + 1;
+    let mut num = String::new();
+    while i < chars.len() && chars[i].is_ascii_digit() { num.push(chars[i]); i += 1; }
+    if num.is_empty() { return None; }
+    let min: usize = num.parse().ok()?;
+    if i < chars.len() && chars[i] == '}' { return Some((min, min, i + 1)); }
+    if i < chars.len() && chars[i] == ',' {
+        i += 1;
+        let mut num2 = String::new();
+        while i < chars.len() && chars[i].is_ascii_digit() { num2.push(chars[i]); i += 1; }
+        if i < chars.len() && chars[i] == '}' {
+            let max = if num2.is_empty() { usize::MAX } else { num2.parse().ok()? };
+            return Some((min, max, i + 1));
+        }
+    }
+    None
+}
+
+fn re_parse_atom(chars: &[char], pos: &mut usize) -> Result<Re, String> {
+    let c = chars[*pos];
+    *pos += 1;
+    match c {
+        '.' => Ok(Re::Any),
+        '^' => Ok(Re::Start),
+        '$' => Ok(Re::End),
+        '(' => {
+            let inner = re_parse_alt(chars, pos)?;
+            if *pos >= chars.len() || chars[*pos] != ')' {
+                return Err("regex: missing `)`".to_string());
+            }
+            *pos += 1;
+            Ok(inner)
+        }
+        '[' => re_parse_class(chars, pos),
+        '\\' => {
+            if *pos >= chars.len() { return Err("regex: trailing backslash".to_string()); }
+            let e = chars[*pos];
+            *pos += 1;
+            match re_escape_class(e) {
+                Some(item) => Ok(Re::Class(vec![item], false)),
+                None => Ok(Re::Char(un_escape_char(e))),
+            }
+        }
+        other => Ok(Re::Char(other)),
+    }
+}
+
+fn un_escape_char(c: char) -> char {
+    match c { 'n' => '\n', 't' => '\t', 'r' => '\r', other => other }
+}
+
+fn re_parse_class(chars: &[char], pos: &mut usize) -> Result<Re, String> {
+    let mut neg = false;
+    if *pos < chars.len() && chars[*pos] == '^' { neg = true; *pos += 1; }
+    let mut items: Vec<ReClassItem> = Vec::new();
+    while *pos < chars.len() && chars[*pos] != ']' {
+        let c = chars[*pos];
+        *pos += 1;
+        if c == '\\' && *pos < chars.len() {
+            let e = chars[*pos];
+            *pos += 1;
+            match re_escape_class(e) {
+                Some(item) => items.push(item),
+                None => items.push(ReClassItem::Ch(un_escape_char(e))),
+            }
+            continue;
+        }
+        // 区间 a-z
+        if *pos + 1 < chars.len() && chars[*pos] == '-' && chars[*pos + 1] != ']' {
+            let lo = c;
+            let hi = chars[*pos + 1];
+            *pos += 2;
+            items.push(ReClassItem::Range(lo, hi));
+            continue;
+        }
+        items.push(ReClassItem::Ch(c));
+    }
+    if *pos >= chars.len() || chars[*pos] != ']' {
+        return Err("regex: missing `]`".to_string());
+    }
+    *pos += 1;
+    Ok(Re::Class(items, neg))
+}
+
+fn re_class_match(items: &[ReClassItem], c: char) -> bool {
+    items.iter().any(|it| match it {
+        ReClassItem::Ch(x) => *x == c,
+        ReClassItem::Range(a, b) => c >= *a && c <= *b,
+        ReClassItem::Digit => c.is_ascii_digit(),
+        ReClassItem::Word => c.is_ascii_alphanumeric() || c == '_',
+        ReClassItem::Space => c.is_whitespace(),
+        ReClassItem::NotDigit => !c.is_ascii_digit(),
+        ReClassItem::NotWord => !(c.is_ascii_alphanumeric() || c == '_'),
+        ReClassItem::NotSpace => !c.is_whitespace(),
+    })
+}
+
+fn re_match(re: &Re, cs: &[char], pos: usize, cont: &mut dyn FnMut(usize) -> bool) -> bool {
+    match re {
+        Re::Empty => cont(pos),
+        Re::Char(c) => pos < cs.len() && cs[pos] == *c && cont(pos + 1),
+        Re::Any => pos < cs.len() && cs[pos] != '\n' && cont(pos + 1),
+        Re::Class(items, neg) => {
+            if pos >= cs.len() { return false; }
+            let m = re_class_match(items, cs[pos]);
+            let neg = *neg;
+            ((!neg && m) || (neg && !m)) && cont(pos + 1)
+        }
+        Re::Start => pos == 0 && cont(pos),
+        Re::End => pos == cs.len() && cont(pos),
+        Re::Concat(parts) => re_match_concat(parts, cs, pos, cont),
+        Re::Alt(branches) => branches.iter().any(|b| re_match(b, cs, pos, cont)),
+        Re::Repeat(inner, min, max) => re_match_repeat(inner, *min, *max, cs, pos, 0, cont),
+    }
+}
+
+fn re_match_concat(parts: &[Re], cs: &[char], pos: usize, cont: &mut dyn FnMut(usize) -> bool) -> bool {
+    if parts.is_empty() { return cont(pos); }
+    if parts.len() == 1 { return re_match(&parts[0], cs, pos, cont); }
+    let mut next = |p: usize| re_match_concat(&parts[1..], cs, p, cont);
+    re_match(&parts[0], cs, pos, &mut next)
+}
+
+fn re_match_repeat(inner: &Re, min: usize, max: usize, cs: &[char], pos: usize, count: usize, cont: &mut dyn FnMut(usize) -> bool) -> bool {
+    if count < max {
+        let mut more = |p: usize| {
+            if p == pos { return false; }
+            re_match_repeat(inner, min, max, cs, p, count + 1, cont)
+        };
+        if re_match(inner, cs, pos, &mut more) { return true; }
+    }
+    if count >= min { return cont(pos); }
+    false
+}
+
+fn re_find_at(re: &Re, cs: &[char], from: usize) -> Option<(usize, usize)> {
+    let mut start = from;
+    loop {
+        let mut end: Option<usize> = None;
+        let ok = re_match(re, cs, start, &mut |p| { end = Some(p); true });
+        if ok {
+            return Some((start, end.unwrap_or(start)));
+        }
+        if start >= cs.len() { return None; }
+        start += 1;
+    }
+}
+
+fn re_find_all_str(re: &Re, text: &str) -> Vec<String> {
+    let cs: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos <= cs.len() {
+        match re_find_at(re, &cs, pos) {
+            Some((s, e)) => {
+                out.push(cs[s..e].iter().collect());
+                pos = if e > s { e } else { e + 1 };
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+fn re_replace_all(re: &Re, text: &str, repl: &str) -> String {
+    let cs: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut pos = 0usize;
+    loop {
+        match re_find_at(re, &cs, pos) {
+            Some((s, e)) => {
+                out.extend(&cs[pos..s]);
+                out.push_str(repl);
+                pos = if e > s { e } else { e + 1 };
+                if e == s && s >= cs.len() { break; }
+            }
+            None => { out.extend(&cs[pos.min(cs.len())..]); break; }
+        }
+    }
+    out
 }

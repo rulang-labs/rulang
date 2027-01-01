@@ -5881,3 +5881,29 @@ fn main() {
         assert!(out.contains(want), "expected `{}` in:\n{}", want, out);
     }
 }
+
+#[test]
+fn 正则match_replace与find_all() {
+    let src = temp_file("regex_basic.ru", r##"
+use std::io;
+use std::regex;
+
+fn main() {
+    needs { std::io, std::regex }
+    println(str(regex::is_match("hello world", "^hel+o")));
+    println(regex::find("xx 123 yy", "[0-9]+"));
+    println(str(regex::find_all("a1b22c333", "\\d+")));
+    println(regex::replace("a1b22c333", "\\d+", "#"));
+    println(regex::replace("foo bar baz", "(foo|bar)", "X"));
+    println(str(regex::is_match("ABC", "^[a-z]+$")));
+    println(str(regex::is_match("hello", "\\w+$")));
+}
+"##);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "regex run failed: {}{}", out, err);
+    for want in [
+        "true", "123", "[1, 22, 333]", "a#b#c#", "X X baz", "false", "true",
+    ] {
+        assert!(out.contains(want), "expected `{}` in:\n{}", want, out);
+    }
+}

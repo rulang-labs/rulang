@@ -51,7 +51,7 @@ pub const KNOWN_EFFECTS: &[&str] = &[
     "std::io", "std::fs", "std::str", "std::bytes", "std::math", "std::rand",
     "std::testing", "std::hash", "std::encoding", "std::json", "std::time", "std::env",
     "std::net", "std::task", "std::assert", "std::mmio", "std::option", "std::result",
-    "std::atomic", "std::path", "std::process",
+    "std::atomic", "std::path", "std::process", "std::regex",
 ];
 
 /// 外部接口函数（来自 `.rui` 契约，P6-5）。`name` 形如 `foo::add`。
@@ -744,7 +744,9 @@ fn infer_type(
                     | "std::net::tcp_listen" | "std::net::tcp_accept" | "std::net::tcp_open"
                     | "std::net::tcp_write" | "std::net::udp_bind" | "std::net::udp_send"
                     => Some("int".to_string()),
-                    "std::net::tcp_read" => Some("str".to_string()),
+                    "std::net::tcp_read" | "std::regex::find" | "std::regex::replace" => Some("str".to_string()),
+                    "std::regex::is_match" => Some("bool".to_string()),
+                    "std::regex::find_all" => Some("list".to_string()),
                     "std::net::local_port" => Some("int".to_string()),
                     "std::net::udp_recv" | "std::net::parse_http_header" => Some("map".to_string()),
                     "std::net::close" | "std::net::set_timeout" => Some("unit".to_string()),
