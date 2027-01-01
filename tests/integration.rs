@@ -5532,6 +5532,25 @@ fn 原生种子支持spec子命令() {
 }
 
 #[test]
+fn 原生产物可执行位与profile选项() {
+    let out = root().join(".ruc").join("test").join("profile_hello");
+    let (ok, o, e) = run_cli(&["build", "--native", "examples/hello.ru", "-o", out.to_str().unwrap()]);
+    assert!(ok, "build --native failed: {}{}", o, e);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&out).unwrap().permissions().mode();
+        assert!(mode & 0o111 != 0, "native output should be executable (mode {:o})", mode);
+    }
+    let (ok, o, e) = run_cli(&["build", "--native", "--profile", "release", "examples/hello.ru", "-o", out.to_str().unwrap()]);
+    assert!(ok, "build --profile release failed: {}{}", o, e);
+    assert!(o.contains("[release]"), "{}", o);
+    let (ok, _, e) = run_cli(&["build", "--profile", "bogus", "examples/hello.ru"]);
+    assert!(!ok, "unknown profile must fail");
+    assert!(e.contains("unknown profile"), "{}", e);
+}
+
+#[test]
 fn 原生编译器replace部分匹配() {
     // 回归：native_compiler 的 emit_replace 在「首字节相同但整个模式不同」时曾输出垃圾字节
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");

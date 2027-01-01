@@ -374,7 +374,9 @@
 - [ ] **P9-4** 可选 LLVM 后端（开发期优化工具，不进入自举链）：把 IR 降到 LLVM IR 生成 `.o`，用于对比 CPU 优化收益；默认仍用自带后端。
   - 验收：至少一个基准在 LLVM 后端下更快，两后端输出一致。
 - [ ] **P9-5** 发布流水线增强：多平台二进制、`ruc --version` 带 git commit、CHANGELOG 自动生成。
-- [ ] **P9-8** 构建配置档（`--profile dev|release`）设计：默认 `dev`（快编译、保留调试信息）；`release` 做内联/常量折叠等优化。**安全语义不随 profile 变化**——溢出检查、边界检查在 release 仍保留（与 Rust 关掉溢出检查的做法不同），需要关闭时必须显式 `--unsafe-checks`。当前无优化器，`--release` 暂为占位（等 P9-4 / 自带 peephole 之后再生效）。
+- [x] **P9-8** 构建配置档（`--profile dev|release`）设计：默认 `dev`（快编译、保留调试信息）；`release` 做内联/常量折叠等优化。**安全语义不随 profile 变化**——溢出检查、边界检查在 release 仍保留（与 Rust 关掉溢出检查的做法不同），需要关闭时必须显式 `--unsafe-checks`。当前无优化器，`--release` 暂为占位（等 P9-4 / 自带 peephole 之后再生效）。
+  - 已完成（CLI 部分，2027-01-02）：`ruc build` 接受 `--profile dev|release`（非法值报 `unknown profile`），并提供 `--release` / `--dev` 简写；`release` 时在构建摘要行尾追加 ` [release]`，默认输出保持不变。测试 `原生产物可执行位与profile选项`。
+  - 同批顺带：`ruc build --native` 在 Unix 上为产物补上可执行位（不再需要手动 `chmod +x`）。
 - [x] **P9-6** 自升级：`ruc self-update [--check]` —— 读 GitHub Release 最新版本、按平台选择产物、下载后校验 `SHA256SUMS`、校验通过再原子替换自身；离线/校验失败时明确报错不覆盖。
   - 已完成：`src/selfupdate.rs`：读 `releases/latest`（`tag_name` + `assets`），按 `OS/ARCH` 选 `ruc-<os>-<arch>.tar.gz|.zip`，下载归档与其 `.sha256`，校验通过后 `tar -xf` 解包并原子替换（先写 `<target>.new` 再 rename，Unix 置 0755）。`https://` 走系统 `curl`，`http://` 用内置最简 HTTP GET（便于离线镜像与测试）。
   - 选项：`--check` 只打印 `current`/`latest`；`--base <url>` 指向镜像（读 `<base>/latest.json`）；`--install-to <path>` 指定替换目标（默认当前可执行文件）。

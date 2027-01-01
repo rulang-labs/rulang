@@ -839,12 +839,24 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
     let mut rest: Vec<String> = Vec::new();
     let mut link_libs: Vec<String> = Vec::new();
     let mut static_libs: Vec<Vec<u8>> = Vec::new();
+    let mut profile = "dev".to_string();
     let mut i = 0;
     while i < args.len() {
         let x = &args[i];
         if x == "--native" { i += 1; continue; }
         if x == "--tests" { i += 1; continue; }
         if x == "--target" { i += 2; continue; }
+        if x == "--profile" {
+            let p = args.get(i + 1).ok_or("--profile requires dev or release")?;
+            if p != "dev" && p != "release" {
+                return Err(format!("unknown profile `{}`; supported: dev, release", p));
+            }
+            profile = p.clone();
+            i += 2;
+            continue;
+        }
+        if x == "--release" { profile = "release".to_string(); i += 1; continue; }
+        if x == "--dev" { profile = "dev".to_string(); i += 1; continue; }
         if x == "--cpu" {
             cpu_name = Some(args.get(i + 1).ok_or("--cpu requires a level name")?.clone());
             i += 2;
@@ -891,7 +903,19 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
         }
     };
     fs::write(&out, &bytes).map_err(|e| format!("failed to write `{}`: {}", out, e))?;
-    println!("built {} ({} bytes, {} functions, {} 16-byte instructions, {} us){}",
+    if native {
+        // 原生产物直接可执行：在 Unix 上补上可执行位（Windows 不需要）
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = fs::metadata(&out) {
+                let mut perm = meta.permissions();
+                perm.set_mode(perm.mode() | 0o755);
+                let _ = fs::set_permissions(&out, perm);
+            }
+        }
+    }
+    println!("built {} ({} bytes, {} functions, {} 16-byte instructions, {} us){}{}",
         out, bytes.len(), bc.funcs.len(),
         bc.funcs.iter().map(|f| f.code.len()).sum::<usize>(),
         t0.elapsed().as_micros(),
@@ -899,7 +923,8 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
             (true, Some(c)) => format!(" [{} / cpu {}]", target.name(), c.name),
             (true, None) => format!(" [{}]", target.name()),
             _ => String::new(),
-        });
+        },
+        if profile == "release" { " [release]" } else { "" });
     Ok(())
 }
 
