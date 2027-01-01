@@ -5393,3 +5393,56 @@ fn main() {
     assert!(res.status.success(), "static lib binary failed: {:?}", res);
     assert_eq!(String::from_utf8_lossy(&res.stdout), "3\n55\n");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子支持keygen_sign_verify() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let dir = root().join(".ruc").join("test").join("native_sign");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let key = dir.join("t.key");
+    let out = Command::new(&seed).current_dir(root())
+        .args(["keygen", "--email", "t@example.com", "-o", key.to_str().unwrap()])
+        .output().unwrap();
+    let kout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{}{}", kout, String::from_utf8_lossy(&out.stderr));
+    let pubkey_line = kout.lines().find(|l| l.starts_with("public_key ")).expect("no public_key line").to_string();
+    let pubkey = pubkey_line.trim_start_matches("public_key ").to_string();
+    assert_eq!(pubkey.len(), 64, "{}", kout);
+    let keytext = fs::read_to_string(&key).unwrap();
+    assert!(keytext.contains("seed = \""), "{}", keytext);
+
+    let data = dir.join("data.txt");
+    fs::write(&data, "hello ed25519").unwrap();
+    let sig = dir.join("data.sig");
+    let out = Command::new(&seed).current_dir(root())
+        .args(["sign", data.to_str().unwrap(), "--key", key.to_str().unwrap(), "-o", sig.to_str().unwrap()])
+        .output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let sigtext = fs::read_to_string(&sig).unwrap();
+    assert!(sigtext.starts_with("rusig1\n"), "{}", sigtext);
+    assert!(sigtext.contains(&pubkey), "{}", sigtext);
+
+    let out = Command::new(&seed).current_dir(root())
+        .args(["verify", data.to_str().unwrap(), "--sig", sig.to_str().unwrap()])
+        .output().unwrap();
+    let vout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{}{}", vout, String::from_utf8_lossy(&out.stderr));
+    assert!(vout.contains("ok "), "{}", vout);
+
+    // 与 Stage 0 的 ruc verify 互操作
+    let (ok, out, err) = run_cli(&["verify", data.to_str().unwrap(), "--sig", sig.to_str().unwrap()]);
+    assert!(ok, "rust ruc verify failed on native-seed signature: {}{}", out, err);
+    assert!(out.contains(&pubkey), "{}", out);
+
+    // 篡改内容 → 校验失败
+    fs::write(&data, "tampered").unwrap();
+    let out = Command::new(&seed).current_dir(root())
+        .args(["verify", data.to_str().unwrap(), "--sig", sig.to_str().unwrap()])
+        .output().unwrap();
+    assert!(!out.status.success(), "tampered data must fail verification");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("digest mismatch"), "{}", String::from_utf8_lossy(&out.stdout));
+}
