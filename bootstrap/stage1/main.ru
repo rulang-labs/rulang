@@ -692,7 +692,7 @@ fn init_builtins() -> map {
         ["std::env::get", 1, 1], ["std::env::set", 2, 2],
         ["std::env::cwd", 0, 0], ["std::env::all", 0, 0],
         ["std::net::http_get", 1, 1], ["std::net::http_post", 2, 2],
-        ["std::net::tcp_connect", 3, 3],
+        ["std::net::tcp_connect", 3, 3], ["std::net::tcp_serve", 3, 3],
         ["std::task::spawn", 2, 2], ["std::task::join", 1, 1], ["std::task::wait_all", 0, 0],
         ["std::task::chan", 0, 0], ["std::task::send", 2, 2], ["std::task::recv", 1, 1],
         ["std::assert::eq", 2, 2], ["std::assert::that", 1, 1], ["std::assert::fail", 1, 1],

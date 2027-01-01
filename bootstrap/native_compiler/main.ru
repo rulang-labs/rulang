@@ -7124,7 +7124,7 @@ fn emit_net_serve(code: bytes, relocations: list, program: map) -> unit {
     emit_bytes(code, [49, 192, 72, 139, 124, 36, 48, 76, 137, 238, 15, 5]);
     emit_bytes(code, [72, 133, 192]);
     let read_done = emit_branch(code, [15, 142]);
-    emit_bytes(code, [76, 137, 193]);
+    emit_bytes(code, [72, 137, 193]);                                // mov rcx, rax（本次 recv 字节数）
     emit_bytes(code, [76, 137, 232]);
     let scan_nl = len(code);
     emit_bytes(code, [72, 133, 201]);
@@ -9515,6 +9515,7 @@ fn usage() -> unit {
     println("       ruc new <project-name>");
     println("       ruc bench <directory>");
     println("       ruc test <file.ru | directory>");
+    println("       ruc serve [--port 7878]");
     println("       ruc self-host [source.ru] [-o out.elf]");
 }
 
@@ -9539,7 +9540,28 @@ fn parse_native_args(argv: list) -> map {
     }
     let first = get(argv, 0);
     if first == "-h" || first == "--help" || first == "help" {
-        return {"mode": "help", "in_path": "", "out_path": "",
+        return {"mode": "help", "in_path": "", "out_path": "", "port": 0,
+            "ir_json": false, "ir_symbols": false};
+    }
+    if first == "serve" {
+        var port = 7878;
+        var si = 1;
+        while si < len(argv) {
+            let a = get(argv, si);
+            if a == "--port" {
+                si = si + 1;
+                if si >= len(argv) {
+                    println("error: --port requires a number");
+                    exit(1);
+                }
+                port = int(get(argv, si));
+            } else {
+                println("error: unknown serve option `" + a + "`");
+                exit(1);
+            }
+            si = si + 1;
+        }
+        return {"mode": "serve", "in_path": "", "out_path": "", "port": port,
             "ir_json": false, "ir_symbols": false};
     }
     if first == "self-host" {
@@ -9560,7 +9582,7 @@ fn parse_native_args(argv: list) -> map {
             }
             j = j + 1;
         }
-        return {"mode": "build", "in_path": src, "out_path": out,
+        return {"mode": "build", "in_path": src, "out_path": out, "port": 0,
             "ir_json": false, "ir_symbols": false};
     }
     var mode = "build";
@@ -9608,7 +9630,7 @@ fn parse_native_args(argv: list) -> map {
             ai = ai + 1;
         }
     }
-    return {"mode": mode, "in_path": in_path, "out_path": out_path,
+    return {"mode": mode, "in_path": in_path, "out_path": out_path, "port": 0,
         "ir_json": ir_json, "ir_symbols": ir_symbols};
 }
 
@@ -9643,6 +9665,76 @@ fn bench_directory(dir: str) -> unit {
     }
     let elapsed = std::time::now_ms() - start;
     println("bench: " + str(len(files)) + " files, " + str(total) + " bytecode bytes, " + str(elapsed) + " ms");
+}
+
+// ─────────────────────── 常驻编译服务（serve 子命令） ───────────────────────
+// 文本协议（与 Stage 0 ruc serve 的 PING / STATS / COMPILEHEX / QUIT 对齐）：
+// 因为 tcp_serve 只能回写字符串，二进制 COMPILE 用 COMPILEHEX 的十六进制文本代替。
+
+let serve_cache = {};
+let serve_state = {"hits": 0, "misses": 0, "vfs_files": 0};
+
+// 字节串转小写十六进制。
+fn serve_hex(data: bytes) -> str {
+    let digits = "0123456789abcdef";
+    let out = "";
+    var i = 0;
+    while i < len(data) {
+        let b = get(data, i);
+        let hi = b / 16;
+        let lo = b % 16;
+        out = out + slice(digits, hi, hi + 1) + slice(digits, lo, lo + 1);
+        i = i + 1;
+    }
+    return out;
+}
+
+// 编译单个文件，按 "OK HIT|MISS <len> <hex>" 返回。
+fn serve_compile_text(path: str) -> str {
+    needs { std::io, std::fs }
+    if !std::fs::exists(path) {
+        return "ERR cannot read `" + path + "`";
+    }
+    let src = read_file(path);
+    let fp = fnv1a(src);
+    if has(serve_cache, fp) {
+        set(serve_state, "hits", get(serve_state, "hits") + 1);
+        let cached = get(serve_cache, fp);
+        return "OK HIT " + str(len(cached) / 2) + " " + cached;
+    }
+    let toks = tokenize(src);
+    let st = make_stage_state(src, toks);
+    compile_program(st);
+    let bc = serialize_bytecode(st);
+    let hex = serve_hex(bc);
+    set(serve_cache, fp, hex);
+    set(serve_state, "misses", get(serve_state, "misses") + 1);
+    set(serve_state, "vfs_files", len(serve_cache));
+    return "OK MISS " + str(len(bc)) + " " + hex;
+}
+
+// 单行请求处理入口（供 tcp_serve 按函数名调用）。
+fn serve_handler(req: str) -> str {
+    needs { std::io, std::fs }
+    if req == "PING" { return "OK PONG\n"; }
+    if req == "QUIT" { return "OK BYE\n"; }
+    if req == "STATS" {
+        return "OK hits=" + str(get(serve_state, "hits")) + " misses=" + str(get(serve_state, "misses")) + " vfs_files=" + str(get(serve_state, "vfs_files")) + "\n";
+    }
+    if starts_with(req, "COMPILEHEX ") {
+        return serve_compile_text(slice(req, 11, len(req))) + "\n";
+    }
+    if starts_with(req, "COMPILE ") {
+        return "ERR binary COMPILE is not supported by the native serve; use COMPILEHEX <path>\n";
+    }
+    return "ERR unknown command; supported: PING / STATS / COMPILE <path> / COMPILEHEX <path> / QUIT\n";
+}
+
+// serve [--port N]：启动常驻编译服务（仅监听 127.0.0.1，max_requests=0 表示常驻）。
+fn serve_forever(port: int) -> unit {
+    needs { std::io, std::net }
+    println("ruc serve started on 127.0.0.1:" + str(port) + " (in-memory VFS + content-addressed cache)");
+    std::net::tcp_serve(port, "serve_handler", 0);
 }
 
 // ─────────────────────── 内嵌字节码解释器（run / run-bc） ───────────────────────
@@ -10148,6 +10240,10 @@ fn main() {
     }
     if mode == "test" {
         run_tests(in_path);
+        return;
+    }
+    if mode == "serve" {
+        serve_forever(get(opts, "port"));
         return;
     }
     if mode == "run-bc" {

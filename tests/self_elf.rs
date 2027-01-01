@@ -1043,3 +1043,60 @@ fn 原生种子支持test子命令() {
     assert_eq!(native.stdout, vm.stdout);
     assert!(String::from_utf8_lossy(&native.stdout).contains("Tests finished: 3 passed / 3 total"));
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子支持serve子命令() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.exists() { return; }
+    let _ = fs::set_permissions(&seed, fs::Permissions::from_mode(0o755));
+
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let mut child = Command::new(&seed)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["serve", "--port", &port.to_string()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let request = |line: &str| -> String {
+        for _ in 0..100 {
+            if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+                stream.write_all(line.as_bytes()).unwrap();
+                stream.write_all(b"\n").unwrap();
+                let mut out = String::new();
+                stream.read_to_string(&mut out).unwrap();
+                return out;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("cannot connect to native serve on port {}", port);
+    };
+
+    assert_eq!(request("PING"), "OK PONG\n");
+    assert_eq!(request("STATS"), "OK hits=0 misses=0 vfs_files=0\n");
+    let first = request("COMPILEHEX examples/hello.ru");
+    assert!(first.starts_with("OK MISS "), "{}", first);
+    let parts: Vec<&str> = first.trim().split(' ').collect();
+    assert_eq!(parts.len(), 4, "{}", first);
+    assert_eq!(parts[2].parse::<usize>().unwrap(), parts[3].len() / 2);
+    assert!(parts[3].starts_with("5255424330303031"), "bytecode header missing");
+    let second = request("COMPILEHEX examples/hello.ru");
+    assert!(second.starts_with("OK HIT "), "{}", second);
+    assert_eq!(second.replace("HIT", "MISS"), first);
+    assert_eq!(request("STATS"), "OK hits=1 misses=1 vfs_files=1\n");
+    assert_eq!(request("QUIT"), "OK BYE\n");
+    assert!(request("BOGUS").starts_with("ERR unknown command"));
+
+    let _ = child.kill();
+    let _ = child.wait();
+}

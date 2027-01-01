@@ -4017,7 +4017,7 @@ fn emit_net_serve(code: bytes, relocations: list, program: map) -> unit {
     emit_bytes(code, [49, 192, 72, 139, 124, 36, 48, 76, 137, 238, 15, 5]);
     emit_bytes(code, [72, 133, 192]);
     let read_done = emit_branch(code, [15, 142]);
-    emit_bytes(code, [76, 137, 193]);
+    emit_bytes(code, [72, 137, 193]);                                // mov rcx, rax（本次 recv 字节数）
     emit_bytes(code, [76, 137, 232]);
     let scan_nl = len(code);
     emit_bytes(code, [72, 133, 201]);
