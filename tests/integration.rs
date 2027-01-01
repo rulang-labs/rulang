@@ -5335,3 +5335,61 @@ fn 原生种子支持target选项生成不同架构可执行文件() {
     assert!(res.status.success());
     assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), "target ok");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子支持build_lib静态库() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let dir = root().join(".ruc").join("test").join("native_lib");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let lib_ru = dir.join("libfoo.ru");
+    fs::write(&lib_ru, r#"
+#[export]
+fn add(a: int, b: int) -> int { return a + b; }
+
+#[export]
+fn fib(n: int) -> int {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn helper(x: int) -> int { return x * 2; }
+"#).unwrap();
+    let lib_a = dir.join("libfoo.a");
+    let out = Command::new(&seed).current_dir(root())
+        .args(["build", lib_ru.to_str().unwrap(), "--lib", "-o", lib_a.to_str().unwrap()])
+        .output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{}{}", stdout, String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("2 exported functions"), "{}", stdout);
+
+    let app = dir.join("app.ru");
+    fs::write(&app, r#"
+extern "C" {
+    fn add(a: int, b: int) -> int;
+    fn fib(n: int) -> int;
+}
+
+use std::io;
+
+fn main() {
+    needs { std::io, ffi "foo" }
+    unsafe {
+        println(str(add(1, 2)));
+        println(str(fib(10)));
+    }
+}
+"#).unwrap();
+    let bin = dir.join("app");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--static-lib", lib_a.to_str().unwrap(),
+        app.to_str().unwrap(), "-o", bin.to_str().unwrap(),
+    ]);
+    assert!(ok, "static link with rulang-built lib failed: {}", err);
+    make_executable(&bin);
+    let res = Command::new(&bin).output().unwrap();
+    assert!(res.status.success(), "static lib binary failed: {:?}", res);
+    assert_eq!(String::from_utf8_lossy(&res.stdout), "3\n55\n");
+}

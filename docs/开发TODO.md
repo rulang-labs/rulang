@@ -390,8 +390,8 @@
 
 - [ ] **P10-1** Stage 1 / native_compiler CLI 对齐：补齐 Stage 0 现有子命令——`serve`、`remote`、`spec`、`explain`、`doc`、`targets`、`bindgen`、`ar`、`manifest`、`add/remove/tree/why/fetch/update/vendor`、`publish/yank`、`keygen`、`sign`、`verify`、`self-update`、`build --interface/--lib/--native --target`。
   - 已完成（部分）：`bootstrap/stage1/main.ru` 与 `bootstrap/native_compiler/main.ru` 支持 `#[export]` 属性与 `build <file> --interface [-o out.rui]`（签名 + `needs` 效果，abi = 签名文本 SHA-256 前 16 位，与 Stage 0 `src/interface.rs` 输出逐字节一致）；`native_compiler` 已有 `--target`（linux-x86-64 / linux-aarch64），新增测试 `原生种子支持target选项生成不同架构可执行文件` 校验 e_machine（62 / 183）。测试 `原生种子与Stage1支持接口生成`；两处种子已重建（native seed `5db4a38c…`、stage1 seed `1ab2e1a9…`）。
-  - 待做：`build --lib`（x64 可重定位对象 + ar 归档）、`keygen/sign/verify`（rulang 版 ed25519）、其余 CLI 子命令。
-    - `build --lib` 需要一套独立于现有 `emit_function` 的 C ABI 子集代码生成 + ELF64 ET_REL / `ar` 写出（沿用 Stage 0 `src/library.rs` 的行为）；
+  - 已完成（部分）：`bootstrap/native_compiler/main.ru` 支持 `build <file> --lib [-o libfoo.a]`（rulang 版静态库）：独立于 `emit_function` 的 C ABI 子集代码生成（SysV x86-64：rdi/rsi/rdx/rcx/r8/r9 传参、rax 返回，机器栈求值）、ELF64 `ET_REL` 对象（`.text`/`.symtab` 局部+全局符号/`.strtab`/`.shstrtab`）与 `ar` 归档写出；与 Stage 0 `src/library.rs` 语义对齐（非逐字节相同）。测试 `原生种子支持build_lib静态库`（native 种子产出 `.a` → `ruc build --native --static-lib` 链接 → 输出 `3` / `55`）；native 种子重建 `3452601c…`。
+  - 待做：`keygen/sign/verify`（rulang 版 ed25519）、其余 CLI 子命令。
     - `keygen/sign/verify` 需要在 rulang 里实现 ed25519（i64 数组分 limb 的域算术 + 点乘 + SHA-512），可先对齐 RFC 8032 测试向量。
   - 验收：同一组命令在 `ruc`（Rust）与 `bootstrap/native_compiler`（rulang）下参数、退出码、输出一致；用 `tests/self_elf.rs` 风格差分测试逐条覆盖。
 - [ ] **P10-2** 新语义对齐：`#[export]`、`.rui` 接口契约、闭源库依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希、ed25519 签名/验签全部在 rulang 编译器里实现。

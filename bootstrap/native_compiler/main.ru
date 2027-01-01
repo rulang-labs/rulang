@@ -10550,6 +10550,392 @@ fn make_stage_state(src: str, toks: list) -> map {
     };
 }
 
+// ──────────────── build --lib：C ABI 静态库（ELF64 ET_REL + ar 归档） ────────────────
+// 与 Stage 0 的 src/library.rs 对齐：导出函数按 SysV x86-64 ABI（rdi/rsi/rdx/rcx/r8/r9 传参，
+// rax 返回），机器栈做表达式求值，局部变量走标准帧；只支持 int/bool 子集。
+
+fn lib_align8(n: int) -> int {
+    var v = n;
+    while v % 8 != 0 { v = v + 1; }
+    return v;
+}
+
+fn lib_align16(n: int) -> int {
+    var v = n;
+    while v % 16 != 0 { v = v + 1; }
+    return v;
+}
+
+fn lib_out_path(in_path: str) -> str {
+    if ends_with(in_path, ".ru") {
+        return "" + slice(in_path, 0, len(in_path) - 3) + ".a";
+    }
+    return in_path + ".a";
+}
+
+fn lib_index_of(xs: list, name: str) -> int {
+    var i = 0;
+    while i < len(xs) {
+        if get(xs, i) == name { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn lib_name_index(emitted: list, name: str) -> int {
+    var i = 0;
+    while i < len(emitted) {
+        if get(get(emitted, i), "name") == name { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn lib_emit_function(program: map, fid: int, is_export: bool) -> map {
+    let f = get(get(program, "funcs"), fid);
+    let bytecode = get(f, "code");
+    let consts = get(program, "consts");
+    let locals = get(f, "locals");
+    let params = get(f, "params");
+    let name = get(f, "name");
+    let code = bytes_of("");
+    let frame = lib_align16(locals * 8);
+    emit_bytes(code, [85, 72, 137, 229]);            // push rbp; mov rbp,rsp
+    if frame > 0 { emit_bytes(code, [72, 129, 236]); write_integer(code, frame, 4); }
+    let arg_store = [[72, 137, 189], [72, 137, 181], [72, 137, 149], [72, 137, 141], [76, 137, 133], [76, 137, 141]];
+    var i = 0;
+    while i < params && i < 6 {
+        emit_bytes(code, get(arg_store, i));
+        write_integer(code, -8 * (i + 1), 4);
+        i = i + 1;
+    }
+    let address = [];
+    let jumps = [];
+    let calls = [];
+    var pc = 0;
+    while pc < len(bytecode) / 16 {
+        push(address, len(code));
+        let off = pc * 16;
+        let op = get(bytecode, off);
+        let a = read_operand(bytecode, off + 2, 2);
+        let b = read_operand(bytecode, off + 4, 4);
+        let c = read_operand(bytecode, off + 8, 4);
+        if op == 0 || op == 37 || op == 38 || op == 39 { }
+        else if op == 1 {
+            let record = get(consts, b);
+            let tag = get(record, "tag");
+            if tag == 1 {
+                emit_bytes(code, [72, 184]);
+                write_integer(code, int(get(record, "bool")), 8);
+            } else if tag == 0 {
+                emit_bytes(code, [72, 184]);
+                write_integer(code, get(record, "integer"), 8);
+            } else {
+                println("error: `build --lib` only supports int/bool constants in function `" + name + "`");
+                exit(1);
+            }
+            push(code, 80);
+        }
+        else if op == 2 {
+            emit_bytes(code, [72, 139, 133]);
+            write_integer(code, -8 * (a + 1), 4);
+            push(code, 80);
+        }
+        else if op == 3 {
+            push(code, 88);
+            emit_bytes(code, [72, 137, 133]);
+            write_integer(code, -8 * (a + 1), 4);
+        }
+        else if op == 6 || op == 36 { push(code, 88); }
+        else if op == 7 { push(code, 88); push(code, 80); push(code, 80); }
+        else if op == 31 { emit_bytes(code, [72, 184]); write_integer(code, 1, 8); push(code, 80); }
+        else if op == 32 || op == 33 { emit_bytes(code, [72, 184]); write_integer(code, 0, 8); push(code, 80); }
+        else if op == 8 {
+            emit_bytes(code, [65, 91, 65, 90, 77, 1, 218, 65, 82]);              // pop r11; pop r10; add r10,r11; push r10
+        }
+        else if op == 9 {
+            emit_bytes(code, [65, 91, 65, 90, 77, 41, 218, 65, 82]);             // sub r10,r11
+        }
+        else if op == 10 {
+            emit_bytes(code, [65, 91, 65, 90, 77, 15, 175, 211, 65, 82]);        // imul r10,r11
+        }
+        else if op == 11 {
+            emit_bytes(code, [65, 91, 65, 90, 76, 137, 208, 72, 153, 73, 247, 251, 73, 137, 194, 65, 82]);
+        }
+        else if op == 12 {
+            emit_bytes(code, [65, 91, 65, 90, 76, 137, 208, 72, 153, 73, 247, 251, 72, 137, 208, 80]);
+        }
+        else if op == 13 {
+            emit_bytes(code, [65, 90, 73, 247, 218, 65, 82]);                    // pop r10; neg r10; push r10
+        }
+        else if op == 14 || op == 15 || op == 16 || op == 17 || op == 18 || op == 19 {
+            emit_bytes(code, [65, 91, 65, 90, 77, 57, 218]);                      // pop r11; pop r10; cmp r10,r11
+            if op == 14 { emit_bytes(code, [15, 148, 192]); }                     // sete al
+            else if op == 15 { emit_bytes(code, [15, 149, 192]); }                // setne
+            else if op == 16 { emit_bytes(code, [15, 156, 192]); }                // setl
+            else if op == 17 { emit_bytes(code, [15, 158, 192]); }                // setle
+            else if op == 18 { emit_bytes(code, [15, 159, 192]); }                // setg
+            else { emit_bytes(code, [15, 157, 192]); }                            // setge
+            emit_bytes(code, [15, 182, 192]);                                     // movzx eax, al
+            push(code, 80);
+        }
+        else if op == 20 {
+            emit_bytes(code, [65, 90, 77, 133, 210, 15, 148, 192, 15, 182, 192, 80]); // !x
+        }
+        else if op == 24 {
+            emit_bytes(code, [233]);
+            let pos = len(code);
+            write_integer(code, 0, 4);
+            push(jumps, [pos, b]);
+        }
+        else if op == 25 {
+            emit_bytes(code, [65, 90, 77, 133, 210, 15, 132]);                    // pop r10; test r10,r10; je
+            let pos = len(code);
+            write_integer(code, 0, 4);
+            push(jumps, [pos, b]);
+        }
+        else if op == 26 {
+            emit_bytes(code, [65, 90, 77, 133, 210, 15, 133]);                    // jne
+            let pos = len(code);
+            write_integer(code, 0, 4);
+            push(jumps, [pos, b]);
+        }
+        else if op == 27 {
+            let cname = get(get(consts, b), "text");
+            var ai = c - 1;
+            while ai >= 0 {
+                if ai == 0 { push(code, 95); }          // pop rdi
+                else if ai == 1 { push(code, 94); }     // pop rsi
+                else if ai == 2 { push(code, 90); }     // pop rdx
+                else if ai == 3 { push(code, 89); }     // pop rcx
+                else if ai == 4 { emit_bytes(code, [65, 88]); }
+                else if ai == 5 { emit_bytes(code, [65, 89]); }
+                else {
+                    println("error: `build --lib` call to `" + cname + "` has too many arguments");
+                    exit(1);
+                }
+                ai = ai - 1;
+            }
+            emit_bytes(code, [232]);
+            let patch = len(code);
+            write_integer(code, 0, 4);
+            push(calls, [patch, cname]);
+            push(code, 80);
+        }
+        else if op == 28 {
+            push(code, 88);                         // pop rax
+            if frame > 0 { emit_bytes(code, [72, 129, 196]); write_integer(code, frame, 4); }
+            emit_bytes(code, [93, 195]);            // pop rbp; ret
+        }
+        else {
+            println("error: `build --lib` does not support opcode " + str(op) + " in function `" + name + "` (only int/bool subset)");
+            exit(1);
+        }
+        pc = pc + 1;
+    }
+    var ji = 0;
+    while ji < len(jumps) {
+        let pair = get(jumps, ji);
+        let target_pc = get(pair, 1);
+        if target_pc >= len(address) {
+            println("error: jump target " + str(target_pc) + " out of range in `" + name + "`");
+            exit(1);
+        }
+        patch_branch(code, get(pair, 0), get(address, target_pc));
+        ji = ji + 1;
+    }
+    return {"name": name, "code": code, "calls": calls, "export": is_export};
+}
+
+fn lib_pad_to(buf: bytes, target: int) -> unit {
+    while len(buf) < target { push(buf, 0); }
+}
+
+fn lib_section(out: bytes, name: int, ty: int, flags: int, off: int, size: int, link: int, info: int, align: int, entsize: int) -> unit {
+    push_u32(out, name);
+    push_u32(out, ty);
+    push_u32(out, flags);
+    push_u32(out, 0);
+    push_u32(out, 0); push_u32(out, 0);
+    push_i64(out, off);
+    push_i64(out, size);
+    push_u32(out, link);
+    push_u32(out, info);
+    push_i64(out, align);
+    push_i64(out, entsize);
+}
+
+fn lib_elf64_object(text: bytes, syms: list) -> bytes {
+    let strtab = bytes_of("");
+    push(strtab, 0);
+    let name_offsets = [];
+    var i = 0;
+    while i < len(syms) {
+        push(name_offsets, len(strtab));
+        append_bytes(strtab, bytes_of(get(get(syms, i), "name")));
+        push(strtab, 0);
+        i = i + 1;
+    }
+    let symtab = bytes_of("");
+    i = 0;
+    while i < 24 { push(symtab, 0); i = i + 1; }
+    var first_global = 0;
+    i = 0;
+    while i < len(syms) {
+        let s = get(syms, i);
+        if get(s, "glob") && first_global == 0 { first_global = i + 1; }
+        push_u32(symtab, get(name_offsets, i));
+        if get(s, "glob") { push(symtab, 18); } else { push(symtab, 2); }
+        push(symtab, 0);
+        push_u16(symtab, 1);
+        push_i64(symtab, get(s, "value"));
+        push_i64(symtab, get(s, "size"));
+        i = i + 1;
+    }
+    let shstr = bytes_of("");
+    push(shstr, 0);
+    let n_text = len(shstr); append_bytes(shstr, bytes_of(".text")); push(shstr, 0);
+    let n_symtab = len(shstr); append_bytes(shstr, bytes_of(".symtab")); push(shstr, 0);
+    let n_strtab = len(shstr); append_bytes(shstr, bytes_of(".strtab")); push(shstr, 0);
+    let n_shstrtab = len(shstr); append_bytes(shstr, bytes_of(".shstrtab")); push(shstr, 0);
+
+    let text_off = 64;
+    let symtab_off = lib_align8(text_off + len(text));
+    let strtab_off = symtab_off + len(symtab);
+    let shstrtab_off = strtab_off + len(strtab);
+    let shoff = lib_align8(shstrtab_off + len(shstr));
+
+    let out = bytes_of("");
+    emit_bytes(out, [127, 69, 76, 70, 2, 1, 1, 0]);
+    i = 0;
+    while i < 8 { push(out, 0); i = i + 1; }
+    push_u16(out, 1);        // e_type = ET_REL
+    push_u16(out, 62);       // e_machine = x86-64
+    push_u32(out, 1);        // e_version
+    push_i64(out, 0);        // e_entry
+    push_i64(out, 0);        // e_phoff
+    push_i64(out, shoff);    // e_shoff
+    push_u32(out, 0);        // e_flags
+    push_u16(out, 64);       // e_ehsize
+    push_u16(out, 0);        // e_phentsize
+    push_u16(out, 0);        // e_phnum
+    push_u16(out, 64);       // e_shentsize
+    push_u16(out, 5);        // e_shnum
+    push_u16(out, 4);        // e_shstrndx
+    lib_pad_to(out, text_off);
+    append_bytes(out, text);
+    lib_pad_to(out, symtab_off);
+    append_bytes(out, symtab);
+    append_bytes(out, strtab);
+    append_bytes(out, shstr);
+    lib_pad_to(out, shoff);
+    i = 0;
+    while i < 64 { push(out, 0); i = i + 1; }
+    lib_section(out, n_text, 1, 6, text_off, len(text), 0, 0, 16, 0);
+    lib_section(out, n_symtab, 2, 0, symtab_off, len(symtab), 3, first_global, 8, 24);
+    lib_section(out, n_strtab, 3, 0, strtab_off, len(strtab), 0, 0, 1, 0);
+    lib_section(out, n_shstrtab, 3, 0, shstrtab_off, len(shstr), 0, 0, 1, 0);
+    return out;
+}
+
+fn lib_ar_field(out: bytes, text: str, width: int) -> unit {
+    append_bytes(out, bytes_of(text));
+    var i = len(text);
+    while i < width { push(out, 32); i = i + 1; }
+}
+
+fn lib_ar_archive(member: str, data: bytes) -> bytes {
+    let out = bytes_of("!<arch>\n");
+    lib_ar_field(out, member + "/", 16);
+    lib_ar_field(out, "0", 12);
+    lib_ar_field(out, "0", 6);
+    lib_ar_field(out, "0", 6);
+    lib_ar_field(out, "100644", 8);
+    lib_ar_field(out, str(len(data)), 10);
+    push(out, 96);
+    push(out, 10);
+    append_bytes(out, data);
+    if len(data) % 2 == 1 { push(out, 10); }
+    return out;
+}
+
+fn build_static_lib(st: map, out_path: str) -> unit {
+    needs { std::io, std::fs }
+    let items = scan_top_items(st);
+    let exports = [];
+    var i = 0;
+    while i < len(items) {
+        let it = get(items, i);
+        if get(it, "kind") == "fn" && get(it, "attr") == "export" { push(exports, get(it, "name")); }
+        i = i + 1;
+    }
+    if len(exports) == 0 {
+        println("error: no functions marked with `#[export]` (add `#[export]` above the functions you want to export)");
+        exit(1);
+    }
+    let program = decode_program(serialize_bytecode(st));
+    let funcs = get(program, "funcs");
+    let emitted = [];
+    i = 0;
+    while i < len(funcs) {
+        let fname = get(get(funcs, i), "name");
+        if fname != "main" {
+            push(emitted, lib_emit_function(program, i, lib_index_of(exports, fname) >= 0));
+        }
+        i = i + 1;
+    }
+    let text = bytes_of("");
+    let offsets = [];
+    i = 0;
+    while i < len(emitted) {
+        let e = get(emitted, i);
+        let off = lib_align16(len(text));
+        lib_pad_to(text, off);
+        push(offsets, off);
+        append_bytes(text, get(e, "code"));
+        i = i + 1;
+    }
+    i = 0;
+    while i < len(emitted) {
+        let e = get(emitted, i);
+        let cs = get(e, "calls");
+        var ci = 0;
+        while ci < len(cs) {
+            let pair = get(cs, ci);
+            let cname = get(pair, 1);
+            let ti = lib_name_index(emitted, cname);
+            if ti < 0 {
+                println("error: function `" + get(e, "name") + "` calls unknown function `" + cname + "`");
+                exit(1);
+            }
+            patch_branch(text, get(offsets, i) + get(pair, 0), get(offsets, ti));
+            ci = ci + 1;
+        }
+        i = i + 1;
+    }
+    let syms = [];
+    i = 0;
+    while i < len(emitted) {
+        let e = get(emitted, i);
+        if !get(e, "export") {
+            push(syms, {"name": get(e, "name"), "glob": false, "value": get(offsets, i), "size": len(get(e, "code"))});
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < len(emitted) {
+        let e = get(emitted, i);
+        if get(e, "export") {
+            push(syms, {"name": get(e, "name"), "glob": true, "value": get(offsets, i), "size": len(get(e, "code"))});
+        }
+        i = i + 1;
+    }
+    let obj = lib_elf64_object(text, syms);
+    let archive = lib_ar_archive("lib.o", obj);
+    write_bytes(out_path, archive);
+    println("built " + out_path + " (" + str(len(exports)) + " exported functions, " + str(len(archive)) + " bytes, C ABI static library)");
+}
+
 fn default_native_out_path(in_path: str) -> str {
     var i = len(in_path);
     while i > 0 {
@@ -10745,6 +11131,7 @@ fn parse_native_args(argv: list) -> map {
     var ir_symbols = false;
     var target_name = "";
     var iface_only = false;
+    var lib_only = false;
     var ai = 1;
     if first == "build" || first == "check" || first == "ir" || first == "new" || first == "bench" || first == "test" || first == "run" || first == "run-bc" {
         mode = first;
@@ -10787,6 +11174,8 @@ fn parse_native_args(argv: list) -> map {
                 target_name = get(argv, ai);
             } else if a == "--interface" {
                 iface_only = true;
+            } else if a == "--lib" {
+                lib_only = true;
             } else {
                 println("error: unknown option `" + a + "`");
                 exit(1);
@@ -10796,10 +11185,13 @@ fn parse_native_args(argv: list) -> map {
         if iface_only && out_path == default_native_out_path(in_path) {
             out_path = interface_out_path(in_path);
         }
+        if lib_only && out_path == default_native_out_path(in_path) {
+            out_path = lib_out_path(in_path);
+        }
     }
     return {"mode": mode, "in_path": in_path, "out_path": out_path, "port": 0,
         "ir_json": ir_json, "ir_symbols": ir_symbols, "target": target_name,
-        "iface_only": iface_only};
+        "iface_only": iface_only, "lib_only": lib_only};
 }
 
 // 编译目录下所有 .ru 文件并统计字节码大小与耗时（不递归子目录）。
@@ -11764,6 +12156,10 @@ fn main() {
     compile_program(st);
     if mode == "build" && has(opts, "iface_only") && get(opts, "iface_only") {
         build_interface(st, in_path, get(opts, "out_path"));
+        return;
+    }
+    if mode == "build" && has(opts, "lib_only") && get(opts, "lib_only") {
+        build_static_lib(st, get(opts, "out_path"));
         return;
     }
     if mode == "run" {
