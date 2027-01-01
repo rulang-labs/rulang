@@ -44,13 +44,18 @@ cargo build --release --offline
 
 ```ru
 // hello.ru —— 第一个 rulang 程序
-use std::io;
+use std::io;          // 名字导入：让下面的 println 可以被解析
 
 fn main() {
-    needs { std::io }
+    needs { std::io } // 副作用声明：声明 main 会用到 std::io 能力
     println("Hello, rulang!");
 }
 ```
+
+> `use` 和 `needs` 是两件事：`use` 只是名字导入（从哪里找 `println`），
+> `needs` 是**能力声明**（这个函数允许做哪些副作用，比如文件、网络、随机数）。
+> 这样运行时可以用 `--sandbox` / `--allow` 按声明授权，编译器也能在裸机等平台
+> 编译期拦掉不支持的能力。
 
 运行：
 
