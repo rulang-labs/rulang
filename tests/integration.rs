@@ -5578,6 +5578,44 @@ fn main() {
 }
 
 #[test]
+fn 原生种子支持add_remove() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let base = root().join(".ruc").join("test").join("add_remove");
+    let dir_a = base.join("a");
+    let dir_b = base.join("b");
+    for d in [&dir_a, &dir_b] {
+        let _ = fs::remove_dir_all(d);
+        fs::create_dir_all(d.join("foo")).unwrap();
+        fs::write(d.join("ru.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"ru0.1\"\nentry = \"main.ru\"\n").unwrap();
+        fs::write(d.join("foo").join("ru.toml"), "[package]\nname = \"foo\"\nversion = \"0.2.0\"\n").unwrap();
+    }
+
+    let steps: Vec<Vec<&str>> = vec![
+        vec!["add", "foo", "--path", "foo"],
+        vec!["add", "foo", "--path", "foo", "--json"],
+        vec!["remove", "foo"],
+        vec!["remove", "foo", "--json"],
+    ];
+    for step in steps {
+        let mut args_a: Vec<String> = step.iter().map(|s| s.to_string()).collect();
+        args_a.push(dir_a.to_str().unwrap().to_string());
+        let mut args_b: Vec<String> = step.iter().map(|s| s.to_string()).collect();
+        args_b.push(dir_b.to_str().unwrap().to_string());
+        let out_a = Command::new(bin()).current_dir(root()).args(&args_a).output().unwrap();
+        let out_b = Command::new(&seed).current_dir(root()).args(&args_b).output().unwrap();
+        assert!(out_a.status.success() && out_b.status.success(), "{:?} failed: {} / {}",
+            step, String::from_utf8_lossy(&out_a.stderr), String::from_utf8_lossy(&out_b.stderr));
+        assert_eq!(String::from_utf8_lossy(&out_a.stdout), String::from_utf8_lossy(&out_b.stdout),
+            "stdout mismatch for {:?}", step);
+        assert_eq!(fs::read_to_string(dir_a.join("ru.toml")).unwrap(),
+            fs::read_to_string(dir_b.join("ru.toml")).unwrap(), "ru.toml mismatch for {:?}", step);
+        assert_eq!(fs::read_to_string(dir_a.join("ru.lock")).unwrap(),
+            fs::read_to_string(dir_b.join("ru.lock")).unwrap(), "ru.lock mismatch for {:?}", step);
+    }
+}
+
+#[test]
 fn 原生种子支持manifest_tree_why() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);

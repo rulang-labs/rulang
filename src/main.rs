@@ -1906,9 +1906,11 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
     let mut rev: Option<String> = None;
     let mut registry: Option<String> = None;
     let mut dir: Option<String> = None;
+    let mut json = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--json" => json = true,
             "--version" | "-v" => {
                 i += 1;
                 version = Some(args.get(i).cloned().ok_or("--version needs a value")?);
@@ -1959,7 +1961,12 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
     };
     let new_text = set_dependency_line(&text, &name, Some(&entry));
     fs::write(&manifest_path, new_text).map_err(|e| e.to_string())?;
-    println!("added {}", entry);
+    if json {
+        println!("{{\"name\":{}, \"entry\":{}}}",
+            crate::ir_dump::json_escape(&name), crate::ir_dump::json_escape(&entry));
+    } else {
+        println!("added {}", entry);
+    }
     let root = manifest::load(&manifest_path)?;
     let cfg = manifest::load_config();
     let lock = manifest::lock_text(&cfg, &root, Path::new(&dir))?;
@@ -1968,14 +1975,23 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_remove(args: &[String]) -> Result<(), String> {
-    let name = args.first().cloned().ok_or("remove requires <name>")?;
-    let dir = args.get(1).cloned().unwrap_or_else(|| ".".to_string());
+    let mut json = false;
+    let mut rest: Vec<String> = Vec::new();
+    for a in args {
+        if a == "--json" { json = true; } else { rest.push(a.clone()); }
+    }
+    let name = rest.first().cloned().ok_or("remove requires <name>")?;
+    let dir = rest.get(1).cloned().unwrap_or_else(|| ".".to_string());
     let manifest_path = Path::new(&dir).join("ru.toml");
     let text = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("failed to read `{}`: {}", manifest_path.display(), e))?;
     let new_text = set_dependency_line(&text, &name, None);
     fs::write(&manifest_path, new_text).map_err(|e| e.to_string())?;
-    println!("removed {}", name);
+    if json {
+        println!("{{\"name\":{}}}", crate::ir_dump::json_escape(&name));
+    } else {
+        println!("removed {}", name);
+    }
     let root = manifest::load(&manifest_path)?;
     let cfg = manifest::load_config();
     let lock = manifest::lock_text(&cfg, &root, Path::new(&dir))?;
