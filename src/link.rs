@@ -167,6 +167,7 @@ fn parse_object(name: &str, data: &[u8]) -> Result<Obj, String> {
 
 /// 把归档里定义外部符号的对象并入映像并回填 GOT 槽。
 pub fn link_static(img: &mut Elf64Builder, archives: &[Vec<u8>]) -> Result<(), String> {
+    img.materialize_bss();
     let mut objs: Vec<Obj> = Vec::new();
     for arc in archives {
         for member in parse_ar(arc)? {

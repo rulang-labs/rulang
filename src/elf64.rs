@@ -104,9 +104,18 @@ impl Elf64Builder {
         if let Some((_, off)) = self.externs.iter().find(|(n, _)| n == name) {
             return Ok(*off);
         }
-        let off = self.add_u64_slot();
+        let off = self.add_bss(8);
         self.externs.push((name.to_string(), off));
         Ok(off)
+    }
+
+    /// 把 `.bss` 实体化进 `.data`（静态链接需要直接写 GOT 槽时使用）。
+    pub fn materialize_bss(&mut self) {
+        if self.bss_len > 0 {
+            let end = align_up(self.data.len(), 8) + self.bss_len;
+            self.data.resize(end, 0);
+            self.bss_len = 0;
+        }
     }
 
     /// 在 `.data` 之后追加 `size` 字节的 `.bss`；必须在所有 `add_data` 之后调用。
@@ -151,6 +160,8 @@ impl Elf64Builder {
 
         // 动态链接表：仅当存在 extern 符号时追加；无 extern 时保持原静态 PIE 布局逐字节不变。
         let mut data = self.data.clone();
+        let bss_off = align_up(self.data.len(), 8);
+        let mut eff_bss = self.bss_len;
         let mut phnum = PHNUM;
         let mut interp_off = 0usize;
         let mut interp_len = 0usize;
@@ -159,6 +170,12 @@ impl Elf64Builder {
         if !self.externs.is_empty() && !self.statically_linked {
             if l.machine != 62 && l.machine != 183 {
                 return Err("FFI extern calls currently support only linux-x86_64".to_string());
+            }
+            // 动态链接表追加在 .bss 之后：先把 .bss 区域在文件里占位，避免与其重叠。
+            if eff_bss > 0 {
+                let end = bss_off + eff_bss;
+                if data.len() < end { data.resize(end, 0); }
+                eff_bss = 0;
             }
             interp_off = text.len();
             let interp: &[u8] = if l.machine == 183 { b"/lib/ld-linux-aarch64.so.1\0" } else { b"/lib64/ld-linux-x86-64.so.2\0" };
@@ -251,8 +268,7 @@ impl Elf64Builder {
 
         let data_off = file_text_off + align_up(text.len(), l.align);
         let data_vsize = align_up(data.len(), l.align);
-        let bss_off = align_up(data.len(), 8);
-        let data_memsz = if self.bss_len > 0 { align_up(bss_off + self.bss_len, l.align) } else { data_vsize };
+        let data_memsz = if eff_bss > 0 { align_up(bss_off + eff_bss, l.align) } else { data_vsize };
         let text_filesz = file_text_off + text.len();
         let text_memsz = align_up(text_filesz, l.align);
         let mut out = vec![0u8; data_off + data_vsize];
@@ -322,7 +338,7 @@ impl Elf64Builder {
         write_sh(&mut out, 2, 7, 1, 0x2, (l.text_rva + text.len()) as u64,
                  (file_text_off + text.len()) as u64, 0, 1);
         write_sh(&mut out, 3, 15, 1, 0x3, l.data_rva as u64, data_off as u64, data.len() as u64, 8);
-        write_sh(&mut out, 4, 21, 8, 0x3, (l.data_rva + bss_off) as u64, 0, self.bss_len as u64, 8);
+        write_sh(&mut out, 4, 21, 8, 0x3, (l.data_rva + bss_off) as u64, 0, eff_bss as u64, 8);
         write_sh(&mut out, 5, 26, 3, 0, 0, shstr_off as u64, shstr.len() as u64, 1);
         out[0x28..0x30].copy_from_slice(&(shoff as u64).to_le_bytes());
         out[0x3A..0x3C].copy_from_slice(&64u16.to_le_bytes());

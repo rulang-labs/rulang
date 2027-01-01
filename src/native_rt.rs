@@ -262,8 +262,7 @@ fn rand_rotl<M: MachineCode>(a: &mut M, reg: u8, n: u32, scratch: u8) {
     a.add_rr(reg, scratch);
 }
 
-pub struct RuntimeLayout {
-    pub globals_off: usize,
+pub struct RuntimeLayout {    pub globals_off: usize,
     pub str_ptrs_off: usize,
     pub str_lens_off: usize,
     /// 每个字符串 id 的可写容量（字节）：bytes/list 扩容时原地复用，避免 O(n^2) 复制。
@@ -283,6 +282,8 @@ pub struct RuntimeLayout {
     /// 常量池下标 → 字符串 ID（仅 OP_PUSH_CONST 的 Str 常量有值）
     pub const_str_ids: Vec<Option<i64>>,
     pub list_ids: Vec<i64>,
+    /// 启动时需要写入 .bss 字符串表的静态条目：(id, .data 偏移, 长度)
+    pub static_init: Vec<(usize, usize, usize)>,
     pub sha_k_off: usize,
     pub rand_state_off: usize,
     pub rand_testing_off: usize,
@@ -555,12 +556,6 @@ impl RuntimeLayout {
         img.data_mut()[count_off..count_off + 8].copy_from_slice(&(total_count as u64).to_le_bytes());
         let limit_off = globals_off + OFF_STR_LIMIT as usize;
         img.data_mut()[limit_off..limit_off + 8].copy_from_slice(&(str_limit as u64).to_le_bytes());
-        let str_ptrs_off = img.align_data(8);
-        for _ in 0..str_table { img.add_u64_slot(); }
-        let str_lens_off = img.align_data(8);
-        for _ in 0..str_table { img.add_u64_slot(); }
-        let str_caps_off = img.align_data(8);
-        for _ in 0..str_table { img.add_u64_slot(); }
         let arena_off = img.add_u64_slot();
         let num_buf_end_off = img.add_data(&[0u8; 32]) + 32;
         let written_off = img.add_u64_slot();
@@ -574,25 +569,18 @@ impl RuntimeLayout {
         let channel_lock_off = img.add_u64_slot();
         let func_entries_off = img.add_data(&vec![0u8; funcs.len().max(1) * 8]);
 
-        // 静态字符串直接指向 .data，不占 arena；指针与长度在构造期填好。
+        // 静态字符串直接指向 .data，不占 arena；指针与长度在启动时由运行时写入 .bss 字符串表。
         let mut nl_off = 0;
+        let mut static_init: Vec<(usize, usize, usize)> = Vec::new();
         for (id, bytes) in strs.iter().enumerate() {
             let off = img.add_data(bytes);
             if id as i64 == STR_NEWLINE { nl_off = off; }
-            let ptr_off = str_ptrs_off + id * 8;
-            let len_off = str_lens_off + id * 8;
-            let ptr_rva = (img.data_base() + off) as u64;
-            img.data_mut()[ptr_off..ptr_off + 8].copy_from_slice(&ptr_rva.to_le_bytes());
-            img.data_mut()[len_off..len_off + 8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+            static_init.push((id, off, bytes.len()));
         }
         for (i, size) in list_sizes.iter().enumerate() {
             let id = list_ids[i] as usize;
             let off = img.add_data(&vec![0u8; size * 8]);
-            let ptr_off = str_ptrs_off + id * 8;
-            let len_off = str_lens_off + id * 8;
-            let ptr_rva = (img.data_base() + off) as u64;
-            img.data_mut()[ptr_off..ptr_off + 8].copy_from_slice(&ptr_rva.to_le_bytes());
-            img.data_mut()[len_off..len_off + 8].copy_from_slice(&((size * 8) as u64).to_le_bytes());
+            static_init.push((id, off, size * 8));
         }
 
         let msg_overflow = add_msg(img, "runtime error: integer overflow");
@@ -607,6 +595,9 @@ impl RuntimeLayout {
         let space_off = add_msg(img, " ").0;
 
         // 零初始化的大表放在 .bss（不占文件体积）：必须安排在所有 .data 之后。
+        let str_ptrs_off = img.add_bss(str_table * 8);
+        let str_lens_off = img.add_bss(str_table * 8);
+        let str_caps_off = img.add_bss(str_table * 8);
         let arena_static_off = img.add_bss(64 * 1024);
         let json_int_cache_off = img.add_bss(JSON_INT_CACHE * 8);
         let json_str_cache_off = img.add_bss(str_table * 8);
@@ -632,6 +623,7 @@ impl RuntimeLayout {
             json_int_cache_off, json_str_cache_off,
             num_buf_end_off, written_off, nl_off, space_off,
             static_str_count: total_count, const_str_ids, list_ids,
+            static_init,
             sha_k_off,
             rand_state_off,
             rand_testing_off,
@@ -769,6 +761,18 @@ fn guard_id<M: MachineCode, I: Image>(
 }
 
 /// 生成全部运行时 helper 与 panic stub，返回入口偏移表。
+/// 把静态字符串/列表条目写入 `.bss` 中的字符串表（在 rt_start 中、main 之前执行）。
+fn emit_static_str_init<M: MachineCode, I: Image>(a: &mut M, base: usize, img: &I, rt: &RuntimeLayout) {
+    for &(id, off, len) in &rt.static_init {
+        lea_data(a, base, img, T0, off);
+        lea_data(a, base, img, T1, rt.str_ptrs_off + id * 8);
+        a.store_base(T1, 0, T0);
+        a.mov_imm32(T0, len as i32);
+        lea_data(a, base, img, T1, rt.str_lens_off + id * 8);
+        a.store_base(T1, 0, T0);
+    }
+}
+
 pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     img: &mut I, rt: &RuntimeLayout, abi: &A,
 ) -> RuntimeLabels {
@@ -798,6 +802,7 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     l.start = base + a.pos();
     abi.emit_start_prologue(&mut a, base, img, rt);
     abi.emit_arena_init(&mut a, base, img, rt);
+    emit_static_str_init(&mut a, base, img, rt);
     abi.emit_before_main_call(&mut a, base, img, rt);
     l.init_call_patch = base + a.call();
     l.main_call_patch = base + a.call(); // call main，外层回填
