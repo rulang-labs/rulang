@@ -1406,3 +1406,63 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&native.stdout).trim(),
         "true\ntrue\n42\n99\ntrue\ntrue\n7\n8\n5");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 自托管整数后端支持任务与通道() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_nx_task");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    let bc = dir.join("input.rubc");
+    let elf = dir.join("out.elf");
+    fs::write(&src, r#"use std::io;
+use std::task;
+
+fn square(x: int) -> int {
+    return x * x;
+}
+
+fn producer(ch: int, n: int) -> int {
+    var i = 0;
+    while i < n {
+        task::send(ch, clone(i));
+        i = i + 1;
+    }
+    return n;
+}
+
+fn main() {
+    needs { std::io, std::task }
+    let t = task::spawn("square", [7]);
+    println(str(task::join(t)));
+    let ch = task::chan();
+    let p = task::spawn("producer", [ch, 3]);
+    var sum = 0;
+    var k = 0;
+    while k < 3 {
+        sum = sum + task::recv(ch);
+        k = k + 1;
+    }
+    println(str(sum));
+    println(str(task::join(p)));
+    task::wait_all();
+}
+"#).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "bootstrap/native_x64/main.ru", "--", bc.to_str().unwrap(), elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&elf, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let native = Command::new(&elf).output().unwrap();
+    assert!(native.status.success());
+    let reference = Command::new(env!("CARGO_BIN_EXE_ruc"))
+        .args(["run-bc", bc.to_str().unwrap()]).output().unwrap();
+    assert!(reference.status.success());
+    assert_eq!(native.stdout, reference.stdout);
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "49\n3\n3");
+}

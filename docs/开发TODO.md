@@ -136,7 +136,8 @@
   - 已完成（部分）：`native_compiler` 新增 `bench <directory>` 子命令（逐文件编译并统计字节码字节数与耗时），原生种子可直接 `ruc bench examples`。
   - 已完成（部分）：两个后端补齐 `println`/`print` 多参输出（各实参空格分隔，`println` 末尾换行）、`str(list)`/`str(map)`（列表 `[a, b]`、映射按键排序 `{k: v}`、遍历用排序键）、`now_ms`/`now_sec`/`sleep_ms` 裸别名；修复 `analyze_function` 构造调用实参类型串时多出空元素导致的 `function signature parameter count mismatch`（`let formal_params = [];`）。至此 `examples/` 全部 22 个 `.ru` 文件均可由 `native_compiler` 原生编译且输出与 VM 一致（`algo.ru`、`native_bench.ru`、`native_env_time.ru`、`tests.ru` 均已对照）；测试 `自托管整数后端支持容器显示与多参输出`；重建原生种子（SHA-256 `4605afe8…`）。
   - 已完成：native_x64 补齐 option/result（`some`/`none`/`ok`/`err`/`is_some`/`is_none`/`is_ok`/`is_err`/`unwrap`/`unwrap_err`/`unwrap_or`，二元组表示 + `emit_pair_make` 助手）与 `assert::fail` 别名；此前已含 `json`/`list_dir`/`net`/`env`/`time`/`hash`/`encoding` 等；测试 `自托管整数后端支持option与result`。
-  - 待做：native_x64 任务/通道（`std::task::*` 依赖参数类型推断，字节码层无声明类型）；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
+  - 已完成：native_x64 任务/通道——分析 `task::spawn` 调用时按被调函数名记录实参类型（`task_param_hints`），预分析未静态调用的函数时据此推断形参类型（此前只能用 `str` 兜底）；移植 `emit_task_run/spawn/chan/send/recv/wait_all/dispatch` 与 6 个内建分支（-98..-104）；测试 `自托管整数后端支持任务与通道`（与 `ruc run-bc` 输出比对）。
+  - 待做：native_compiler 后端的 extern 调用代码生成（GOT/动态链接、PT_INTERP、`.dynsym`/`.rela` 等动态段）。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
   - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。
   - 已完成：`std::testing::seed` 后端 no-op 支持，重建原生种子。

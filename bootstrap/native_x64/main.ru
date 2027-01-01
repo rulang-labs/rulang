@@ -241,6 +241,7 @@ let record_parent = [0];
 let open_record = {};
 let tuple_type = [];
 let analysis_chain = [];
+let task_param_hints = {};
 
 fn root_record(id: int) -> int {
     var i = id;
@@ -1200,6 +1201,33 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 let d = take_type(stack, "any");
                 let o = take_type(stack, "any");
                 push(stack, merge_types(option_payload(o), d));
+            } else if name == "task_spawn" || name == "std::task::spawn" {
+                if c != 2 { panic("task::spawn expects two arguments"); }
+                let args_kind = take_type(stack, "any");
+                let name_original = get_original_type(stack);
+                if starts_with(name_original, "s#") {
+                    set(task_param_hints, field_name(name_original, consts), args_kind);
+                }
+                push(stack, "int");
+            } else if name == "task_join" || name == "std::task::join" {
+                if c != 1 { panic("task::join expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "int");
+            } else if name == "wait_all" || name == "std::task::wait_all" {
+                if c != 0 { panic("task::wait_all takes no arguments"); }
+                push(stack, "unit");
+            } else if name == "task_chan" || name == "std::task::chan" {
+                if c != 0 { panic("task::chan takes no arguments"); }
+                push(stack, "int");
+            } else if name == "task_send" || name == "std::task::send" {
+                if c != 2 { panic("task::send expects two arguments"); }
+                take_type(stack, "any");
+                take_type(stack, "int");
+                push(stack, "unit");
+            } else if name == "task_recv" || name == "std::task::recv" {
+                if c != 1 { panic("task::recv expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "int");
             } else { panic("integer backend does not support call " + name); }
         }
         else if op == 28 {
@@ -2238,6 +2266,28 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     patch_branch(code, use_default, len(code));
                     emit_bytes(code, [72, 137, 200]);            // mov rax, rcx
                     patch_branch(code, done, len(code));
+                    push(code, 80);
+                } else if name == "task_spawn" || name == "std::task::spawn" {
+                    emit_bytes(code, [89, 88]);                       // pop args; pop name
+                    add_relocation(relocations, emit_branch(code, [232]), -99);
+                    push(code, 80);
+                } else if name == "task_join" || name == "std::task::join" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -98);
+                    push(code, 80);
+                } else if name == "wait_all" || name == "std::task::wait_all" {
+                    add_relocation(relocations, emit_branch(code, [232]), -103);
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "task_chan" || name == "std::task::chan" {
+                    add_relocation(relocations, emit_branch(code, [232]), -100);
+                    push(code, 80);
+                } else if name == "task_send" || name == "std::task::send" {
+                    emit_bytes(code, [89, 88]);                       // pop value; pop channel
+                    add_relocation(relocations, emit_branch(code, [232]), -101);
+                    emit_bytes(code, [49, 192, 80]);
+                } else if name == "task_recv" || name == "std::task::recv" {
+                    push(code, 88);
+                    add_relocation(relocations, emit_branch(code, [232]), -102);
                     push(code, 80);
                 } else if name == "len" || name == "std::str::len" {
                     push(code, 88);
@@ -3735,6 +3785,176 @@ fn emit_format_utc(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [76, 137, 208]);
     emit_bytes(code, [72, 129, 196, 192, 0, 0, 0]);
     emit_bytes(code, [195]);
+}
+
+// 使用 nanosleep 并在 EINTR 后续睡剩余时间。
+fn emit_task_chan(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [49, 192]);                                     // xor eax,eax
+    add_relocation(relocations, emit_branch(code, [232]), -11);      // new_list(0)
+    emit_bytes(code, [195]);
+}
+
+fn emit_task_send(code: bytes, relocations: list) -> unit {
+    add_relocation(relocations, emit_branch(code, [232]), -12);      // list_push
+    emit_bytes(code, [195]);
+}
+
+fn emit_task_spawn(code: bytes, relocations: list, global_count: int) -> unit {
+    emit_bytes(code, [72, 131, 236, 32]);                            // sub rsp,32
+    emit_bytes(code, [72, 137, 4, 36, 72, 137, 76, 36, 8]);          // 保存 name/args
+    emit_bytes(code, [73, 139, 151]); write_integer(code, (global_count + 2) * 8, 4); // rdx=tasks
+    emit_bytes(code, [72, 133, 210]);
+    let have_list = emit_branch(code, [15, 133]);                    // jnz
+    emit_bytes(code, [49, 192]);
+    add_relocation(relocations, emit_branch(code, [232]), -11);
+    emit_bytes(code, [73, 137, 135]); write_integer(code, (global_count + 2) * 8, 4);
+    emit_bytes(code, [72, 137, 194]);                                // mov rdx,rax
+    patch_branch(code, have_list, len(code));
+    emit_bytes(code, [72, 137, 84, 36, 16]);                         // [rsp+16]=tasks
+    emit_bytes(code, [72, 139, 2, 72, 137, 68, 36, 24]);             // id=[tasks] -> [rsp+24]
+    emit_bytes(code, [72, 199, 192, 4, 0, 0, 0]);                    // rax=4
+    add_relocation(relocations, emit_branch(code, [232]), -11);      // new_list(4)
+    emit_bytes(code, [73, 137, 192]);                                // r8=record
+    emit_bytes(code, [73, 139, 80, 16]);                             // rdx=record data
+    emit_bytes(code, [72, 139, 4, 36, 72, 137, 2]);                  // data[0]=name
+    emit_bytes(code, [72, 139, 68, 36, 8, 72, 137, 66, 8]);          // data[1]=args
+    emit_bytes(code, [72, 199, 66, 16, 0, 0, 0, 0]);                 // status=0
+    emit_bytes(code, [72, 199, 66, 24, 0, 0, 0, 0]);                 // result=0
+    emit_bytes(code, [72, 139, 68, 36, 16]);                         // rax=tasks
+    emit_bytes(code, [76, 137, 193]);                                // rcx=record
+    add_relocation(relocations, emit_branch(code, [232]), -12);      // list_push
+    emit_bytes(code, [72, 139, 68, 36, 24]);                         // rax=id
+    emit_bytes(code, [72, 131, 196, 32, 195]);                       // add rsp,32; ret
+}
+
+fn emit_task_dispatch(code: bytes, relocations: list, program: map, signatures: map, address: list) -> unit {
+    let funcs = get(program, "funcs");
+    let entry = get(program, "entry");
+    emit_bytes(code, [73, 137, 201]);                                // r9=args list
+    var fi = 0;
+    while fi < len(funcs) {
+        if fi != entry && has(signatures, str(fi)) {
+            let fname = get(get(funcs, fi), "name");
+            let body = bytes_of(fname);
+            let skips = [];
+            emit_bytes(code, [72, 139, 8, 72, 131, 249, len(body)]);  // len 比较
+            push(skips, emit_branch(code, [15, 133]));
+            var bi = 0;
+            while bi < len(body) {
+                emit_bytes(code, [128, 120, 8 + bi, get(body, bi)]);
+                push(skips, emit_branch(code, [15, 133]));
+                bi = bi + 1;
+            }
+            emit_bytes(code, [77, 139, 81, 16]);                     // r10=args data
+            let pcount = get(get(funcs, fi), "params");
+            var pi = 0;
+            while pi < pcount {
+                if pi * 8 < 128 {
+                    emit_bytes(code, [73, 255, 114, pi * 8]);        // push [r10+disp8]
+                } else {
+                    emit_bytes(code, [73, 255, 178]);
+                    write_integer(code, pi * 8, 4);
+                }
+                pi = pi + 1;
+            }
+            add_relocation(relocations, emit_branch(code, [232]), fi);
+            if pcount > 0 {
+                emit_bytes(code, [72, 129, 196]);
+                write_integer(code, pcount * 8, 4);
+            }
+            emit_bytes(code, [195]);
+            while len(skips) > 0 {
+                patch_branch(code, pop(skips), len(code));
+            }
+        }
+        fi = fi + 1;
+    }
+    add_relocation(relocations, emit_branch(code, [233]), -2);
+}
+
+fn emit_task_run(code: bytes, relocations: list, global_count: int) -> unit {
+    emit_bytes(code, [72, 131, 236, 64, 72, 137, 4, 36]);            // sub rsp,64; id
+    emit_bytes(code, [73, 139, 135]); write_integer(code, (global_count + 2) * 8, 4);
+    emit_bytes(code, [72, 133, 192]);
+    let none = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 137, 68, 36, 8]);                          // tasks
+    emit_bytes(code, [72, 139, 80, 16, 72, 139, 12, 36, 72, 139, 20, 202]);
+    emit_bytes(code, [72, 137, 84, 36, 16]);                         // record
+    emit_bytes(code, [76, 139, 66, 16, 76, 137, 68, 36, 24]);        // record data
+    emit_bytes(code, [73, 139, 64, 16, 72, 133, 192]);
+    let done = emit_branch(code, [15, 133]);
+    emit_bytes(code, [73, 199, 64, 16, 1, 0, 0, 0]);                 // status=1
+    emit_bytes(code, [73, 139, 0, 73, 139, 72, 8]);                  // rax=name; rcx=args
+    add_relocation(relocations, emit_branch(code, [232]), -104);
+    emit_bytes(code, [76, 139, 68, 36, 24, 73, 137, 64, 24]);        // result
+    let finish = emit_branch(code, [233]);
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [76, 139, 68, 36, 24, 73, 139, 64, 24]);
+    patch_branch(code, finish, len(code));
+    emit_bytes(code, [72, 131, 196, 64, 195]);
+    patch_branch(code, none, len(code));
+    emit_bytes(code, [49, 192, 72, 131, 196, 64, 195]);
+}
+
+fn emit_task_wait_all(code: bytes, relocations: list, global_count: int) -> unit {
+    emit_bytes(code, [72, 131, 236, 32]);
+    emit_bytes(code, [73, 139, 135]); write_integer(code, (global_count + 2) * 8, 4);
+    emit_bytes(code, [72, 133, 192]);
+    let done = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 137, 4, 36, 72, 199, 68, 36, 8, 0, 0, 0, 0]);
+    let loop = len(code);
+    emit_bytes(code, [72, 139, 4, 36, 72, 139, 8, 72, 139, 84, 36, 8, 72, 57, 202]);
+    let loop_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [72, 137, 208]);
+    add_relocation(relocations, emit_branch(code, [232]), -98);
+    emit_bytes(code, [72, 255, 68, 36, 8]);
+    let back = emit_branch(code, [233]);
+    patch_branch(code, back, loop);
+    patch_branch(code, loop_done, len(code));
+    patch_branch(code, done, len(code));
+    emit_bytes(code, [72, 131, 196, 32, 195]);
+}
+
+fn emit_task_recv(code: bytes, relocations: list, global_count: int) -> unit {
+    emit_bytes(code, [72, 131, 236, 32, 72, 137, 4, 36]);            // sub rsp,32; ch
+    let loop = len(code);
+    emit_bytes(code, [72, 139, 4, 36, 72, 139, 8, 72, 133, 201]);
+    let pop = emit_branch(code, [15, 133]);
+    emit_bytes(code, [73, 139, 135]); write_integer(code, (global_count + 2) * 8, 4);
+    emit_bytes(code, [72, 133, 192]);
+    let empty = emit_branch(code, [15, 132]);
+    emit_bytes(code, [72, 137, 68, 36, 8]);
+    emit_bytes(code, [72, 199, 68, 36, 16, 0, 0, 0, 0]);
+    let scan = len(code);
+    emit_bytes(code, [72, 139, 68, 36, 8, 72, 139, 8, 72, 139, 84, 36, 16]);
+    emit_bytes(code, [72, 57, 202]);
+    let scan_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [72, 139, 64, 16, 76, 139, 4, 208, 77, 139, 64, 16]);
+    emit_bytes(code, [73, 131, 120, 16, 0]);
+    let next = emit_branch(code, [15, 133]);
+    emit_bytes(code, [72, 139, 68, 36, 16]);
+    add_relocation(relocations, emit_branch(code, [232]), -98);
+    let rescan = emit_branch(code, [233]);
+    patch_branch(code, rescan, loop);
+    patch_branch(code, next, len(code));
+    emit_bytes(code, [72, 255, 68, 36, 16]);
+    let again = emit_branch(code, [233]);
+    patch_branch(code, again, scan);
+    patch_branch(code, scan_done, len(code));
+    patch_branch(code, empty, len(code));
+    emit_bytes(code, [49, 192, 72, 131, 196, 32, 195]);
+
+    patch_branch(code, pop, len(code));
+    emit_bytes(code, [72, 139, 4, 36, 72, 139, 8, 72, 139, 80, 16, 76, 139, 2]);
+    emit_bytes(code, [73, 199, 193, 1, 0, 0, 0]);
+    let shift = len(code);
+    emit_bytes(code, [73, 57, 201]);
+    let shift_done = emit_branch(code, [15, 131]);
+    emit_bytes(code, [78, 139, 20, 202, 78, 137, 84, 202, 248, 73, 255, 193]);
+    let shift_back = emit_branch(code, [233]);
+    patch_branch(code, shift_back, shift);
+    patch_branch(code, shift_done, len(code));
+    emit_bytes(code, [72, 255, 8, 76, 137, 192, 72, 131, 196, 32, 195]);
 }
 
 // 使用 nanosleep 并在 EINTR 后续睡剩余时间。
@@ -6516,13 +6736,35 @@ fn compile_program(program: map) -> bytes {
     var pre = 0;
     while pre < len(funcs) {
         if !has(signatures, str(pre)) {
-            let pc_count = get(get(funcs, pre), "params");
+            let pf = get(funcs, pre);
+            let pc_count = get(pf, "params");
+            let pfname = get(pf, "name");
+            var hint = "";
+            if has(task_param_hints, pfname) { hint = get(task_param_hints, pfname); }
             var enc = "";
-            var pk = 0;
-            while pk < pc_count {
-                if pk > 0 { enc = enc + "|"; }
-                enc = enc + "str";
-                pk = pk + 1;
+            if starts_with(hint, "tuple:") {
+                let fields = get(tuple_type, int(slice(hint, 6, len(hint))));
+                var pk = 0;
+                while pk < pc_count {
+                    if pk > 0 { enc = enc + "|"; }
+                    if pk < len(fields) { enc = enc + get(fields, pk); } else { enc = enc + "any"; }
+                    pk = pk + 1;
+                }
+            } else if starts_with(hint, "list:") {
+                let elem = slice(hint, 5, len(hint));
+                var pk = 0;
+                while pk < pc_count {
+                    if pk > 0 { enc = enc + "|"; }
+                    enc = enc + elem;
+                    pk = pk + 1;
+                }
+            } else {
+                var pk = 0;
+                while pk < pc_count {
+                    if pk > 0 { enc = enc + "|"; }
+                    enc = enc + "str";
+                    pk = pk + 1;
+                }
             }
             infer_types(program, pre, global_types, signatures, enc);
         }
@@ -6653,6 +6895,20 @@ fn compile_program(program: map) -> bytes {
     emit_http_request(code, relocations, true);
     let tcp_serve_entry = len(code);
     emit_net_serve(code, relocations, program);
+    let task_run_entry = len(code);
+    emit_task_run(code, relocations, len(global_slots));
+    let task_spawn_entry = len(code);
+    emit_task_spawn(code, relocations, len(global_slots));
+    let task_chan_entry = len(code);
+    emit_task_chan(code, relocations);
+    let task_send_entry = len(code);
+    emit_task_send(code, relocations);
+    let task_recv_entry = len(code);
+    emit_task_recv(code, relocations, len(global_slots));
+    let task_wait_entry = len(code);
+    emit_task_wait_all(code, relocations, len(global_slots));
+    let task_dispatch_entry = len(code);
+    emit_task_dispatch(code, relocations, program, signatures, address);
     let hex_encode_entry = len(code);
     generate_hex_encode(code, relocations);
     let hex_decode_entry = len(code);
@@ -6756,6 +7012,13 @@ fn compile_program(program: map) -> bytes {
         else if target == -95 { offset = any_set_entry; }
         else if target == -96 { offset = any_list_str_entry; }
         else if target == -97 { offset = any_map_str_entry; }
+        else if target == -98 { offset = task_run_entry; }
+        else if target == -99 { offset = task_spawn_entry; }
+        else if target == -100 { offset = task_chan_entry; }
+        else if target == -101 { offset = task_send_entry; }
+        else if target == -102 { offset = task_recv_entry; }
+        else if target == -103 { offset = task_wait_entry; }
+        else if target == -104 { offset = task_dispatch_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
