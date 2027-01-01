@@ -1264,3 +1264,100 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&native.stdout).trim(),
         "true\nhello-world\ntrue\nfalse\n49\n42");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子解释器net内建与VM一致() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.exists() { return; }
+    let _ = fs::set_permissions(&seed, fs::Permissions::from_mode(0o755));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        for stream in listener.incoming().take(6) {
+            let mut stream = stream.unwrap();
+            let mut buf = [0u8; 1024];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let response: Vec<u8> = if req.starts_with("GET ") {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec()
+            } else if req.starts_with("POST ") {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nposted".to_vec()
+            } else {
+                b"pong\n".to_vec()
+            };
+            let _ = stream.write_all(&response);
+            let _ = stream.flush();
+        }
+    });
+
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_net");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    fs::write(&src, format!(r#"use std::io;
+use std::net;
+
+fn main() {{
+    needs {{ std::io, std::net }}
+    println(net::tcp_connect("127.0.0.1", {}, "ping\n"));
+    println(net::http_get("http://127.0.0.1:{}/hello"));
+    println(net::http_post("http://127.0.0.1:{}/data", "body"));
+}}
+"#, port, port, port)).unwrap();
+    let vm = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(vm.status.success(), "{}", String::from_utf8_lossy(&vm.stderr));
+    let native = Command::new(&seed).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    let _ = server.join();
+    assert_eq!(native.stdout, vm.stdout);
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "pong\n\nok\nposted");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子解释器atomic与定宽转换与VM一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.exists() { return; }
+    let _ = fs::set_permissions(&seed, fs::Permissions::from_mode(0o755));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_atomic");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    fs::write(&src, r#"use std::io;
+use std::atomic;
+
+fn main() {
+    needs { std::io }
+    let a = atomic::new(10);
+    println(str(atomic::load(a)));
+    atomic::store(a, 20);
+    println(str(atomic::load(a)));
+    println(str(atomic::fetch_add(a, 5)));
+    println(str(atomic::load(a)));
+    println(str(atomic::compare_exchange(a, 25, 100)));
+    println(str(atomic::load(a)));
+    atomic::fence();
+    println(str(i8(127)));
+    println(str(u8(255)));
+    println(str(i32(-5)));
+    println(str(u32(7)));
+    println(str(i64(9)));
+    println(str(u64(11)));
+}
+"#).unwrap();
+    let vm = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(vm.status.success(), "{}", String::from_utf8_lossy(&vm.stderr));
+    let native = Command::new(&seed).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, vm.stdout);
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(),
+        "10\n20\n20\n25\ntrue\n100\n127\n255\n-5\n7\n9\n11");
+}

@@ -711,6 +711,9 @@ fn init_builtins() -> map {
         ["std::mmio::read32", 1, 1], ["std::mmio::write32", 2, 2],
         ["std::mmio::read64", 1, 1], ["std::mmio::write64", 2, 2],
         ["std::mmio::barrier", 0, 0],
+        ["std::atomic::new", 1, 1], ["std::atomic::load", 1, 1],
+        ["std::atomic::store", 2, 2], ["std::atomic::fetch_add", 2, 2],
+        ["std::atomic::compare_exchange", 3, 3], ["std::atomic::fence", 0, 0],
         ["std::core::type_of", 1, 1], ["std::core::to_str", 1, 1],
         ["std::core::to_int", 1, 1], ["std::core::to_bool", 1, 1],
         ["std::core::push", 2, 2], ["std::core::pop", 1, 1],
@@ -9767,6 +9770,7 @@ let serve_state = {"hits": 0, "misses": 0, "vfs_files": 0};
 let vm_runtime_state = {};
 let vm_tasks = [];
 let vm_task_results = {};
+let vm_atomics = [];
 
 // 字节串转小写十六进制。
 fn serve_hex(data: bytes) -> str {
@@ -9914,6 +9918,16 @@ fn vm_as_int(v: any) -> int {
     }
     return 0;
 }
+
+// 定宽整数转换的范围检查（与 Stage 0 的诊断文本一致）。
+fn vm_width_check(v: int, lo: int, hi: int) -> int {
+    if v < lo || v > hi {
+        println("integer " + str(v) + " is outside range " + str(lo) + "..=" + str(hi));
+        exit(1);
+    }
+    return v;
+}
+
 
 // 按容器类型分派 slice（str / bytes / list），不依赖类型窄化。
 fn vm_slice(container: any, lo: int, hi: int) -> any {
@@ -10245,7 +10259,66 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
         let result = get(vm_task_results, "last");
         push(vm_tasks, result);
         push(stack, len(vm_tasks) - 1);
+    } else if name == "mmio_read8" || name == "std::mmio::read8"
+        || name == "mmio_read16" || name == "std::mmio::read16"
+        || name == "mmio_read32" || name == "std::mmio::read32"
+        || name == "mmio_read64" || name == "std::mmio::read64"
+        || name == "mmio_write8" || name == "std::mmio::write8"
+        || name == "mmio_write16" || name == "std::mmio::write16"
+        || name == "mmio_write32" || name == "std::mmio::write32"
+        || name == "mmio_write64" || name == "std::mmio::write64"
+        || name == "mmio_barrier" || name == "std::mmio::barrier" {
+        println("std::mmio is only available on bare-metal targets");
+        exit(1);
+    } else if name == "atomic_new" || name == "std::atomic::new" {
+        let v = pop(stack);
+        push(vm_atomics, v);
+        push(stack, len(vm_atomics) - 1);
+    } else if name == "atomic_load" || name == "std::atomic::load" {
+        let id = vm_as_int(pop(stack));
+        push(stack, get(vm_atomics, id));
+    } else if name == "atomic_store" || name == "std::atomic::store" {
+        let v = pop(stack);
+        let id = vm_as_int(pop(stack));
+        set(vm_atomics, id, v);
+        push(stack, 0);
+    } else if name == "atomic_fetch_add" || name == "std::atomic::fetch_add" {
+        let delta = vm_as_int(pop(stack));
+        let id = vm_as_int(pop(stack));
+        let old = get(vm_atomics, id);
+        set(vm_atomics, id, old + delta);
+        push(stack, old);
+    } else if name == "atomic_compare_exchange" || name == "std::atomic::compare_exchange" {
+        let replacement = pop(stack);
+        let expected = pop(stack);
+        let id = vm_as_int(pop(stack));
+        let current = get(vm_atomics, id);
+        if current == expected {
+            set(vm_atomics, id, replacement);
+            push(stack, true);
+        } else {
+            push(stack, false);
+        }
+    } else if name == "atomic_fence" || name == "std::atomic::fence" {
+        push(stack, 0);
+    } else if name == "i8" || name == "std::core::to_i8" {
+        push(stack, vm_width_check(vm_as_int(pop(stack)), -128, 127));
+    } else if name == "i16" || name == "std::core::to_i16" {
+        push(stack, vm_width_check(vm_as_int(pop(stack)), -32768, 32767));
+    } else if name == "i32" || name == "std::core::to_i32" {
+        push(stack, vm_width_check(vm_as_int(pop(stack)), -2147483648, 2147483647));
+    } else if name == "i64" || name == "std::core::to_i64" {
+        push(stack, vm_as_int(pop(stack)));
+    } else if name == "u8" || name == "std::core::to_u8" {
+        push(stack, vm_width_check(vm_as_int(pop(stack)), 0, 255));
+    } else if name == "u16" || name == "std::core::to_u16" {
+        push(stack, vm_width_check(vm_as_int(pop(stack)), 0, 65535));
+    } else if name == "u32" || name == "std::core::to_u32" {
+        push(stack, vm_width_check(vm_as_int(pop(stack)), 0, 4294967295));
+    } else if name == "u64" || name == "std::core::to_u64" {
+        push(stack, vm_width_check(vm_as_int(pop(stack)), 0, 9223372036854775807));
     } else if name == "some" || name == "option::some" || name == "std::option::some" || name == "ok" || name == "result::ok" || name == "std::result::ok" {
+
         let v = pop(stack);
         push(stack, [1, v]);
     } else if name == "none" || name == "option::none" || name == "std::option::none" || name == "err" || name == "result::err" || name == "std::result::err" {

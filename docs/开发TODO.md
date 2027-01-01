@@ -147,7 +147,7 @@
   - 已完成：任务/通道基础支持（`spawn` 入队、`join`/`wait_all`/`recv` 协作式确定性执行，通道 FIFO），测试 `原生编译器支持任务与通道`；`examples/channels.ru`、`examples/concurrency.ru` 可原生构建运行；重建原生种子。
   - 已完成：诊断文本对齐——`native_compiler` 的整数宽度诊断（含 `(range lo..=hi)` 与字面量列号）与数组长度诊断（字面量列号）与 Stage 0 一致；重建原生种子 `bootstrap/native_seed/linux-x86_64/ruc`（SHA-256 `470b53f6…`）；测试 `原生编译器诊断与Stage0对齐`。
   - 待做：真 OS 线程调度。
-- [ ] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
+- [x] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
   - 已完成：Stage 1 支持 `build/check/ir/new/self-host`。
   - 已完成：Stage 1 新增 `bench <directory>`（`bootstrap/stage1/main.ru` 抽出 `fresh_stage1_state`/`serialize_bytecode`/`bench_directory`，对目录内的 `.ru` 文件逐个编译并统计字节码字节数与耗时）；种子 `bootstrap/seed_py/stage1.rubc` 重建（SHA-256 `d8f83202…`），`ruc self-host` 不动点通过；测试 `Stage1支持bench子命令`。
   - 已完成：`native_compiler` 同步 `bench <directory>`（同样的字节码基准），原生种子支持 `bench`。
@@ -159,11 +159,11 @@
   - 已完成：修复 `hex_decode` 经 `any` 路径长度错误——解释器改为用 `bytes_of` 逐字节构造结果（与 `bytes_of` 相同的 bytes 布局），不再直接使用 `hex_decode` 助手结果；测试 `原生种子解释器内建覆盖与VM一致` 补 `hex_decode` 的长度与文本校验；原生种子 `8eee39d8…`，Stage 1 种子 `5f1d2621…`。
   - 已完成：修复 `env::cwd` 解释器返回值损坏——`cwd` 内联发射代码把 `mov r13, rdx` 误编码为 `mov rbx, r13`（手写机器码），堆顶指针未推进导致随后装箱覆盖 cwd 字符串；改为 `49 89 d5`（`native_compiler`/`native_x64` 同步）；测试 `原生种子解释器内建覆盖与VM一致` 恢复 `env::cwd` 差分断言；原生种子更新至 `ae3e6a65…`（Stage 1 种子未变）。
   - 已完成：解释器补齐 fs/net/task 内建——fs（`read_file`/`read_bytes`/`write_file`/`append_file`/`exists`/`list_dir`/`mkdir`/`remove`）、net（`tcp_connect`/`http_get`/`http_post`）、task（`spawn`/`join`/`wait_all`/`chan`/`send`/`recv`，`spawn` 通过带实参的 `vm_run_from_args` 同步执行并记录结果）；修复 `emit_list_dir` 未保存/恢复 `r12`/`r15` 导致调用后崩溃（`native_compiler`/`native_x64` 同步）；测试 `原生种子解释器fs与task内建与VM一致`；原生种子 `900337a9…`，Stage 1 种子 `28b48f00…`。
-  - 待做：net 的实际网络集成测试与更多内建覆盖（mmio/atomic/width 转换等）。
+  - 已完成：net 差分测试（`原生种子解释器net内建与VM一致`，用本地 TCP 测试服务器覆盖 `tcp_connect`/`http_get`/`http_post`，无需外网）；解释器补齐 `std::atomic::*`（new/load/store/fetch_add/compare_exchange/fence，`vm_atomics` 列表实现）、定宽转换（i8/i16/i32/i64/u8/u16/u32/u64，`vm_width_check` 范围检查，诊断文本与 Stage 0 一致）、`std::mmio::*`（与 Stage 0 VM 一致报 bare-metal 错误）；`native_compiler`/`stage1` 内建表补 `std::atomic::*`；新增测试 `原生种子解释器atomic与定宽转换与VM一致`；原生种子 `cd9eb46b…`，Stage 1 种子 `5387240d…`。P3-3 全部完成。
   - 已完成：解释器补齐 map 字面量（op 30）、`?`/option/result（op 35 + option/result 内建）、index_set（op 22）、push/pop/get/set/keys/has/del 容器内建；`native_x64`/`native_compiler` 新增 any 下标写入助手 `any_set`（-100/-95）与 any 容器内建分派（按标签拆箱/分派）；测试 `原生编译器内嵌解释器容器与option支持`（与 `ruc run` 输出差分；option/`?` 因为 Stage 0 VM 未实现对应内建，用固定期望校验）。
   - 已完成：`any_to_str`（-73/-81）补齐 tag 4/5（list/map）分派，新增 `any_list_str(-101/-96)` 与 `any_map_str(-102/-97)` 通用盒值转字符串助手，原生种子解释器的 `str([1,2])`/`str([true,false])` 与 `ruc run` 输出一致；测试 `原生种子解释器容器显示与VM一致`。
   - 已完成：解释器 `keys()` 结果显式按 any 装箱（先压入一个 any 值绑定元素类型再填充），并在 `native_compiler`/`native_x64` 的下标读/写路径统一拆箱 any 键（映射字面量 op 30 的键不再把盒指针当字符串存）；多键 `str(keys(m))`、`str(m)` 在原生种子 `run` 与 `ruc run` 逐字节一致；测试 `原生种子解释器容器显示与VM一致` 扩展为多键用例；原生种子重建（SHA-256 `e9a60108…`），Stage 1 字节码种子重建（`2a207642…`）。
-  - 种子：`bootstrap/seed_py/stage1.rubc` 295885 字节，SHA-256 `28b48f00…`；原生种子 SHA-256 `900337a9…`。
+  - 种子：`bootstrap/seed_py/stage1.rubc` 304245 字节，SHA-256 `5387240d…`；原生种子 SHA-256 `cd9eb46b…`。
 - [x] **P3-5 无 Rust 构建验收**：干净环境（无 cargo/rustc）完成 B 级验收并记录摘要。
   - 已完成：仅用 Python 标准库（`python bootstrap/seed_py/verify.py`）完成字节码自举不动点验证（`stage1.rubc` SHA-256 `c0e79f23b7f5fc5707cf0212eca22691814dc61ed346b09dbe5df1ed1ecd21ab`）；`python bootstrap/seed_py/runner.py` 可在无 Rust 环境编译并运行示例；原生种子链 `bootstrap/native_seed/linux-x86_64/ruc` 亦无需 cargo。
   - 说明：六平台原生种子发布仍属后续工作（P4-1）。
