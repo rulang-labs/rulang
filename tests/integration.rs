@@ -4493,6 +4493,7 @@ fn 原生编译器aarch64最小后端() {
     let bytes = fs::read(&out).unwrap();
     assert_eq!(&bytes[..4], &[0x7f, b'E', b'L', b'F']);
     assert_eq!(u16::from_le_bytes(bytes[18..20].try_into().unwrap()), 183, "expected AArch64 ELF");
+    make_executable(&out);
     if Command::new("qemu-aarch64").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
         let run = Command::new("qemu-aarch64").arg(&out).output().unwrap();
         assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
@@ -4528,6 +4529,7 @@ fn 原生编译器aarch64后端子集() {
         assert!(res.status.success(), "{}: {}{}", name, String::from_utf8_lossy(&res.stdout), String::from_utf8_lossy(&res.stderr));
         let bytes = fs::read(&out).unwrap();
         assert_eq!(u16::from_le_bytes(bytes[18..20].try_into().unwrap()), 183, "{}", name);
+        make_executable(&out);
         if have_qemu {
             let run = Command::new("qemu-aarch64").arg(&out).output().unwrap();
             assert!(run.status.success(), "{}: {}", name, String::from_utf8_lossy(&run.stderr));
