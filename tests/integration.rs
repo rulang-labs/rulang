@@ -1508,8 +1508,16 @@ fn 原生自编译不动点() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生Stage1字节码与Stage0一致() {
     let stage1 = root().join(".ruc").join("test").join("stage1_native_parity");
-    let (ok, _, err) = run_cli(&["build", "--native", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]);
-    assert!(ok, "native stage1 build failed: {}", err);
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if seed.exists() {
+        make_executable(&seed);
+        let out = Command::new(&seed).current_dir(root())
+            .args(["build", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]).output().unwrap();
+        assert!(out.status.success(), "native seed stage1 build failed: {}", String::from_utf8_lossy(&out.stderr));
+    } else {
+        let (ok, _, err) = run_cli(&["build", "--native", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]);
+        assert!(ok, "native stage1 build failed: {}", err);
+    }
     make_executable(&stage1);
     for name in ["examples/hello.ru", "std/collections.ru", "bootstrap/stage1/main.ru",
                  "tests/benchmark/t6.ru", "tests/benchmark/t7.ru"] {

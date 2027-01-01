@@ -695,7 +695,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 push(stack, "int");
             } else if container == "any" {
                 // 动态 any 容器：运行时按标签分派（列表/字符串/字节用整数下标，映射用字符串键）。
-                if key_kind != "int" && key_kind != "str" {
+                if key_kind != "int" && key_kind != "str" && key_kind != "any" {
                     panic("dynamic index key must be int or str, got " + key_kind + ", at " + merge_context);
                 }
                 push(stack, "any");
@@ -1400,9 +1400,13 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
             else if op == 21 {
                 let type_stack = normalize_stack(get(reachable, str(pc)));
                 let container = get(type_stack, len(type_stack) - 2);
+                let key_kind = get(type_stack, len(type_stack) - 1);
                 emit_bytes(code, [89, 88]);
                 if is_map_type(container) { add_relocation(relocations, emit_branch(code, [232]), -15); }
-                else if container == "any" { add_relocation(relocations, emit_branch(code, [232]), -94); }
+                else if container == "any" {
+                    if key_kind == "any" { emit_any_key_unbox(code, relocations); }
+                    add_relocation(relocations, emit_branch(code, [232]), -94);
+                }
                 else { add_relocation(relocations, emit_branch(code, [232]), -9); }
                 push(code, 80);
             }
@@ -4797,6 +4801,19 @@ fn emit_any_len(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 139, 2, 195]);
     patch_branch(code, is_map, len(code));
     emit_bytes(code, [72, 139, 2, 72, 209, 232, 195]);
+}
+
+// 动态下标键为 any 盒时先按标签拆箱（int/str 负载），入参 rcx=键盒，结果仍在 rcx。
+fn emit_any_key_unbox(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 139, 17]);                                  // mov rdx, [rcx]（键标签）
+    emit_bytes(code, [72, 131, 250, 0]);                             // cmp rdx, 0（int）
+    let ok_int = emit_branch(code, [15, 132]);                       // je ok
+    emit_bytes(code, [72, 131, 250, 2]);                             // cmp rdx, 2（str）
+    let ok_str = emit_branch(code, [15, 132]);                       // je ok
+    add_relocation(relocations, emit_branch(code, [233]), -2);       // jmp fail
+    patch_branch(code, ok_int, len(code));
+    patch_branch(code, ok_str, len(code));
+    emit_bytes(code, [72, 139, 73, 8]);                              // mov rcx, [rcx+8]（负载）
 }
 
 // dynamic any 的下标读取：入参 rax=容器盒，rcx=下标（列表/字符串/字节为整数，映射为字符串键）；返回 rax=盒元素。

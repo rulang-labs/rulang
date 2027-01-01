@@ -876,3 +876,64 @@ fn main() {{
     assert_eq!(native.stdout, reference.stdout);
     let _ = child2.wait_with_output();
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子支持run与run_bc() {
+    use std::os::unix::fs::PermissionsExt;
+    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.exists() {
+        return;
+    }
+    let _ = fs::set_permissions(&seed, fs::Permissions::from_mode(0o755));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_run");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    let bc = dir.join("input.rubc");
+    fs::write(&src, r#"use std::io;
+fn fib(n: int) -> int {
+    if n <= 1 { return n; }
+    var a = 0;
+    var b = 1;
+    var i = 2;
+    while i <= n {
+        let c = a + b;
+        a = b;
+        b = c;
+        i = i + 1;
+    }
+    return b;
+}
+fn main() {
+    needs { std::io }
+    println(str(fib(10)));
+    let xs = [3, 1, 2];
+    var sum = 0;
+    var i = 0;
+    while i < len(xs) {
+        sum = sum + xs[i];
+        i = i + 1;
+    }
+    println(str(sum));
+    for v in 0..3 { println(str(v)); }
+}
+"#).unwrap();
+    let vm_run = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(vm_run.status.success());
+    let seed_run = Command::new(&seed).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(seed_run.status.success(), "{}", String::from_utf8_lossy(&seed_run.stderr));
+    assert_eq!(seed_run.stdout, vm_run.stdout);
+    assert_eq!(String::from_utf8_lossy(&seed_run.stdout).trim(), "55\n6\n0\n1\n2");
+    let built = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
+    assert!(built.status.success());
+    let vm_bc = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run-bc", bc.to_str().unwrap()]).output().unwrap();
+    assert!(vm_bc.status.success());
+    let seed_bc = Command::new(&seed).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run-bc", bc.to_str().unwrap()]).output().unwrap();
+    assert!(seed_bc.status.success(), "{}", String::from_utf8_lossy(&seed_bc.stderr));
+    assert_eq!(seed_bc.stdout, vm_bc.stdout);
+}

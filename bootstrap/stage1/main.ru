@@ -2370,6 +2370,7 @@ fn fresh_stage1_state(src: str, toks: list) -> map {
         "code": bytes_of(""),
         "slots": 0,
         "scopes": [],
+        "drops": [],
         "globals": {},
         "uses": {},
         "loops": [],
@@ -2457,6 +2458,402 @@ fn bench_directory(dir: str) -> unit {
     println("bench: " + str(len(files)) + " files, " + str(total) + " bytecode bytes, " + str(elapsed) + " ms");
 }
 
+// ─────────────────────── 内嵌字节码解释器（run / run-bc） ───────────────────────
+
+fn read_operand(code: bytes, start: int, count: int) -> int {
+    var value = 0;
+    var scale = 1;
+    var i = 0;
+    while i < count {
+        value = value + get(code, start + i) * scale;
+        scale = scale * 256;
+        i = i + 1;
+    }
+    return value;
+}
+
+fn vm_const_tag(consts: list, index: int) -> int {
+    return get(get(consts, index), "tag");
+}
+
+fn vm_const_int(consts: list, index: int) -> int {
+    return int(get(get(consts, index), "v"));
+}
+
+fn vm_const_bool(consts: list, index: int) -> bool {
+    return get(get(consts, index), "v") == "true";
+}
+
+fn vm_const_str(consts: list, index: int) -> str {
+    return get(get(consts, index), "v");
+}
+
+fn vm_const_bytes(consts: list, index: int) -> bytes {
+    return bytes_of("");
+}
+
+fn vm_func_name(funcs: list, index: int, consts: list) -> str {
+    return get(get(funcs, index), "name");
+}
+
+fn vm_any(v: any) -> any {
+    return v;
+}
+
+fn vm_truthy(v: any) -> bool {
+    let t = type_of(v);
+    if t == "bool" { return v == true; }
+    if t == "int" { return v != 0; }
+    if t == "str" { return len(v) > 0; }
+    if t == "list" { return len(v) > 0; }
+    if t == "map" { return len(v) > 0; }
+    return false;
+}
+
+fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
+    if name == "print" || name == "std::io::print" || name == "println" || name == "std::io::println" {
+        var i = 0;
+        var text = "";
+        while i < argc {
+            let v = get(stack, len(stack) - argc + i);
+            if i > 0 { text = text + " "; }
+            text = text + str(v);
+            i = i + 1;
+        }
+        i = 0;
+        while i < argc { pop(stack); i = i + 1; }
+        if name == "println" || name == "std::io::println" { println(text); }
+        else { print(text); }
+        push(stack, 0);
+    } else if name == "str" || name == "std::core::to_str" {
+        let v = pop(stack);
+        push(stack, str(v));
+    } else if name == "len" || name == "std::str::len" {
+        let v = pop(stack);
+        push(stack, len(v));
+    } else if name == "type_of" || name == "std::core::type_of" {
+        let v = pop(stack);
+        push(stack, type_of(v));
+    } else if name == "assert" || name == "assert::that" || name == "std::assert::that" {
+        let v = pop(stack);
+        if vm_truthy(v) == false { println("assertion failed"); exit(1); }
+        push(stack, 0);
+    } else if name == "assert::eq" || name == "std::assert::eq" {
+        let right = pop(stack);
+        let left = pop(stack);
+        if left != right { println("assertion failed"); exit(1); }
+        push(stack, 0);
+    } else if name == "abs" || name == "std::math::abs" {
+        let v = pop(stack);
+        if v < 0 { push(stack, 0 - v); } else { push(stack, v); }
+    } else if name == "min" || name == "std::math::min" {
+        let y = pop(stack);
+        let x = pop(stack);
+        if x < y { push(stack, x); } else { push(stack, y); }
+    } else if name == "max" || name == "std::math::max" {
+        let y = pop(stack);
+        let x = pop(stack);
+        if x > y { push(stack, x); } else { push(stack, y); }
+    } else if name == "panic" || name == "std::core::panic" {
+        let v = pop(stack);
+        println(str(v));
+        exit(1);
+    } else if name == "exit" || name == "std::io::exit" {
+        exit(1);
+    } else if name == "args" || name == "std::io::args" {
+        push(stack, script_args);
+    } else {
+        println("run: unsupported builtin `" + name + "`");
+        exit(1);
+    }
+}
+
+fn vm_run(program: map, script_args: list) -> any {
+    let consts = get(program, "consts");
+    let funcs = get(program, "funcs");
+    let entry = get(program, "entry");
+    let stack = [];
+    let slots = [];
+    push(stack, vm_any(0));
+    let frames = [];
+    let globals = {};
+    let names = {};
+    var fi = 0;
+    while fi < len(funcs) {
+        set(names, vm_func_name(funcs, fi, consts), fi);
+        fi = fi + 1;
+    }
+    var fid = entry;
+    var pc = 0;
+    var base = 0;
+    let initial_locals = get(get(funcs, entry), "locals");
+    var li = 0;
+    while li < initial_locals { push(slots, vm_any(0)); li = li + 1; }
+    while true {
+        let code = get(get(funcs, fid), "code");
+        let off = pc * 16;
+        let op = get(code, off);
+        let op_a = read_operand(code, off + 2, 2);
+        let op_b = read_operand(code, off + 4, 4);
+        let op_c = read_operand(code, off + 8, 4);
+        if op == 0 { pc = pc + 1; }
+        else if op == 1 {
+            let tag = vm_const_tag(consts, op_b);
+            if tag == 0 { push(stack, vm_const_int(consts, op_b)); }
+            else if tag == 1 { push(stack, vm_const_bool(consts, op_b)); }
+            else if tag == 2 { push(stack, vm_const_str(consts, op_b)); }
+            else { push(stack, vm_const_bytes(consts, op_b)); }
+            pc = pc + 1;
+        }
+        else if op == 2 { push(stack, get(slots, base + op_a)); pc = pc + 1; }
+        else if op == 3 { set(slots, base + op_a, pop(stack)); pc = pc + 1; }
+        else if op == 4 {
+            let name = vm_const_str(consts, op_b);
+            if has(globals, name) { push(stack, get(globals, name)); } else { push(stack, 0); }
+            pc = pc + 1;
+        }
+        else if op == 5 {
+            let name = vm_const_str(consts, op_b);
+            set(globals, name, pop(stack));
+            pc = pc + 1;
+        }
+        else if op == 6 { pop(stack); pc = pc + 1; }
+        else if op == 7 { push(stack, get(stack, len(stack) - 1)); pc = pc + 1; }
+        else if op == 8 {
+            let right = pop(stack);
+            let left = pop(stack);
+            push(stack, left + right);
+            pc = pc + 1;
+        }
+        else if op == 9 {
+            let right = pop(stack);
+            let left = pop(stack);
+            push(stack, left - right);
+            pc = pc + 1;
+        }
+        else if op == 10 {
+            let right = pop(stack);
+            let left = pop(stack);
+            push(stack, left * right);
+            pc = pc + 1;
+        }
+        else if op == 11 {
+            let right = pop(stack);
+            let left = pop(stack);
+            push(stack, left / right);
+            pc = pc + 1;
+        }
+        else if op == 12 {
+            let right = pop(stack);
+            let left = pop(stack);
+            push(stack, left % right);
+            pc = pc + 1;
+        }
+        else if op == 13 {
+            let value = pop(stack);
+            push(stack, 0 - value);
+            pc = pc + 1;
+        }
+        else if op == 14 {
+            let right = pop(stack);
+            let left = pop(stack);
+            push(stack, left == right);
+            pc = pc + 1;
+        }
+        else if op == 15 {
+            let right = pop(stack);
+            let left = pop(stack);
+            push(stack, left != right);
+            pc = pc + 1;
+        }
+        else if op == 16 {
+            let right = pop(stack);
+            let left = pop(stack);
+            push(stack, left < right);
+            pc = pc + 1;
+        }
+        else if op == 17 {
+            let right = pop(stack);
+            let left = pop(stack);
+            push(stack, left <= right);
+            pc = pc + 1;
+        }
+        else if op == 18 {
+            let right = pop(stack);
+            let left = pop(stack);
+            push(stack, left > right);
+            pc = pc + 1;
+        }
+        else if op == 19 {
+            let right = pop(stack);
+            let left = pop(stack);
+            push(stack, left >= right);
+            pc = pc + 1;
+        }
+        else if op == 20 {
+            let value = pop(stack);
+            push(stack, vm_truthy(value) == false);
+            pc = pc + 1;
+        }
+        else if op == 21 {
+            let key = pop(stack);
+            let container = pop(stack);
+            push(stack, container[key]);
+            pc = pc + 1;
+        }
+        else if op == 23 {
+            let value = pop(stack);
+            push(stack, len(value));
+            pc = pc + 1;
+        }
+        else if op == 24 { pc = op_b; }
+        else if op == 25 {
+            let cond = vm_truthy(pop(stack));
+            if cond { pc = pc + 1; } else { pc = op_b; }
+        }
+        else if op == 26 {
+            let cond = vm_truthy(pop(stack));
+            if cond { pc = op_b; } else { pc = pc + 1; }
+        }
+        else if op == 27 {
+            let name = vm_const_str(consts, op_b);
+            if has(names, name) {
+                let target = get(names, name);
+                let new_base = len(slots);
+                let target_locals = get(get(funcs, target), "locals");
+                var k = 0;
+                while k < target_locals { push(slots, 0); k = k + 1; }
+                k = 0;
+                while k < op_c {
+                    set(slots, new_base + k, get(stack, len(stack) - op_c + k));
+                    k = k + 1;
+                }
+                k = 0;
+                while k < op_c { pop(stack); k = k + 1; }
+                push(frames, vm_any([fid, pc + 1, base]));
+                fid = target;
+                base = new_base;
+                pc = 0;
+            } else {
+                vm_builtin(name, op_c, stack, script_args);
+                pc = pc + 1;
+            }
+        }
+        else if op == 28 {
+            let result = pop(stack);
+            if len(frames) == 0 { return result; }
+            while len(slots) > base { pop(slots); }
+            let frame = pop(frames);
+            fid = frame[0];
+            pc = frame[1];
+            base = frame[2];
+            push(stack, result);
+        }
+        else if op == 29 {
+            let items = [];
+            var k = op_c;
+            var temp = [];
+            while k > 0 { k = k - 1; push(temp, pop(stack)); }
+            while len(temp) > 0 { push(items, pop(temp)); }
+            push(stack, items);
+            pc = pc + 1;
+        }
+        else if op == 30 {
+            println("run: map literals are not supported by the interpreter yet");
+            exit(1);
+        }
+        else if op == 31 { push(stack, true); pc = pc + 1; }
+        else if op == 32 { push(stack, false); pc = pc + 1; }
+        else if op == 33 { push(stack, 0); pc = pc + 1; }
+        else if op == 34 {
+            let end = pop(stack);
+            let start = pop(stack);
+            var range = [];
+            var x = start;
+            while x < end { push(range, x); x = x + 1; }
+            push(stack, range);
+            pc = pc + 1;
+        }
+        else if op == 36 { pop(stack); pc = pc + 1; }
+        else if op == 37 || op == 38 || op == 39 { pc = pc + 1; }
+        else {
+            println("run: unsupported opcode " + str(op));
+            exit(1);
+        }
+    }
+    return 0;
+}
+
+// 读取 .rubc 字节流为 {consts, funcs, entry}（RUBC0001）。
+fn bc_u32(data: bytes, pos: int) -> int {
+    return get(data, pos) + get(data, pos + 1) * 256 + get(data, pos + 2) * 65536 + get(data, pos + 3) * 16777216;
+}
+
+fn bc_i64(data: bytes, pos: int) -> int {
+    var value = 0;
+    var scale = 1;
+    var i = 0;
+    while i < 8 {
+        let byte = get(data, pos + i);
+        if i == 7 && byte >= 128 { value = value + (byte - 256) * scale; }
+        else { value = value + byte * scale; }
+        if i < 7 { scale = scale * 256; }
+        i = i + 1;
+    }
+    return value;
+}
+
+fn decode_bytecode(data: bytes) -> map {
+    if len(data) < 8 { println("error: invalid bytecode file"); exit(1); }
+    let consts = [];
+    var pos = 8;
+    let const_count = bc_u32(data, pos);
+    pos = pos + 4;
+    var i = 0;
+    while i < const_count {
+        let tag = get(data, pos);
+        pos = pos + 1;
+        if tag == 0 {
+            push(consts, {"tag": 0, "v": str(bc_i64(data, pos))});
+            pos = pos + 8;
+        } else if tag == 1 {
+            if get(data, pos) == 1 { push(consts, {"tag": 1, "v": "true"}); }
+            else { push(consts, {"tag": 1, "v": "false"}); }
+            pos = pos + 1;
+        } else {
+            let length = bc_u32(data, pos);
+            pos = pos + 4;
+            let text = "";
+            if tag == 2 { text = text_of(slice(data, pos, pos + length)); }
+            push(consts, {"tag": 2, "v": text});
+            pos = pos + length;
+        }
+        i = i + 1;
+    }
+    let funcs = [];
+    let func_count = bc_u32(data, pos);
+    pos = pos + 4;
+    i = 0;
+    while i < func_count {
+        let name_index = bc_u32(data, pos);
+        pos = pos + 4;
+        let params = get(data, pos) + get(data, pos + 1) * 256;
+        pos = pos + 2;
+        let locals = get(data, pos) + get(data, pos + 1) * 256;
+        pos = pos + 2;
+        let instr_count = bc_u32(data, pos);
+        pos = pos + 4;
+        let code = slice(data, pos, pos + instr_count * 16);
+        pos = pos + instr_count * 16;
+        push(funcs, {"name": get(get(consts, name_index), "v"), "params": params, "locals": locals, "code": code});
+        i = i + 1;
+    }
+    let entry = bc_u32(data, pos);
+    pos = pos + 4;
+    let effect_count = bc_u32(data, pos);
+    return {"consts": consts, "funcs": funcs, "entry": entry, "effects": effect_count};
+}
+
 // ─────────────────────────── 程序入口 ───────────────────────────
 
 fn create_project(name: str) -> unit {
@@ -2477,10 +2874,28 @@ fn main() {
     needs { std::io, std::fs, std::time }
     let argv = args();
     if len(argv) == 0 {
-        println("usage: stage1 <build|check|ir|new|self-host|bench> <file.ru> ...");
+        println("usage: stage1 <build|check|ir|new|self-host|bench|run|run-bc> <file.ru> ...");
         exit(1);
     }
     let first = get(argv, 0);
+    if first == "run" || first == "run-bc" {
+        if len(argv) < 2 {
+            println("error: usage: stage1 " + first + " <file>");
+            exit(1);
+        }
+        if first == "run-bc" {
+            let program = decode_bytecode(std::fs::read_bytes(get(argv, 1)));
+            vm_run(program, []);
+            return;
+        }
+        let run_src = read_file(get(argv, 1));
+        let run_toks = tokenize(run_src);
+        let run_st = fresh_stage1_state(run_src, run_toks);
+        compile_program(run_st);
+        let program = {"consts": get(run_st, "consts"), "funcs": get(run_st, "funcs"), "entry": find_entry(run_st)};
+        vm_run(program, []);
+        return;
+    }
     if first == "new" {
         if len(argv) < 2 {
             println("error: usage: stage1 new <project-name>");
