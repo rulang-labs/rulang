@@ -21,7 +21,7 @@
 
 1. ✅ **P9-2 多文件 `mod` 命名空间**（已完成，2027-01-02）：`mod foo;` / `use foo;` / `foo::bar(...)`；
    `use std::collections;` 可用；path 依赖按包名命名空间化。设计见 `docs/模块系统设计.md`。
-2. **P10-1 剩余**：native_compiler CLI 对齐 —— `publish/yank`、`self-update`（`build --interface/--lib/--target`、`serve/remote`、`keygen/sign/verify`、`doc`/`explain`/`targets`/`ar`/`spec`/`bindgen`/`manifest`/`tree`/`why`/`add`/`remove`/`fetch`/`update`/`vendor` 已完成）
+2. **P10-1 剩余**：native_compiler CLI 对齐 —— `self-update`（`build --interface/--lib/--target`、`serve/remote`、`keygen/sign/verify`、`doc`/`explain`/`targets`/`ar`/`spec`/`bindgen`/`manifest`/`tree`/`why`/`add`/`remove`/`fetch`/`update`/`vendor`/`publish`/`yank` 已完成）
 3. **P10-2** 新语义对齐：`.rui` 闭源依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希在 rulang 编译器里重做
 4. **P10-3** 六平台原生种子（windows/macos/linux × x86_64/aarch64）
 5. **P10-4** 测试搬移 + rulang-only CI job（无 cargo/rustc）
@@ -449,7 +449,8 @@
   - 已完成：native_compiler 新增 `std::fs::is_dir` 内建（Stage 0 `stdlib.rs` 同步：VM 实现 + `builtin_arities`；native_compiler 侧：类型检查、`builtin_ret_type`、x64 运行期入口 `emit_is_dir`（openat O_DIRECTORY）、VM 解释器分支；内嵌 `spec` 数据同步重生成）；并在其上实现 `manifest [--json] <dir|ru.toml>`、`tree [dir]`、`why <package> [dir]`（ru.toml 子集解析、path 依赖递归解析、内容校验和 `sha256:<hex>`、依赖图 BFS），输出与 Stage 0 逐字节一致。测试 `原生种子支持manifest_tree_why`；native 种子重建 `703a5ba7…`。
   - 已完成：native_compiler 实现 `add` / `remove`（改 `[dependencies]` 依赖行并重写 `ru.lock`），Stage 0 同步新增 `--json`（`add --json` 输出 `{"name":…, "entry":…}`，`remove --json` 输出 `{"name":…}`）；输出、`ru.toml` 与 `ru.lock` 均与 Stage 0 逐字节一致。测试 `原生种子支持add_remove`；native 种子重建 `45a9db99…`。
   - 已完成：native_compiler 实现 `fetch` / `update` / `vendor`（含 `--json`）；Stage 0 同步新增 `--json`（`fetch` → `{"fetched":N,"cache_bytes":X}`、`update` → `{"updated":…}`、`vendor` → `{"vendored":N,"dir":…}`）；`vendor` 用 rulang 递归复制（原生种子 mkdir 不建父目录，先补 vendor 目录）。测试 `原生种子支持fetch_update_vendor`；native 种子重建 `f0ed48df…`。
-  - 待做：其余 CLI 子命令（`publish/yank`、`self-update`）。
+  - 已完成：native_compiler 实现 `publish` / `yank`（本地注册表）：`mf_checksum_bytes` 复用内容校验和、`key_seed_from_file`/`ed_sign`/`ed_public_key` 生成签名、`mf_index_path`/`mf_read_index`/`mf_write_index`（版本号排序）读写 `index/<name>.idx`、`mf_copy_pkg` 复制到 `store/<sha256>/`；输出、index 与 store 与 Stage 0 逐字节一致。测试 `原生种子支持publish_yank`；native 种子重建 `5bdae5b2…`。
+  - 待做：其余 CLI 子命令（`self-update`）。
   - 验收：同一组命令在 `ruc`（Rust）与 `bootstrap/native_compiler`（rulang）下参数、退出码、输出一致；用 `tests/self_elf.rs` 风格差分测试逐条覆盖。
 - [ ] **P10-2** 新语义对齐：`#[export]`、`.rui` 接口契约、闭源库依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希、ed25519 签名/验签全部在 rulang 编译器里实现。
   - 验收：闭源库端到端用例在 rulang 编译器下同样通过（`closure_e2e` 差分）。

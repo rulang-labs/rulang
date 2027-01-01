@@ -13053,23 +13053,7 @@ fn mf_collect_files(dir: str, out: list) -> unit {
 
 /// 包内容哈希：按相对路径排序后依次哈希 `路径\0<len:u64 LE><内容>`。
 fn mf_checksum(dir: str) -> str {
-    let files = [];
-    mf_collect_files(dir, files);
-    let buf = bytes_of("");
-    var i = 0;
-    while i < len(files) {
-        let full = str(get(files, i));
-        let rel = slice(full, len(dir) + 1, len(full));
-        let data = std::fs::read_bytes(full);
-        append_bytes(buf, bytes_of(rel));
-        push(buf, 0);
-        var n = len(data);
-        var k = 0;
-        while k < 8 { push(buf, n % 256); n = n / 256; k = k + 1; }
-        append_bytes(buf, data);
-        i = i + 1;
-    }
-    return hex_of(sha256_bytes(buf));
+    return hex_of(mf_checksum_bytes(dir));
 }
 
 fn mf_dirname(path: str) -> str {
@@ -13623,6 +13607,242 @@ fn cmd_vendor(argv: list) -> unit {
     }
 }
 
+// ── `ruc publish` / `ruc yank`：本地注册表 index 读写与签名 ──
+
+fn mf_checksum_bytes(dir: str) -> bytes {
+    let files = [];
+    mf_collect_files(dir, files);
+    let buf = bytes_of("");
+    var i = 0;
+    while i < len(files) {
+        let full = str(get(files, i));
+        let rel = slice(full, len(dir) + 1, len(full));
+        let data = std::fs::read_bytes(full);
+        append_bytes(buf, bytes_of(rel));
+        push(buf, 0);
+        var n = len(data);
+        var k = 0;
+        while k < 8 { push(buf, n % 256); n = n / 256; k = k + 1; }
+        append_bytes(buf, data);
+        i = i + 1;
+    }
+    return sha256_bytes(buf);
+}
+
+fn mf_index_path(reg: str, name: str) -> str {
+    return reg + "/index/" + name + ".idx";
+}
+
+fn mf_read_index(reg: str, name: str) -> list {
+    let path = mf_index_path(reg, name);
+    let out = [];
+    if !std::fs::exists(path) { return out; }
+    let text = read_file(path);
+    let lines = split(text, "\n");
+    var i = 0;
+    while i < len(lines) {
+        let line = str(get(lines, i));
+        i = i + 1;
+        if trim(line) == "" { continue; }
+        let f = split(line, "\t");
+        if len(f) < 6 { continue; }
+        var deps = "";
+        if len(f) >= 7 { deps = str(get(f, 6)); }
+        push(out, {"version": str(get(f, 0)), "sha256": str(get(f, 1)),
+            "yanked": str(get(f, 2)) == "1", "email": str(get(f, 3)),
+            "pubkey": str(get(f, 4)), "sig": str(get(f, 5)), "deps": deps});
+    }
+    return out;
+}
+
+fn mf_ver_cmp(a: str, b: str) -> int {
+    let pa = split(a, ".");
+    let pb = split(b, ".");
+    var i = 0;
+    while i < 3 {
+        var x = 0;
+        var y = 0;
+        if i < len(pa) { x = int(str(get(pa, i))); }
+        if i < len(pb) { y = int(str(get(pb, i))); }
+        if x < y { return -1; }
+        if x > y { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn mf_write_index(reg: str, name: str, entries: list) -> unit {
+    // 按版本号排序（主/次/修订）
+    let out = [];
+    var i = 0;
+    while i < len(entries) {
+        let e = get(entries, i);
+        i = i + 1;
+        var j = len(out);
+        push(out, e);
+        while j > 0 && mf_ver_cmp(str(get(e, "version")), str(get(get(out, j - 1), "version"))) < 0 {
+            set(out, j, get(out, j - 1));
+            j = j - 1;
+        }
+        set(out, j, e);
+    }
+    var text = "";
+    var k = 0;
+    while k < len(out) {
+        let e = get(out, k);
+        k = k + 1;
+        var yanked = "0";
+        if get(e, "yanked") { yanked = "1"; }
+        text = text + str(get(e, "version")) + "\t" + str(get(e, "sha256")) + "\t" + yanked
+            + "\t" + str(get(e, "email")) + "\t" + str(get(e, "pubkey")) + "\t" + str(get(e, "sig"))
+            + "\t" + str(get(e, "deps")) + "\n";
+    }
+    if !std::fs::exists(reg + "/index") { std::fs::mkdir(reg + "/index"); }
+    write_file(mf_index_path(reg, name), text);
+}
+
+fn mf_copy_pkg(src: str, dst: str) -> unit {
+    let entries = std::fs::list_dir(src);
+    var i = 0;
+    while i < len(entries) {
+        let name = str(get(entries, i));
+        i = i + 1;
+        if name == ".git" || name == "target" || name == ".ruc" || name == "ru.lock" { continue; }
+        let from = src + "/" + name;
+        let to = dst + "/" + name;
+        if std::fs::is_dir(from) {
+            if !std::fs::exists(to) { std::fs::mkdir(to); }
+            mf_copy_pkg(from, to);
+        } else {
+            std::fs::write_bytes(to, std::fs::read_bytes(from));
+        }
+    }
+}
+
+fn mf_key_email(path: str) -> str {
+    let text = read_file(path);
+    let lines = split(text, "\n");
+    var i = 0;
+    while i < len(lines) {
+        let line = trim(str(get(lines, i)));
+        i = i + 1;
+        let v = kv_quoted(line, "email");
+        if v != "" { return v; }
+    }
+    return "";
+}
+
+fn cmd_publish(argv: list) -> unit {
+    needs { std::io, std::fs }
+    var dir = ".";
+    var registry = "";
+    var key = "";
+    var i = 1;
+    while i < len(argv) {
+        let a = str(get(argv, i));
+        if a == "--registry" { i = i + 1; registry = str(get(argv, i)); }
+        else if a == "--key" { i = i + 1; key = str(get(argv, i)); }
+        else if starts_with(a, "-") {
+            println("error: unknown publish option `" + a + "`");
+            exit(1);
+        } else { dir = a; }
+        i = i + 1;
+    }
+    if registry == "" {
+        println("error: publish requires --registry <directory>");
+        exit(1);
+    }
+    if key == "" {
+        println("error: publish requires --key <keyfile>");
+        exit(1);
+    }
+    let root = mf_load(dir + "/ru.toml");
+    let name = str(get(root, "name"));
+    let version = str(get(root, "version"));
+    let ck = mf_checksum_bytes(dir);
+    let ck_hex = hex_of(ck);
+    let seed = key_seed_from_file(key);
+    let pk = ed_public_key(seed);
+    let sig = ed_sign(seed, ck);
+    let store_dest = registry + "/store/" + ck_hex;
+    if !std::fs::exists(store_dest) {
+        if !std::fs::exists(registry + "/store") { std::fs::mkdir(registry + "/store"); }
+        std::fs::mkdir(store_dest);
+        mf_copy_pkg(dir, store_dest);
+    }
+    let entries = mf_read_index(registry, name);
+    let kept = [];
+    var k = 0;
+    while k < len(entries) {
+        let e = get(entries, k);
+        k = k + 1;
+        if str(get(e, "version")) != version { push(kept, e); }
+    }
+    var deps = "";
+    let dd = mf_sort_deps(get(root, "deps"));
+    var di = 0;
+    while di < len(dd) {
+        let d = get(dd, di);
+        di = di + 1;
+        if str(get(d, "kind")) == "registry" {
+            if deps != "" { deps = deps + ","; }
+            deps = deps + str(get(d, "name")) + "=" + str(get(d, "version"));
+        }
+    }
+    push(kept, {"version": version, "sha256": ck_hex, "yanked": false,
+        "email": mf_key_email(key), "pubkey": hex_of(pk), "sig": hex_of(sig), "deps": deps});
+    mf_write_index(registry, name, kept);
+    println("published " + name + " " + version + " sha256:" + ck_hex);
+}
+
+fn cmd_yank(argv: list) -> unit {
+    needs { std::io, std::fs }
+    var spec = "";
+    var registry = "";
+    var i = 1;
+    while i < len(argv) {
+        let a = str(get(argv, i));
+        if a == "--registry" { i = i + 1; registry = str(get(argv, i)); }
+        else if starts_with(a, "-") {
+            println("error: unknown yank option `" + a + "`");
+            exit(1);
+        } else { spec = a; }
+        i = i + 1;
+    }
+    if spec == "" {
+        println("error: yank requires <name>@<version>");
+        exit(1);
+    }
+    if registry == "" {
+        println("error: yank requires --registry <directory>");
+        exit(1);
+    }
+    let at = find(spec, "@");
+    if at < 0 {
+        println("error: expected <name>@<version>");
+        exit(1);
+    }
+    let name = slice(spec, 0, at);
+    let version = slice(spec, at + 1, len(spec));
+    let entries = mf_read_index(registry, name);
+    var found = false;
+    var i2 = 0;
+    while i2 < len(entries) {
+        let e = get(entries, i2);
+        if str(get(e, "version")) == version {
+            set(e, "yanked", true);
+            found = true;
+        }
+        i2 = i2 + 1;
+    }
+    if !found {
+        println("error: `" + name + "` version `" + version + "` not found in registry");
+        exit(1);
+    }
+    mf_write_index(registry, name, entries);
+    println("yanked " + name + "@" + version);
+}
+
 fn default_native_out_path(in_path: str) -> str {
     var i = len(in_path);
     while i > 0 {
@@ -13735,6 +13955,8 @@ fn usage() -> unit {
     println("       ruc fetch [--json] [dir]");
     println("       ruc update [--json] [dir]");
     println("       ruc vendor [--json] [dir]");
+    println("       ruc publish [dir] --registry <dir> --key <keyfile>");
+    println("       ruc yank <name>@<version> --registry <dir>");
 }
 
 fn create_project(name: str) -> unit {
@@ -14845,6 +15067,8 @@ fn main() {
         if cmd0 == "fetch" { cmd_fetch(argv); return; }
         if cmd0 == "update" { cmd_update(argv); return; }
         if cmd0 == "vendor" { cmd_vendor(argv); return; }
+        if cmd0 == "publish" { cmd_publish(argv); return; }
+        if cmd0 == "yank" { cmd_yank(argv); return; }
     }
     let opts = parse_native_args(argv);
     let mode: str = get(opts, "mode");

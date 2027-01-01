@@ -5578,6 +5578,57 @@ fn main() {
 }
 
 #[test]
+fn 原生种子支持publish_yank() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let base = root().join(".ruc").join("test").join("publish_yank");
+    let pkg = base.join("pkg");
+    let reg_a = base.join("reg_a");
+    let reg_b = base.join("reg_b");
+    for d in [&pkg, &reg_a, &reg_b] {
+        let _ = fs::remove_dir_all(d);
+    }
+    fs::create_dir_all(&pkg).unwrap();
+    fs::create_dir_all(&reg_a).unwrap();
+    fs::create_dir_all(&reg_b).unwrap();
+    fs::write(pkg.join("ru.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::write(pkg.join("lib.ru"), "pub fn add(a: int, b: int) -> int { return a + b; }\n").unwrap();
+    let key = base.join("pub.key");
+    let (ok, o, e) = run_cli(&["keygen", "--email", "t@example.com", "-o", key.to_str().unwrap()]);
+    assert!(ok, "keygen failed: {}{}", o, e);
+
+    let args_a = vec!["publish".to_string(), pkg.to_str().unwrap().to_string(),
+        "--registry".to_string(), reg_a.to_str().unwrap().to_string(),
+        "--key".to_string(), key.to_str().unwrap().to_string()];
+    let args_b = vec!["publish".to_string(), pkg.to_str().unwrap().to_string(),
+        "--registry".to_string(), reg_b.to_str().unwrap().to_string(),
+        "--key".to_string(), key.to_str().unwrap().to_string()];
+    let out_a = Command::new(bin()).current_dir(root()).args(&args_a).output().unwrap();
+    let out_b = Command::new(&seed).current_dir(root()).args(&args_b).output().unwrap();
+    assert!(out_a.status.success() && out_b.status.success(), "publish failed: {} / {}",
+        String::from_utf8_lossy(&out_a.stderr), String::from_utf8_lossy(&out_b.stderr));
+    assert_eq!(String::from_utf8_lossy(&out_a.stdout), String::from_utf8_lossy(&out_b.stdout));
+    assert_eq!(fs::read_to_string(reg_a.join("index").join("demo.idx")).unwrap(),
+        fs::read_to_string(reg_b.join("index").join("demo.idx")).unwrap(), "index mismatch after publish");
+    let checksum = fs::read_to_string(reg_a.join("index").join("demo.idx")).unwrap();
+    let sha = checksum.split('\t').nth(1).unwrap().to_string();
+    assert_eq!(fs::read_to_string(reg_a.join("store").join(&sha).join("lib.ru")).unwrap(),
+        fs::read_to_string(reg_b.join("store").join(&sha).join("lib.ru")).unwrap(), "store mismatch");
+
+    let yargs_a = vec!["yank".to_string(), "demo@0.1.0".to_string(),
+        "--registry".to_string(), reg_a.to_str().unwrap().to_string()];
+    let yargs_b = vec!["yank".to_string(), "demo@0.1.0".to_string(),
+        "--registry".to_string(), reg_b.to_str().unwrap().to_string()];
+    let out_a = Command::new(bin()).current_dir(root()).args(&yargs_a).output().unwrap();
+    let out_b = Command::new(&seed).current_dir(root()).args(&yargs_b).output().unwrap();
+    assert!(out_a.status.success() && out_b.status.success(), "yank failed: {} / {}",
+        String::from_utf8_lossy(&out_a.stderr), String::from_utf8_lossy(&out_b.stderr));
+    assert_eq!(String::from_utf8_lossy(&out_a.stdout), String::from_utf8_lossy(&out_b.stdout));
+    assert_eq!(fs::read_to_string(reg_a.join("index").join("demo.idx")).unwrap(),
+        fs::read_to_string(reg_b.join("index").join("demo.idx")).unwrap(), "index mismatch after yank");
+}
+
+#[test]
 fn 原生种子支持fetch_update_vendor() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
