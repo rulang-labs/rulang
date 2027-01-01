@@ -131,6 +131,8 @@
   - 已完成（部分）：`std::net::tcp_serve`——`socket`/`setsockopt(SO_REUSEADDR)`/`bind`/`listen`/`accept`/`read`/`write` 循环，按行读取请求并 stripping 空白，按函数名动态分派调用 handler，写回响应，`max_requests` 计数；x64 后端补齐未调用函数的签名预推断；测试 `自托管整数后端支持tcp_serve`；重建原生种子（SHA-256 `5734bf95…`）。
   - 已完成（部分）：`type_of(x) == "kind"` 作用域类型窄化——两个后端在分析阶段识别紧邻条件跳转的守卫模式，把 `if` 真分支的槽位类型收窄（`int`/`bool`/`str`/`bytes`/`list:any`/`map:any`），代码生成在窄化区间内的变量读取处直接解箱；区间内对槽位重新赋值时放弃窄化以保证安全；`native_x64` 补齐函数返回 `any` 时的返回值装箱；测试 `自托管整数后端支持any类型守卫窄化`；重建原生种子（SHA-256 `58640f1c…`）。
   - 已完成（部分）：修复 `list_dir` 排序插入位置写错槽位（写入 `a[i]` 而非 `a[j]`）导致未按字节序排列的问题，两个后端同步修正；`自托管整数后端支持list_dir` 在任意目录遍历顺序下稳定通过。
+  - 已完成（部分）：`for` 迭代动态 `any`——两个后端支持 OP_LEN/OP_INDEX 落在 `any` 容器上（新增 `any_index` 运行时助手，按标签分派列表下标；`len` 调用 `any_len`）；动态算术/比较按需为具体类型操作数装箱（`emit_box_any_operands`）；动态结果写入具体类型槽位时按标签拆箱；`native_x64` 补齐 `merge_types` 的 `any` 吸收与 `assert` 别名；`examples/app_json_stats.ru` 可原生编译运行（`sum = 10`）；测试 `自托管整数后端支持any迭代`；重建原生种子（SHA-256 `9dfd90e4…`）。
+  - 已完成（部分）：`native_compiler` 新增 `bench <directory>` 子命令（逐文件编译并统计字节码字节数与耗时），原生种子可直接 `ruc bench examples`。
   - 待做：native_x64 其余 std 同步（`json`、`list_dir`、`net` 等）；native_compiler 后端的 extern 调用代码生成（GOT/动态链接）。
 - [ ] **P3-2 std 覆盖**：动态 any、任务/通道、json/hash/encoding/time/env/fs 与诊断文本全部对齐 Stage 0。
   - 已完成：`native_compiler` 后端支持 `std::mmio`（read8/16/32/64、write8/16/32/64、barrier），重建原生种子；测试 `原生编译器支持mmio`。
@@ -146,6 +148,7 @@
 - [ ] **P3-3 CLI 对齐**：`build/check/ir/run/run-bc/test/new/self-host/bench/serve/remote`。
   - 已完成：Stage 1 支持 `build/check/ir/new/self-host`。
   - 已完成：Stage 1 新增 `bench <directory>`（`bootstrap/stage1/main.ru` 抽出 `fresh_stage1_state`/`serialize_bytecode`/`bench_directory`，对目录内的 `.ru` 文件逐个编译并统计字节码字节数与耗时）；种子 `bootstrap/seed_py/stage1.rubc` 重建（SHA-256 `d8f83202…`），`ruc self-host` 不动点通过；测试 `Stage1支持bench子命令`。
+  - 已完成：`native_compiler` 同步 `bench <directory>`（同样的字节码基准），原生种子支持 `bench`。
   - 已回退（为恢复 CI）：`bench`（依赖 `std::fs::list_dir`，native_x64 未支持）、`serve/remote`（依赖 `std::net::*`，原生后端拒绝）、`run/run-bc/test`（内嵌 VM 动态 `any` 超出 native_x64 静态分析）。
   - 待做：先让 native_x64/native 后端支持这些内建与动态类型，再把 Stage 1 的 `run/run-bc/test/bench/serve/remote` 加回来。
   - 种子：`bootstrap/seed_py/stage1.rubc` 221793 字节，SHA-256 `c0e79f23…`。

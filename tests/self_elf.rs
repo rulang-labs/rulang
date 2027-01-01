@@ -526,6 +526,55 @@ fn main() {
 }
 
 #[test]
+fn 自托管整数后端支持any迭代() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_anyfor");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    let bc = dir.join("input.rubc");
+    let elf = dir.join("out.elf");
+    fs::write(&src, r#"use std::io;
+use std::json;
+
+// 参数声明为 list，但调用点传入动态值，循环需要运行时按标签分派。
+fn total(nums: list) -> int {
+    var sum = 0;
+    for n in nums { sum = sum + n; }
+    return sum;
+}
+
+fn joined(words: list) -> str {
+    var text = "";
+    for w in words { text = text + w; }
+    return text;
+}
+
+fn main() {
+    needs { std::io, std::json }
+    println(str(total(json::parse("[1, 2, 3, 4]"))));
+    println(joined(json::parse("[\"a\", \"b\", \"c\"]")));
+    println(str(total(json::parse("[]"))));
+}
+"#).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "bootstrap/native_x64/main.ru", "--", bc.to_str().unwrap(), elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&elf, fs::Permissions::from_mode(0o755)).unwrap();
+        let native = Command::new(&elf).output().unwrap();
+        let reference = Command::new(env!("CARGO_BIN_EXE_ruc"))
+            .args(["run-bc", bc.to_str().unwrap()]).output().unwrap();
+        assert!(native.status.success());
+        assert_eq!(native.stdout, reference.stdout);
+        assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "10\nabc\n0");
+    }
+}
+
+#[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 自托管整数后端支持网络() {
     use std::io::{Read, Write};

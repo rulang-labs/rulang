@@ -1549,7 +1549,7 @@ fn compile_stmt(st: map) -> unit {
         let vname = expect_ident(st);
         expect_kw(st, "in");
         let it_ty = compile_range(st);
-        if it_ty != "" && it_ty != "list" && it_ty != "str" && it_ty != "bytes" && it_ty != "map" && !is_array_type(it_ty) {
+        if it_ty != "" && it_ty != "list" && it_ty != "str" && it_ty != "bytes" && it_ty != "map" && it_ty != "any" && !is_array_type(it_ty) {
             add_diag(st, at, "`for` can only iterate over list/str/bytes/map, got `" + it_ty + "`");
         }
         let iter_slot = declare_local(st, "$iter");
@@ -3087,6 +3087,10 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if container == "bytes" {
                 merge_types(key_kind, "int");
                 push(stack, "int");
+            } else if container == "any" {
+                // 动态 any 容器：运行时按标签分派，结果仍是动态值。
+                merge_types(key_kind, "int");
+                push(stack, "any");
             } else {
                 merge_types(key_kind, "int");
                 push(stack, read_list_type(container, key_original, consts));
@@ -3117,7 +3121,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
         }
         else if op == 23 {
             let kind = take_type(stack, "any");
-            if !is_list_type(kind) && !is_map_type(kind) && kind != "str" && kind != "bytes" && !starts_with(kind, "@") { panic("len does not support " + kind + ", at " + merge_context); }
+            if !is_list_type(kind) && !is_map_type(kind) && kind != "str" && kind != "bytes" && kind != "any" && !starts_with(kind, "@") { panic("len does not support " + kind + ", at " + merge_context); }
             push(stack, "int");
         }
         else if op == 24 {
@@ -3375,7 +3379,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 let kind = take_type(stack, "any");
                 if kind != "int" && kind != "str" && kind != "bool" && kind != "any" { panic("print/println does not support this type"); }
                 push(stack, "unit");
-            } else if name == "std::assert::that" {
+            } else if name == "std::assert::that" || name == "assert" {
                 if c != 1 { panic("assert::that expects one argument"); }
                 take_type(stack, "bool");
                 push(stack, "unit");
@@ -3798,6 +3802,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
     let index_table = get(program, "index");
     let reachable = get(get(get(signatures, str(id)), "analysis"), "state");
     let narrowing = get(get(get(signatures, str(id)), "analysis"), "narrow");
+    let slot_types = get(get(get(signatures, str(id)), "analysis"), "slot_type");
     let locals = get(f, "locals");
     let params = get(f, "params");
     emit_bytes(code, [85, 72, 137, 229, 72, 129, 236]); // push rbp，建立栈帧
@@ -3847,7 +3852,17 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 push(code, 80);
             }
             else if op == 3 {
+                let store_stack = normalize_stack(get(reachable, str(pc)));
+                let store_kind = get(store_stack, len(store_stack) - 1);
+                let slot_kind = get(slot_types, str(a));
                 push(code, 88);
+                if store_kind == "any" && slot_kind != "any" {
+                    // 动态值写入具体类型槽位：按标签拆箱，标签不符走统一失败出口。
+                    emit_bytes(code, [72, 129, 56]);
+                    write_integer(code, any_tag_for(slot_kind), 4);
+                    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+                    emit_bytes(code, [72, 139, 64, 8]);
+                }
                 slot_address(code, [72, 137, 133], -8 * (a + 1));
             }
             else if op == 4 || op == 5 {
@@ -3868,6 +3883,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 let container = get(type_stack, len(type_stack) - 2);
                 emit_bytes(code, [89, 88]);
                 if is_map_type(container) { add_relocation(relocations, emit_branch(code, [232]), -15); }
+                else if container == "any" { add_relocation(relocations, emit_branch(code, [232]), -99); }
                 else { add_relocation(relocations, emit_branch(code, [232]), -9); }
                 push(code, 80);
             }
@@ -3899,6 +3915,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 push(code, 88);
                 if is_map_type(kind) { emit_bytes(code, [72, 139, 0, 72, 209, 232]); }
                 else if is_list_type(kind) || kind == "bytes" { emit_bytes(code, [72, 139, 0]); }
+                else if kind == "any" { add_relocation(relocations, emit_branch(code, [232]), -75); }
                 else { add_relocation(relocations, emit_branch(code, [232]), -6); }
                 push(code, 80);
             }
@@ -3949,7 +3966,9 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 push(code, 80);
             }
             else if op == 8 && (get(normalize_stack(get(reachable, str(pc))), len(normalize_stack(get(reachable, str(pc)))) - 1) == "str"
-                || get(normalize_stack(get(reachable, str(pc))), len(normalize_stack(get(reachable, str(pc)))) - 2) == "str") {
+                || get(normalize_stack(get(reachable, str(pc))), len(normalize_stack(get(reachable, str(pc)))) - 2) == "str")
+                && get(normalize_stack(get(reachable, str(pc))), len(normalize_stack(get(reachable, str(pc)))) - 1) != "any"
+                && get(normalize_stack(get(reachable, str(pc))), len(normalize_stack(get(reachable, str(pc)))) - 2) != "any" {
                 let type_stack = normalize_stack(get(reachable, str(pc)));
                 let right_kind = base_type(get(type_stack, len(type_stack) - 1));
                 let left_kind = base_type(get(type_stack, len(type_stack) - 2));
@@ -3975,6 +3994,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 let rhs_kind = get(type_stack, len(type_stack) - 1);
                 emit_bytes(code, [89, 88]); // pop rcx，pop rax
                 if lhs_kind == "any" || rhs_kind == "any" {
+                    emit_box_any_operands(code, relocations, lhs_kind, rhs_kind, -72);
                     var target = -89;
                     if op == 9 { target = -90; }
                     else if op == 10 { target = -91; }
@@ -4015,6 +4035,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 if op == 19 { cc = 157; }
                 if lhs_kind == "any" || rhs_kind == "any" {
                     emit_bytes(code, [89, 88]);
+                    emit_box_any_operands(code, relocations, lhs_kind, rhs_kind, -72);
                     add_relocation(relocations, emit_branch(code, [232]), -94);
                     emit_bytes(code, [72, 131, 248, 0]); // cmp rax, 0
                     emit_bytes(code, [15, cc, 192, 15, 182, 192, 80]);
@@ -4360,7 +4381,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                         add_relocation(relocations, emit_branch(code, [232]), -55);
                     } else { add_relocation(relocations, emit_branch(code, [232]), -54); }
                     push(code, 80);
-                } else if name == "std::assert::that" {
+                } else if name == "std::assert::that" || name == "assert" {
                     emit_bytes(code, [88, 72, 133, 192]);
                     add_relocation(relocations, emit_branch(code, [15, 132]), -2);
                     emit_bytes(code, [49, 192, 80]);
@@ -6217,7 +6238,39 @@ fn emit_any_len(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 139, 2, 72, 209, 232, 195]);               // mov rax,[rdx]; shr rax,1; ret
 }
 
+// dynamic any 的下标读取：入参 rax=容器盒，rcx=整数下标；返回 rax=元素盒。
+fn emit_any_index(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 139, 16]);                                 // rdx = 标签
+    emit_bytes(code, [72, 131, 250, 4]);                             // cmp rdx, 4（list）
+    let not_list = emit_branch(code, [15, 133]);                     // jne not_list
+    emit_bytes(code, [72, 139, 64, 8]);                              // rax = 列表指针
+    add_relocation(relocations, emit_branch(code, [232]), -9);       // list_get(rax, rcx)
+    emit_bytes(code, [195]);                                         // ret
+    patch_branch(code, not_list, len(code));
+    add_relocation(relocations, emit_branch(code, [233]), -2);       // jmp fail
+}
+
 // 动态 any 算术：入参 rax=左盒，rcx=右盒，返回 rax=结果盒。
+// 把动态运算里的具体类型操作数装箱成 any 盒：入参 rax=左值，rcx=右值。
+fn emit_box_any_operands(code: bytes, relocations: list, lhs_kind: str, rhs_kind: str, box_target: int) -> unit {
+    if lhs_kind != "any" {
+        emit_bytes(code, [81]);                                      // push rcx（右值）
+        emit_bytes(code, [185]);                                     // mov ecx, 标签
+        write_integer(code, any_tag_for(lhs_kind), 4);
+        add_relocation(relocations, emit_branch(code, [232]), box_target);
+        emit_bytes(code, [89]);                                      // pop rcx
+    }
+    if rhs_kind != "any" {
+        emit_bytes(code, [80]);                                      // push rax（左盒）
+        emit_bytes(code, [72, 137, 200]);                            // mov rax, rcx
+        emit_bytes(code, [185]);
+        write_integer(code, any_tag_for(rhs_kind), 4);
+        add_relocation(relocations, emit_branch(code, [232]), box_target);
+        emit_bytes(code, [72, 137, 193]);                            // mov rcx, rax
+        emit_bytes(code, [88]);                                      // pop rax
+    }
+}
+
 // op: 8=加 9=减 10=乘 11=除 12=取模；加号支持字符串拼接。
 fn emit_any_arith(code: bytes, relocations: list, op: int) -> unit {
     emit_bytes(code, [72, 131, 56, 0]);              // cmp qword [rax], 0
@@ -8754,6 +8807,8 @@ fn nx_compile_program(program: map) -> bytes {
     emit_any_type_of(code, relocations);
     let any_len_entry = len(code);
     emit_any_len(code, relocations);
+    let any_index_entry = len(code);
+    emit_any_index(code, relocations);
     let any_add_entry = len(code);
     emit_any_arith(code, relocations, 8);
     let any_sub_entry = len(code);
@@ -8868,6 +8923,7 @@ fn nx_compile_program(program: map) -> bytes {
         else if target == -96 { offset = http_get_entry; }
         else if target == -97 { offset = http_post_entry; }
         else if target == -98 { offset = tcp_serve_entry; }
+        else if target == -99 { offset = any_index_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
@@ -8972,6 +9028,7 @@ fn usage() -> unit {
     println("       ruc check <file.ru>");
     println("       ruc ir <file.ru> --symbols | --json");
     println("       ruc new <project-name>");
+    println("       ruc bench <directory>");
     println("       ruc self-host [source.ru] [-o out.elf]");
 }
 
@@ -9026,7 +9083,7 @@ fn parse_native_args(argv: list) -> map {
     var ir_json = false;
     var ir_symbols = false;
     var ai = 1;
-    if first == "build" || first == "check" || first == "ir" || first == "new" {
+    if first == "build" || first == "check" || first == "ir" || first == "new" || first == "bench" {
         mode = first;
         if len(argv) < 2 {
             println("error: missing input file");
@@ -9069,8 +9126,41 @@ fn parse_native_args(argv: list) -> map {
         "ir_json": ir_json, "ir_symbols": ir_symbols};
 }
 
+// 编译目录下所有 .ru 文件并统计字节码大小与耗时（不递归子目录）。
+// 只做前端与字节码生成，不进入原生映像阶段，避免个别样例的后端限制中断整批基准。
+fn bench_directory(dir: str) -> unit {
+    needs { std::io, std::fs, std::time }
+    let entries = std::fs::list_dir(dir);
+    let files = [];
+    var i = 0;
+    while i < len(entries) {
+        let name = get(entries, i);
+        if ends_with(name, ".ru") { push(files, dir + "/" + name); }
+        i = i + 1;
+    }
+    if len(files) == 0 {
+        println("error: no .ru files found in directory `" + dir + "`");
+        exit(1);
+    }
+    let start = std::time::now_ms();
+    var total = 0;
+    i = 0;
+    while i < len(files) {
+        let path = get(files, i);
+        let src = read_file(path);
+        let toks = tokenize(src);
+        let st = make_stage_state(src, toks);
+        compile_program(st);
+        let bc = serialize_bytecode(st);
+        total = total + len(bc);
+        i = i + 1;
+    }
+    let elapsed = std::time::now_ms() - start;
+    println("bench: " + str(len(files)) + " files, " + str(total) + " bytecode bytes, " + str(elapsed) + " ms");
+}
+
 fn main() {
-    needs { std::io, std::fs }
+    needs { std::io, std::fs, std::time }
     let opts = parse_native_args(args());
     let mode: str = get(opts, "mode");
     if mode == "help" {
@@ -9080,6 +9170,10 @@ fn main() {
     let in_path: str = get(opts, "in_path");
     if mode == "new" {
         create_project(in_path);
+        return;
+    }
+    if mode == "bench" {
+        bench_directory(in_path);
         return;
     }
     let src = read_file(in_path);

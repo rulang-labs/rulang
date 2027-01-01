@@ -254,6 +254,8 @@ fn merge_types(left: str, right: str) -> str {
     let b = base_type(right);
     if a == "" { return b; }
     if b == "" { return a; }
+    if a == "any" { return b; }
+    if b == "any" { return a; }
     if a == b { return a; }
     if starts_with(a, "@") {
         set(list_binding, slice(a, 1, len(a)), b);
@@ -691,6 +693,10 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
             } else if container == "bytes" {
                 merge_types(key_kind, "int");
                 push(stack, "int");
+            } else if container == "any" {
+                // 动态 any 容器：运行时按标签分派，结果仍是动态值。
+                merge_types(key_kind, "int");
+                push(stack, "any");
             } else {
                 merge_types(key_kind, "int");
                 push(stack, read_list_type(container, key_original, consts));
@@ -721,7 +727,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
         }
         else if op == 23 {
             let kind = take_type(stack, "any");
-            if !is_list_type(kind) && !is_map_type(kind) && kind != "str" && kind != "bytes" && !starts_with(kind, "@") { panic("len does not support " + kind + ", at " + merge_context); }
+            if !is_list_type(kind) && !is_map_type(kind) && kind != "str" && kind != "bytes" && kind != "any" && !starts_with(kind, "@") { panic("len does not support " + kind + ", at " + merge_context); }
             push(stack, "int");
         }
         else if op == 24 {
@@ -993,7 +999,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 let kind = take_type(stack, "any");
                 if kind != "int" && kind != "str" && kind != "bool" { panic("print/println does not support this type"); }
                 push(stack, "unit");
-            } else if name == "std::assert::that" {
+            } else if name == "std::assert::that" || name == "assert" {
                 if c != 1 { panic("assert::that expects one argument"); }
                 take_type(stack, "bool");
                 push(stack, "unit");
@@ -1298,6 +1304,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
     let index_table = get(program, "index");
     let reachable = get(get(get(signatures, str(id)), "analysis"), "state");
     let narrowing = get(get(get(signatures, str(id)), "analysis"), "narrow");
+    let slot_types = get(get(get(signatures, str(id)), "analysis"), "slot_type");
     let locals = get(f, "locals");
     let params = get(f, "params");
     emit_bytes(code, [85, 72, 137, 229, 72, 129, 236]); // push rbp，建立栈帧
@@ -1347,7 +1354,17 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 push(code, 80);
             }
             else if op == 3 {
+                let store_stack = normalize_stack(get(reachable, str(pc)));
+                let store_kind = get(store_stack, len(store_stack) - 1);
+                let slot_kind = get(slot_types, str(a));
                 push(code, 88);
+                if store_kind == "any" && slot_kind != "any" {
+                    // 动态值写入具体类型槽位：按标签拆箱，标签不符走统一失败出口。
+                    emit_bytes(code, [72, 129, 56]);
+                    write_integer(code, any_tag_for(slot_kind), 4);
+                    add_relocation(relocations, emit_branch(code, [15, 133]), -2);
+                    emit_bytes(code, [72, 139, 64, 8]);
+                }
                 slot_address(code, [72, 137, 133], -8 * (a + 1));
             }
             else if op == 4 || op == 5 {
@@ -1368,6 +1385,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 let container = get(type_stack, len(type_stack) - 2);
                 emit_bytes(code, [89, 88]);
                 if is_map_type(container) { add_relocation(relocations, emit_branch(code, [232]), -15); }
+                else if container == "any" { add_relocation(relocations, emit_branch(code, [232]), -94); }
                 else { add_relocation(relocations, emit_branch(code, [232]), -9); }
                 push(code, 80);
             }
@@ -1399,6 +1417,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 push(code, 88);
                 if is_map_type(kind) { emit_bytes(code, [72, 139, 0, 72, 209, 232]); }
                 else if is_list_type(kind) || kind == "bytes" { emit_bytes(code, [72, 139, 0]); }
+                else if kind == "any" { add_relocation(relocations, emit_branch(code, [232]), -83); }
                 else { add_relocation(relocations, emit_branch(code, [232]), -6); }
                 push(code, 80);
             }
@@ -1436,7 +1455,9 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 push(code, 80);
             }
             else if op == 8 && (get(normalize_stack(get(reachable, str(pc))), len(normalize_stack(get(reachable, str(pc)))) - 1) == "str"
-                || get(normalize_stack(get(reachable, str(pc))), len(normalize_stack(get(reachable, str(pc)))) - 2) == "str") {
+                || get(normalize_stack(get(reachable, str(pc))), len(normalize_stack(get(reachable, str(pc)))) - 2) == "str")
+                && get(normalize_stack(get(reachable, str(pc))), len(normalize_stack(get(reachable, str(pc)))) - 1) != "any"
+                && get(normalize_stack(get(reachable, str(pc))), len(normalize_stack(get(reachable, str(pc)))) - 2) != "any" {
                 let type_stack = normalize_stack(get(reachable, str(pc)));
                 let right_kind = base_type(get(type_stack, len(type_stack) - 1));
                 let left_kind = base_type(get(type_stack, len(type_stack) - 2));
@@ -1462,6 +1483,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 let rhs_kind = get(type_stack, len(type_stack) - 1);
                 emit_bytes(code, [89, 88]); // pop rcx，pop rax
                 if lhs_kind == "any" || rhs_kind == "any" {
+                    emit_box_any_operands(code, relocations, lhs_kind, rhs_kind, -80);
                     var target = -84;
                     if op == 9 { target = -85; }
                     else if op == 10 { target = -86; }
@@ -1502,6 +1524,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                 if op == 19 { cc = 157; }
                 if lhs_kind == "any" || rhs_kind == "any" {
                     emit_bytes(code, [89, 88]);
+                    emit_box_any_operands(code, relocations, lhs_kind, rhs_kind, -80);
                     add_relocation(relocations, emit_branch(code, [232]), -89);
                     emit_bytes(code, [72, 131, 248, 0]);
                     emit_bytes(code, [15, cc, 192, 15, 182, 192, 80]);
@@ -1849,7 +1872,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                         add_relocation(relocations, emit_branch(code, [232]), -55);
                     } else { add_relocation(relocations, emit_branch(code, [232]), -54); }
                     push(code, 80);
-                } else if name == "std::assert::that" {
+                } else if name == "std::assert::that" || name == "assert" {
                     emit_bytes(code, [88, 72, 133, 192]);
                     add_relocation(relocations, emit_branch(code, [15, 132]), -2);
                     emit_bytes(code, [49, 192, 80]);
@@ -4727,6 +4750,38 @@ fn emit_any_len(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 139, 2, 72, 209, 232, 195]);
 }
 
+// dynamic any 的下标读取：入参 rax=容器盒，rcx=整数下标；返回 rax=元素盒。
+fn emit_any_index(code: bytes, relocations: list) -> unit {
+    emit_bytes(code, [72, 139, 16]);                                 // rdx = 标签
+    emit_bytes(code, [72, 131, 250, 4]);                             // cmp rdx, 4（list）
+    let not_list = emit_branch(code, [15, 133]);                     // jne not_list
+    emit_bytes(code, [72, 139, 64, 8]);                              // rax = 列表指针
+    add_relocation(relocations, emit_branch(code, [232]), -9);       // list_get(rax, rcx)
+    emit_bytes(code, [195]);                                         // ret
+    patch_branch(code, not_list, len(code));
+    add_relocation(relocations, emit_branch(code, [233]), -2);       // jmp fail
+}
+
+// 把动态运算里的具体类型操作数装箱成 any 盒：入参 rax=左值，rcx=右值。
+fn emit_box_any_operands(code: bytes, relocations: list, lhs_kind: str, rhs_kind: str, box_target: int) -> unit {
+    if lhs_kind != "any" {
+        emit_bytes(code, [81]);                                      // push rcx（右值）
+        emit_bytes(code, [185]);                                     // mov ecx, 标签
+        write_integer(code, any_tag_for(lhs_kind), 4);
+        add_relocation(relocations, emit_branch(code, [232]), box_target);
+        emit_bytes(code, [89]);                                      // pop rcx
+    }
+    if rhs_kind != "any" {
+        emit_bytes(code, [80]);                                      // push rax（左盒）
+        emit_bytes(code, [72, 137, 200]);                            // mov rax, rcx
+        emit_bytes(code, [185]);
+        write_integer(code, any_tag_for(rhs_kind), 4);
+        add_relocation(relocations, emit_branch(code, [232]), box_target);
+        emit_bytes(code, [72, 137, 193]);                            // mov rcx, rax
+        emit_bytes(code, [88]);                                      // pop rax
+    }
+}
+
 // 动态 any 算术：入参 rax=左盒，rcx=右盒，返回 rax=结果盒。
 fn emit_any_arith(code: bytes, relocations: list, op: int) -> unit {
     emit_bytes(code, [72, 131, 56, 0]);              // cmp qword [rax], 0
@@ -6019,6 +6074,8 @@ fn compile_program(program: map) -> bytes {
     emit_any_type_of(code, relocations);
     let any_len_entry = len(code);
     emit_any_len(code, relocations);
+    let any_index_entry = len(code);
+    emit_any_index(code, relocations);
     let any_add_entry = len(code);
     emit_any_arith(code, relocations, 8);
     let any_sub_entry = len(code);
@@ -6128,6 +6185,7 @@ fn compile_program(program: map) -> bytes {
         else if target == -91 { offset = http_get_entry; }
         else if target == -92 { offset = http_post_entry; }
         else if target == -93 { offset = tcp_serve_entry; }
+        else if target == -94 { offset = any_index_entry; }
         else if target >= 0 { offset = get(address, target); }
         patch_branch(code, get(item, 0), offset);
         i = i + 1;
