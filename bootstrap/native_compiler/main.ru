@@ -9516,6 +9516,7 @@ fn usage() -> unit {
     println("       ruc bench <directory>");
     println("       ruc test <file.ru | directory>");
     println("       ruc serve [--port 7878]");
+    println("       ruc remote <file.ru> [--port 7878]");
     println("       ruc self-host [source.ru] [-o out.elf]");
 }
 
@@ -9562,6 +9563,32 @@ fn parse_native_args(argv: list) -> map {
             si = si + 1;
         }
         return {"mode": "serve", "in_path": "", "out_path": "", "port": port,
+            "ir_json": false, "ir_symbols": false};
+    }
+    if first == "remote" {
+        if len(argv) < 2 {
+            println("usage: ruc remote <file.ru> [--port 7878]");
+            exit(1);
+        }
+        let rpath = get(argv, 1);
+        var rport = 7878;
+        var ri = 2;
+        while ri < len(argv) {
+            let a = get(argv, ri);
+            if a == "--port" {
+                ri = ri + 1;
+                if ri >= len(argv) {
+                    println("error: --port requires a number");
+                    exit(1);
+                }
+                rport = int(get(argv, ri));
+            } else {
+                println("error: unknown remote option `" + a + "`");
+                exit(1);
+            }
+            ri = ri + 1;
+        }
+        return {"mode": "remote", "in_path": rpath, "out_path": "", "port": rport,
             "ir_json": false, "ir_symbols": false};
     }
     if first == "self-host" {
@@ -9735,6 +9762,34 @@ fn serve_forever(port: int) -> unit {
     needs { std::io, std::net }
     println("ruc serve started on 127.0.0.1:" + str(port) + " (in-memory VFS + content-addressed cache)");
     std::net::tcp_serve(port, "serve_handler", 0);
+}
+
+// remote <file.ru> [--port 7878]：向常驻编译服务请求编译（COMPILEHEX 文本协议）。
+fn remote_compile(path: str, port: int) -> unit {
+    needs { std::io, std::net }
+    let resp = std::net::tcp_connect("127.0.0.1", port, "COMPILEHEX " + path + "\n");
+    let line = trim(resp);
+    if !starts_with(line, "OK ") {
+        println(line);
+        exit(1);
+    }
+    let parts = split(line, " ");
+    if len(parts) < 4 {
+        println("error: malformed serve response: " + line);
+        exit(1);
+    }
+    let state = get(parts, 1);
+    let size = int(get(parts, 2));
+    let hex = get(parts, 3);
+    if len(hex) / 2 != size {
+        println("error: serve response byte count mismatch: " + line);
+        exit(1);
+    }
+    if state == "HIT" {
+        println("server returned " + path + " (" + str(size) + " bytes, cache hit)");
+    } else {
+        println("server returned " + path + " (" + str(size) + " bytes, compiled and cached)");
+    }
 }
 
 // ─────────────────────── 内嵌字节码解释器（run / run-bc） ───────────────────────
@@ -10244,6 +10299,10 @@ fn main() {
     }
     if mode == "serve" {
         serve_forever(get(opts, "port"));
+        return;
+    }
+    if mode == "remote" {
+        remote_compile(in_path, get(opts, "port"));
         return;
     }
     if mode == "run-bc" {

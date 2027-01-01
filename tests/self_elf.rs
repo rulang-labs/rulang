@@ -1100,3 +1100,65 @@ fn 原生种子支持serve子命令() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子支持remote子命令() {
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.exists() { return; }
+    let _ = fs::set_permissions(&seed, fs::Permissions::from_mode(0o755));
+
+    let free_port = || -> u16 {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        port
+    };
+    let remote_retry = |port: u16| -> String {
+        for _ in 0..100 {
+            let out = Command::new(&seed)
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .args(["remote", "examples/hello.ru", "--port", &port.to_string()])
+                .output()
+                .unwrap();
+            if out.status.success() {
+                return String::from_utf8_lossy(&out.stdout).trim().to_string();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("native remote failed for port {}", port);
+    };
+
+    let p1 = free_port();
+    let mut server1 = Command::new(&seed)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["serve", "--port", &p1.to_string()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let first = remote_retry(p1);
+    assert!(first.starts_with("server returned examples/hello.ru ("), "{}", first);
+    assert!(first.ends_with("compiled and cached)"), "{}", first);
+    let second = remote_retry(p1);
+    assert!(second.starts_with("server returned examples/hello.ru ("), "{}", second);
+    assert!(second.ends_with("cache hit)"), "{}", second);
+    let _ = server1.kill();
+    let _ = server1.wait();
+
+    let p2 = free_port();
+    let mut server2 = Command::new(env!("CARGO_BIN_EXE_ruc"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["serve", "--port", &p2.to_string()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let interop = remote_retry(p2);
+    assert!(interop.starts_with("server returned examples/hello.ru ("), "{}", interop);
+    let _ = server2.kill();
+    let _ = server2.wait();
+}
