@@ -4483,7 +4483,9 @@ fn 原生编译器aarch64最小后端() {
         return;
     }
     make_executable(&seed);
-    let out = root().join(".ruc").join("test").join("aarch64_hello");
+    let out_dir = root().join(".ruc").join("test");
+    fs::create_dir_all(&out_dir).unwrap();
+    let out = out_dir.join("aarch64_hello");
     let res = Command::new(&seed).current_dir(root())
         .args(["build", "examples/aarch64_hello.ru", "-o", out.to_str().unwrap(), "--target", "linux-aarch64"])
         .output().unwrap();
