@@ -2896,6 +2896,49 @@ fn bind_map_value_type(kind: str, value_kind: str) -> unit {
     bind_list_element_type("list:" + slice(kind, 4, len(kind)), value_kind);
 }
 
+// 识别 `type_of(x) == "kind"` 形式的类型守卫，返回 {slot, kind}；未匹配时 slot 为 -1。
+// 只匹配紧邻条件跳转的四条指令：op 2 (变量) / op 27 (type_of) / op 1 (常量) / op 14 (==)。
+fn detect_type_guard(code: bytes, consts: list, pc: int) -> map {
+    let miss = {"slot": -1, "kind": ""};
+    if pc < 4 { return miss; }
+    let eq_off = (pc - 1) * 16;
+    if get(code, eq_off) != 14 { return miss; }
+    let const_off = (pc - 2) * 16;
+    if get(code, const_off) != 1 { return miss; }
+    let record = get(consts, read_operand(code, const_off + 4, 4));
+    if get(record, "tag") != 2 { return miss; }
+    let kind_text = get(record, "text");
+    let call_off = (pc - 3) * 16;
+    if get(code, call_off) != 27 { return miss; }
+    if read_operand(code, call_off + 8, 4) != 1 { return miss; }
+    let name_text = get(get(consts, read_operand(code, call_off + 4, 4)), "text");
+    if name_text != "type_of" && name_text != "std::core::type_of" { return miss; }
+    let var_off = (pc - 4) * 16;
+    if get(code, var_off) != 2 { return miss; }
+    let slot = read_operand(code, var_off + 2, 2);
+    if kind_text == "int" || kind_text == "bool" || kind_text == "str" || kind_text == "bytes" {
+        return {"slot": slot, "kind": kind_text};
+    }
+    if kind_text == "list" { return {"slot": slot, "kind": "list:any"}; }
+    if kind_text == "map" { return {"slot": slot, "kind": "map:any"}; }
+    return miss;
+}
+
+// 把 [pc+1, limit) 区间的槽位窄化类型登记到按 pc 索引的窄化表中。
+fn record_narrowing(narrowing: map, start: int, limit: int, slot: str, kind: str) -> unit {
+    var index = start;
+    while index < limit {
+        let key = str(index);
+        if has(narrowing, key) { set(get(narrowing, key), slot, kind); }
+        else {
+            let entry = {};
+            set(entry, slot, kind);
+            set(narrowing, key, entry);
+        }
+        index = index + 1;
+    }
+}
+
 // 每个控制流入口必须具有相同的栈类型。局部槽与函数参数限定为整数。
 fn analyze_function(program: map, id: int, global_types: map, signatures: map, param_types: list) -> map {
     let f = get(get(program, "funcs"), id);
@@ -2911,6 +2954,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
     }
     let pending = [[0, []]];
     let visited = {};
+    let narrowing = {};
     var return_type = "";
     while len(pending) > 0 {
         let state = pop(pending);
@@ -2945,7 +2989,11 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
         else if op == 2 {
             if a >= get(f, "locals") { panic("local slot out of bounds"); }
             if !has(slot_type, str(a)) { panic("local slot is not initialized"); }
-            push(stack, get(slot_type, str(a)));
+            var loaded_kind = get(slot_type, str(a));
+            if has(narrowing, key) && has(get(narrowing, key), str(a)) {
+                loaded_kind = get(get(narrowing, key), str(a));
+            }
+            push(stack, loaded_kind);
         }
         else if op == 3 {
             if a >= get(f, "locals") { panic("local slot out of bounds"); }
@@ -3078,6 +3126,19 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
         }
         else if op == 25 || op == 26 {
             take_type(stack, "bool");
+            if op == 25 {
+                let guard = detect_type_guard(code, consts, pc);
+                if get(guard, "slot") >= 0 {
+                    let guard_slot = get(guard, "slot");
+                    var reassigned = false;
+                    var cursor = pc + 1;
+                    while cursor < b {
+                        if get(code, cursor * 16) == 3 && read_operand(code, cursor * 16 + 2, 2) == guard_slot { reassigned = true; }
+                        cursor = cursor + 1;
+                    }
+                    if !reassigned { record_narrowing(narrowing, pc + 1, b, str(guard_slot), get(guard, "kind")); }
+                }
+            }
             push(pending, [b, slice(stack, 0, len(stack))]);
         }
         else if op == 27 {
@@ -3579,7 +3640,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
     }
     if return_type == "" { panic("function has no reachable return"); }
     pop(analysis_chain);
-    return {"state": visited, "slot_type": slot_type, "return": return_type};
+    return {"state": visited, "slot_type": slot_type, "return": return_type, "narrow": narrowing};
 }
 
 // 从入口沿调用关系推断单态签名。递归调用的返回类型由函数体返回路径收敛。
@@ -3736,6 +3797,7 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
     let consts = get(program, "consts");
     let index_table = get(program, "index");
     let reachable = get(get(get(signatures, str(id)), "analysis"), "state");
+    let narrowing = get(get(get(signatures, str(id)), "analysis"), "narrow");
     let locals = get(f, "locals");
     let params = get(f, "params");
     emit_bytes(code, [85, 72, 137, 229, 72, 129, 236]); // push rbp，建立栈帧
@@ -3779,6 +3841,9 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
             }
             else if op == 2 {
                 slot_address(code, [72, 139, 133], -8 * (a + 1));
+                if has(narrowing, str(pc)) && has(get(narrowing, str(pc)), str(a)) {
+                    emit_bytes(code, [72, 139, 64, 8]); // mov rax, [rax+8]（按守卫窄化解箱）
+                }
                 push(code, 80);
             }
             else if op == 3 {
@@ -7507,7 +7572,7 @@ fn emit_list_dir(code: bytes, relocations: list) -> unit {
     let place = len(code);
     patch_branch(code, to_place, place);
     patch_branch(code, to_place2, place);
-    emit_bytes(code, [79, 137, 12, 220]);                    // mov [r12+r11*8], r9
+    emit_bytes(code, [79, 137, 12, 212]);                    // mov [r12+r10*8], r9（插入位置为 j）
     emit_bytes(code, [73, 255, 195]);                        // inc r11
     let outer_back = emit_branch(code, [233]);
     patch_branch(code, outer_back, outer);

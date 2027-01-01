@@ -455,6 +455,77 @@ fn main() {
 }
 
 #[test]
+fn 自托管整数后端支持any类型守卫窄化() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_narrow");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    let bc = dir.join("input.rubc");
+    let elf = dir.join("out.elf");
+    fs::write(&src, r#"use std::io;
+use std::json;
+
+// 列表守卫：窄化后可静态下标访问。
+fn first(a: any) -> any {
+    if type_of(a) == "list" {
+        return a[0];
+    }
+    return -1;
+}
+
+// 整数守卫：窄化后走整数加法。
+fn bump(x: any) -> any {
+    if type_of(x) == "int" {
+        return x + 1;
+    }
+    return 0;
+}
+
+// 字典守卫：窄化后按键取值。
+fn lookup(m: any) -> any {
+    if type_of(m) == "map" {
+        return m["k"];
+    }
+    return "none";
+}
+
+// 字符串守卫：窄化后取长度。
+fn text_len(s: any) -> int {
+    if type_of(s) == "str" {
+        return len(s) + 0;
+    }
+    return 0;
+}
+
+fn main() {
+    needs { std::io, std::json }
+    println(str(first(json::parse("[7, 8, 9]"))));
+    println(str(bump(json::parse("41"))));
+    println(str(bump(json::parse("\"hi\""))));
+    println(str(lookup(json::parse("{\"k\": \"v\"}"))));
+    println(str(text_len(json::parse("\"hello\""))));
+    println(str(text_len(json::parse("123"))));
+}
+"#).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "bootstrap/native_x64/main.ru", "--", bc.to_str().unwrap(), elf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&elf, fs::Permissions::from_mode(0o755)).unwrap();
+        let native = Command::new(&elf).output().unwrap();
+        let reference = Command::new(env!("CARGO_BIN_EXE_ruc"))
+            .args(["run-bc", bc.to_str().unwrap()]).output().unwrap();
+        assert!(native.status.success());
+        assert_eq!(native.stdout, reference.stdout);
+        assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "7\n42\n0\nv\n5\n0");
+    }
+}
+
+#[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 自托管整数后端支持网络() {
     use std::io::{Read, Write};
