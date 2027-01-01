@@ -306,7 +306,12 @@
   - 已完成：`#[export]` 属性（`src/parser.rs`、`src/ast.rs` 的 `is_export`）；`src/interface.rs` 生成契约（`package <名> <版本>`、`abi <签名 SHA-256 前 16 位>`、`///` 文档、`needs` 效果）与 `parse()` 解析（校验 abi、错误行定位）；`ruc build --interface <file.ru> [-o out.rui]` 输出契约（默认 `<stem>.rui`，版本读同目录 `ru.toml`，默认 0.1.0）。
   - 测试：`interface_roundtrip`、`interface_rejects_bad_abi`、`interface_rejects_bad_line`（单测），`闭源库接口契约生成`（集成测试，含未导出函数诊断）。
   - 说明：Stage 1 / native_compiler 尚未认识 `#[export]` 属性，随 P6-5 一起同步。
-- [ ] **P6-5** 闭源二进制依赖：`ru.toml` 增加 `interface`/`entry`；`ruc check`/`build` 用 `.rui` 做类型与 `needs` 效果检查，VM 加载 `.rubc` 实现（无源码可编译运行）。
+- [x] **P6-5** 闭源二进制依赖：`ru.toml` 增加 `interface`/`entry`；`ruc check`/`build` 用 `.rui` 做类型与 `needs` 效果检查，VM 加载 `.rubc` 实现（无源码可编译运行）。
+  - 已完成：`ru.toml` 的 `[package] interface = "lib.rui"` 字段（`src/manifest.rs`）；依赖目录声明 `interface` 时只读 `.rui` 与 `entry`（`.rubc`），不再收集 `.ru` 源码。
+  - 已完成：`sema::check_with_externs` 登记 `.rui` 外部函数（`use 包名;` 被接受、按签名做参数个数检查、返回类型参与推导）；`bc::Bytecode::link` 把依赖 `.rubc` 链接进主模块（函数名改写为 `std::<包名>::<原名>`，常量池去重合并并重映射 `PUSH_CONST/GLOAD/GSTORE/CALL`）。
+  - 已完成：`ruc check`/`run`/`build` 通过 `collect_dependency_bundle` 读入闭源库依赖；`ruc run-bc` 直接跑链接后的字节码。
+  - 测试：`闭源库二进制依赖可编译运行`（生成 `.rui`+`.rubc` → 删源码 → 依赖工程 `check`/`run`/`build`/`run-bc` 输出 `42` 与 `hi rulang`；参数个数不对报 `.rui` 签名诊断）。
+  - 待做：`needs` 效果超集校验（当前依赖调用的能力约束尚未强制）；Stage 1 / native_compiler 的 `#[export]`/`.rui` 同步。
 - [ ] **P6-6** 接口哈希即 ABI：产物头写入 `.rui` 内容哈希，加载与构建时不一致直接编译期报错。
 - [ ] **P6-7** 原生闭源库：`#[export]` 导出 C ABI，`ruc build --lib` 产出 `.a`/`.so`/`.dll` 并以 `.a` 静态链接。
 - [ ] **P6-8** 契约与产物共同签名（ed25519），`ruc verify` 离线验签，防替换/降级。

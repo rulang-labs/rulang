@@ -21,9 +21,14 @@ use crate::stdlib;
 
 /// 前端全流水线：源码 → 字节码（含英文诊断）。
 pub fn compile_source(src: &str) -> Result<Bytecode, String> {
+    compile_source_with_externs(src, &[])
+}
+
+/// 与 `compile_source` 相同，但额外登记 `.rui` 契约给出的外部函数（闭源库依赖，P6-5）。
+pub fn compile_source_with_externs(src: &str, externs: &[sema::ExtFn]) -> Result<Bytecode, String> {
     let tokens = lexer::lex(src).map_err(|e| format!("line {}, column {}: lexer: {}", e.line, e.col, e.message))?;
     let prog = parser::parse(&tokens).map_err(|e| format!("line {}, column {}: parser: {}", e.line, e.col, e.message))?;
-    let diags = sema::check(&prog, &stdlib::builtin_arities());
+    let diags = sema::check_with_externs(&prog, &stdlib::builtin_arities(), externs);
     if !diags.is_empty() {
         let msg: Vec<String> = diags.iter()
             .map(|d| format!("line {}, column {}: semantic: {}", d.line, d.col, d.message))

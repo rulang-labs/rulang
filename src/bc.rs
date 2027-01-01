@@ -253,6 +253,58 @@ impl Bytecode {
         }
         Ok(())
     }
+
+    /// P6-5：把二进制依赖模块（`.rubc`）链接进主模块。
+    ///
+    /// 依赖里的函数名统一改写为 `std::<包名>::<原名>`（与 `use 包名;` 之后的解析结果一致），
+    /// 常量池按值去重合并，指令中的常量索引与函数名常量同步重映射。
+    pub fn link(main: &Bytecode, deps: &[(String, Bytecode)]) -> Result<Bytecode, String> {
+        let mut out = main.clone();
+        for (pkg, dep) in deps {
+            dep.validate().map_err(|e| format!("dependency `{}`: {}", pkg, e))?;
+            let rename: Vec<(String, String)> = dep.funcs.iter()
+                .map(|f| (f.name.clone(), format!("std::{}::{}", pkg, f.name)))
+                .collect();
+            let mut const_remap: Vec<u32> = Vec::with_capacity(dep.consts.len());
+            for c in &dep.consts {
+                let renamed = match c {
+                    Const::Str(s) => match rename.iter().find(|(old, _)| old == s) {
+                        Some((_, new)) => Const::Str(new.clone()),
+                        None => c.clone(),
+                    },
+                    other => other.clone(),
+                };
+                match out.consts.iter().position(|x| x == &renamed) {
+                    Some(i) => const_remap.push(i as u32),
+                    None => {
+                        const_remap.push(out.consts.len() as u32);
+                        out.consts.push(renamed);
+                    }
+                }
+            }
+            for f in &dep.funcs {
+                let mut nf = f.clone();
+                nf.name = format!("std::{}::{}", pkg, f.name);
+                nf.name_const_idx = const_remap[nf.name_const_idx as usize];
+                for ins in &mut nf.code {
+                    match ins.op {
+                        OP_PUSH_CONST | OP_GLOAD | OP_GSTORE | OP_CALL => {
+                            if (ins.b as usize) < const_remap.len() {
+                                ins.b = const_remap[ins.b as usize];
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if out.funcs.iter().any(|x| x.name == nf.name) {
+                    return Err(format!("duplicate function `{}` when linking package `{}`", nf.name, pkg));
+                }
+                out.funcs.push(nf);
+            }
+        }
+        out.validate()?;
+        Ok(out)
+    }
 }
 
 fn read_u8(buf: &[u8], pos: &mut usize) -> Result<u8, String> {

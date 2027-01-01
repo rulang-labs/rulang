@@ -232,7 +232,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     }
     let file = file.ok_or("usage: ruc run [--sandbox] [--allow std::fs] [--fuel N] <file.ru> [--emit out.rubc] [-- args...]")?;
     let t0 = Instant::now();
-    let bc = compile_file(&file)?;
+    let bc = compile_with_deps(&file)?;
     let compile_us = t0.elapsed().as_micros();
     if let Some(out) = emit {
         fs::write(&out, bc.encode()).map_err(|e| format!("failed to write `{}`: {}", out, e))?;
@@ -299,16 +299,27 @@ fn collect_ru_source_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Str
     Ok(())
 }
 
-/// 把 `ru.toml` 依赖图里可用的依赖源码合并到入口源码之前（P5-6）。
-fn dependency_source_bundle(entry: &str) -> Result<Option<String>, String> {
+/// 依赖图收集结果（P5-6 源码依赖 + P6-5 闭源库依赖）。
+struct DependencyBundle {
+    /// 把依赖 `.ru` 源码合并到入口源码之前的文本（没有源码依赖时为 None）。
+    source: Option<String>,
+    /// 来自 `.rui` 接口契约的外部函数签名（闭源库）。
+    externs: Vec<sema::ExtFn>,
+    /// 闭源库的字节码实现：`(包名, .rubc 字节)`。
+    rubc: Vec<(String, Vec<u8>)>,
+}
+
+/// 把 `ru.toml` 依赖图里的源码依赖与闭源库依赖（`.rui` + `.rubc`）收集到一起。
+fn collect_dependency_bundle(entry: &str) -> Result<DependencyBundle, String> {
+    let mut bundle = DependencyBundle { source: None, externs: Vec::new(), rubc: Vec::new() };
     let entry_path = Path::new(entry);
     let project_dir = match find_project_root(entry_path) {
         Some(d) => d,
-        None => return Ok(None),
+        None => return Ok(bundle),
     };
     let root = manifest::load(&project_dir.join("ru.toml"))?;
     if root.dependencies.is_empty() {
-        return Ok(None);
+        return Ok(bundle);
     }
     let cfg = manifest::load_config();
     let packages = manifest::resolve_packages(&cfg, &root, &project_dir, true)?;
@@ -325,23 +336,69 @@ fn dependency_source_bundle(entry: &str) -> Result<Option<String>, String> {
         } else {
             None
         };
-        if let Some(d) = dep_dir {
-            if d.is_dir() {
-                collect_ru_source_files(&d, &mut files)?;
+        let Some(d) = dep_dir else { continue };
+        if !d.is_dir() {
+            continue;
+        }
+        // 闭源库依赖：ru.toml 声明了 interface 时，只读取契约（.rui）与实现（.rubc）。
+        if let Ok(dep_manifest) = manifest::load(&d.join("ru.toml")) {
+            if let Some(iface_file) = &dep_manifest.interface {
+                let iface_path = d.join(iface_file);
+                let text = fs::read_to_string(&iface_path)
+                    .map_err(|e| format!("failed to read interface `{}`: {}", iface_path.display(), e))?;
+                let parsed = interface::parse(&text)
+                    .map_err(|e| format!("{}: {}", iface_path.display(), e))?;
+                let pkg = if dep_manifest.name.is_empty() { p.name.clone() } else { dep_manifest.name.clone() };
+                for f in parsed.fns {
+                    bundle.externs.push(sema::ExtFn {
+                        name: format!("{}::{}", pkg, f.name),
+                        params: f.params,
+                        ret: f.ret,
+                        effects: f.effects,
+                    });
+                }
+                if dep_manifest.entry.ends_with(".rubc") {
+                    let impl_path = d.join(&dep_manifest.entry);
+                    let bytes = fs::read(&impl_path)
+                        .map_err(|e| format!("failed to read implementation `{}`: {}", impl_path.display(), e))?;
+                    bundle.rubc.push((pkg, bytes));
+                }
+                continue;
             }
         }
+        collect_ru_source_files(&d, &mut files)?;
     }
-    if files.is_empty() {
-        return Ok(None);
+    if !files.is_empty() {
+        let mut combined = String::new();
+        for f in &files {
+            combined.push_str(&fs::read_to_string(f)
+                .map_err(|e| format!("failed to read `{}`: {}", f.display(), e))?);
+            combined.push('\n');
+        }
+        combined.push_str(&read_src(entry)?);
+        bundle.source = Some(combined);
     }
-    let mut combined = String::new();
-    for f in &files {
-        combined.push_str(&fs::read_to_string(f)
-            .map_err(|e| format!("failed to read `{}`: {}", f.display(), e))?);
-        combined.push('\n');
+    Ok(bundle)
+}
+
+/// 编译入口文件（含依赖源码与 `.rubc` 实现链接）。
+fn compile_with_deps(entry: &str) -> Result<Bytecode, String> {
+    let bundle = collect_dependency_bundle(entry)?;
+    let combined = match &bundle.source {
+        Some(s) => s.clone(),
+        None => read_src(entry)?,
+    };
+    let mut bc = daemon::compile_source_with_externs(&combined, &bundle.externs)?;
+    if !bundle.rubc.is_empty() {
+        let mut deps: Vec<(String, Bytecode)> = Vec::new();
+        for (pkg, bytes) in &bundle.rubc {
+            let dep_bc = Bytecode::decode(bytes)
+                .map_err(|e| format!("dependency `{}`: {}", pkg, e))?;
+            deps.push((pkg.clone(), dep_bc));
+        }
+        bc = Bytecode::link(&bc, &deps)?;
     }
-    combined.push_str(&read_src(entry)?);
-    Ok(Some(combined))
+    Ok(bc)
 }
 
 fn cmd_build(args: &[String]) -> Result<(), String> {
@@ -402,10 +459,7 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
     let bc = if tests {
         compile_test_harness(file)?
     } else {
-        match dependency_source_bundle(file)? {
-            Some(combined) => daemon::compile_source(&combined)?,
-            None => compile_file(file)?,
-        }
+        compile_with_deps(file)?
     };
     let bytes = if native {
         let externs = collect_externs(file)?;
@@ -525,7 +579,8 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
             return emit_check_diags(json, items, human);
         }
     };
-    let diags = sema::check(&prog, &stdlib::builtin_arities());
+    let externs = collect_dependency_bundle(file).map(|b| b.externs).unwrap_or_default();
+    let diags = sema::check_with_externs(&prog, &stdlib::builtin_arities(), &externs);
     if !diags.is_empty() {
         for d in &diags {
             items.push(diagnostic_json("semantic", d.line, d.col, &d.message));

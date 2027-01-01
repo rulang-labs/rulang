@@ -4701,3 +4701,62 @@ fn helper(x: int) -> int { return x; }
     let (ok, _, err) = run_cli(&["build", "--interface", plain.to_str().unwrap()]);
     assert!(!ok && err.contains("#[export]"), "expected #[export] diagnostic, got: {}", err);
 }
+
+#[test]
+fn 闭源库二进制依赖可编译运行() {
+    let base = root().join(".ruc").join("test").join("binlib_case");
+    let pkg = base.join("libpkg");
+    let app = base.join("app");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&pkg).unwrap();
+    fs::create_dir_all(&app).unwrap();
+
+    // 1) 库源码只存在于工作目录之外（模拟闭源：发布包里只有 .rui + .rubc）
+    let lib_src = temp_file("binlib_src.ru", r#"
+#[export]
+fn add(a: int, b: int) -> int { return a + b; }
+
+#[export]
+fn greet(name: str) -> str { return "hi " + name; }
+"#);
+    let (ok, _, err) = run_cli(&["build", "--interface", lib_src.to_str().unwrap(), "-o", pkg.join("lib.rui").to_str().unwrap()]);
+    assert!(ok, "build --interface failed: {}", err);
+    let (ok, _, err) = run_cli(&["build", lib_src.to_str().unwrap(), "-o", pkg.join("lib.rubc").to_str().unwrap()]);
+    assert!(ok, "build lib rubc failed: {}", err);
+    fs::write(pkg.join("ru.toml"), "[package]\nname = \"binlib\"\nversion = \"0.1.0\"\nentry = \"lib.rubc\"\ninterface = \"lib.rui\"\n").unwrap();
+    // 包目录里没有任何 .ru 源码
+    assert!(fs::read_dir(&pkg).unwrap().all(|e| !e.unwrap().path().extension().map(|x| x == "ru").unwrap_or(false)));
+
+    // 2) 应用依赖该闭源库
+    fs::write(app.join("ru.toml"), "[package]\nname = \"binlib_app\"\nversion = \"0.1.0\"\nentry = \"main.ru\"\n\n[dependencies]\nbinlib = { path = \"../libpkg\" }\n").unwrap();
+    fs::write(app.join("main.ru"), r#"
+use binlib;
+use std::io;
+
+fn main() {
+    needs { std::io }
+    println(str(binlib::add(2, 40)));
+    println(binlib::greet("rulang"));
+}
+"#).unwrap();
+    let main_ru = app.join("main.ru");
+
+    let (ok, _, err) = run_cli(&["check", main_ru.to_str().unwrap()]);
+    assert!(ok, "check against .rui failed: {}", err);
+
+    let (ok, out, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
+    assert!(ok, "run against .rubc failed: {}{}", out, err);
+    assert_eq!(out, "42\nhi rulang\n", "unexpected output: {}", out);
+
+    let out_rubc = app.join("main.rubc");
+    let (ok, _, err) = run_cli(&["build", main_ru.to_str().unwrap(), "-o", out_rubc.to_str().unwrap()]);
+    assert!(ok, "build with binary dep failed: {}", err);
+    let (ok, out2, err) = run_cli(&["run-bc", out_rubc.to_str().unwrap()]);
+    assert!(ok, "run-bc failed: {}{}", out2, err);
+    assert_eq!(out2, "42\nhi rulang\n", "unexpected run-bc output: {}", out2);
+
+    // 3) 参数个数不对时按 .rui 签名报语义错误
+    fs::write(app.join("main.ru"), "use binlib;\nfn main() { let x = binlib::add(1); }\n").unwrap();
+    let (ok, _, err) = run_cli(&["check", main_ru.to_str().unwrap()]);
+    assert!(!ok && err.contains("expects 2 arguments"), "expected arity diagnostic, got: {}", err);
+}

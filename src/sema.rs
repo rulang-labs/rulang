@@ -54,20 +54,48 @@ pub const KNOWN_EFFECTS: &[&str] = &[
     "std::atomic",
 ];
 
+/// 外部接口函数（来自 `.rui` 契约，P6-5）。`name` 形如 `foo::add`。
+#[derive(Clone, Debug)]
+pub struct ExtFn {
+    pub name: String,
+    pub params: Vec<(String, String)>,
+    pub ret: Option<String>,
+    pub effects: Vec<String>,
+}
+
 /// Validate a program and return English diagnostics (empty means success).
 pub fn check(prog: &Program, builtins: &HashMap<String, (usize, usize)>) -> Vec<Diag> {
+    check_with_externs(prog, builtins, &[])
+}
+
+/// 与 `check` 相同，但额外登记来自 `.rui` 接口契约的外部函数（闭源库依赖）。
+pub fn check_with_externs(
+    prog: &Program,
+    builtins: &HashMap<String, (usize, usize)>,
+    externs: &[ExtFn],
+) -> Vec<Diag> {
     let mut diags = Vec::new();
     let mut funcs: HashMap<String, (usize, Vec<(String, String)>, Option<String>)> = HashMap::new();
     let mut uses: HashSet<String> = HashSet::new();
     let mut globals: HashMap<String, String> = HashMap::new();
     let mut extern_names: HashSet<String> = HashSet::new();
+    let mut ext_modules: HashSet<String> = HashSet::new();
+    for f in externs {
+        let key = if f.name.starts_with("std::") { f.name.clone() } else { format!("std::{}", f.name) };
+        if let Some(pkg) = f.name.split("::").next() {
+            if !pkg.is_empty() && !pkg.starts_with("std") {
+                ext_modules.insert(pkg.to_string());
+            }
+        }
+        funcs.insert(key, (0, f.params.clone(), f.ret.clone()));
+    }
 
     // 第一遍：收集 use、全局量、函数签名
     for &id in &prog.top {
         let (line, col) = prog.span(id);
         match prog.get(id) {
             Node::Use { path } => {
-                if !KNOWN_EFFECTS.contains(&path.as_str()) && !path.starts_with("std::") {
+                if !KNOWN_EFFECTS.contains(&path.as_str()) && !path.starts_with("std::") && !ext_modules.contains(path) {
                     diags.push(Diag { line, col, message: format!("unknown standard library module `{}`", path) });
                 }
                 uses.insert(path.clone());

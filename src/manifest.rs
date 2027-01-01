@@ -24,6 +24,8 @@ pub struct Manifest {
     pub version: String,
     pub edition: String,
     pub entry: String,
+    /// 闭源库的接口契约文件名（如 `foo.rui`）；有该字段时依赖按二进制包处理（P6-5）。
+    pub interface: Option<String>,
     pub dependencies: BTreeMap<String, DepSource>,
 }
 
@@ -139,6 +141,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 "version" => m.version = unquote(val)?,
                 "edition" => m.edition = unquote(val)?,
                 "entry" => m.entry = unquote(val)?,
+                "interface" => m.interface = Some(unquote(val)?),
                 _ => {}
             },
             "dependencies" => {
