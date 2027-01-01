@@ -733,6 +733,8 @@ fn infer_type(
                     | "std::core::format"
                     | "std::str::trim_start" | "std::str::trim_end" | "std::str::repeat"
                     | "std::str::pad_left" | "std::str::pad_right"
+                    | "std::str::upper" | "std::str::lower" | "std::str::trim"
+                    | "std::str::replace"
                     | "std::path::join" | "std::path::basename" | "std::path::dirname"
                     | "std::path::extension" | "std::path::normalize"
                     | "std::encoding::utf16_decode" | "std::encoding::url_encode"
@@ -764,7 +766,8 @@ fn infer_type(
                     | "std::task::chan" | "std::mmio::read8"
                     | "std::mmio::read16" | "std::mmio::read32"
                     | "std::mmio::read64" => Some("int".to_string()),
-                    "std::core::to_bool" | "std::str::contains" | "std::fs::exists" => Some("bool".to_string()),
+                    "std::core::to_bool" | "std::str::contains" | "std::fs::exists"
+                    | "std::fs::is_dir" => Some("bool".to_string()),
                     "std::core::to_i8" => Some("i8".to_string()),
                     "std::core::to_i16" => Some("i16".to_string()),
                     "std::core::to_i32" => Some("i32".to_string()),

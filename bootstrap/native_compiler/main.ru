@@ -804,7 +804,9 @@ fn builtin_ret_type(name: str) -> str {
     if name == "std::str::join" || name == "std::encoding::hex_encode"
         || name == "std::core::to_str" || name == "std::encoding::base64_encode"
         || name == "std::hash::sha256" || name == "std::hash::fnv1a"
-        || name == "std::json::stringify" || name == "std::time::format_utc" {
+        || name == "std::json::stringify" || name == "std::time::format_utc"
+        || name == "std::str::upper" || name == "std::str::lower"
+        || name == "std::str::trim" || name == "std::str::replace" {
         return "str";
     }
     if name == "std::core::to_int" || name == "std::str::len" || name == "std::str::find"

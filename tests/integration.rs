@@ -6377,6 +6377,17 @@ fn use单符号as别名() {
 }
 
 #[test]
+fn mod示例工程可运行() {
+    let (ok, out, err) = run_cli(&["run", "examples/mod_demo/main.ru"]);
+    assert!(ok, "mod_demo run failed: {}{}", out, err);
+    assert!(out.contains("add=3 fact=120"), "{}", out);
+    assert!(out.contains("24"), "{}", out);
+    let (ok, out, err) = run_cli(&["test", "examples/mod_demo/main.ru"]);
+    assert!(ok, "mod_demo test failed: {}{}", out, err);
+    assert!(out.contains("2 passed"), "{}", out);
+}
+
+#[test]
 fn mod嵌套与use顺序与ir与native兼容() {
     let dir = root().join(".ruc").join("test").join("mod_nested");
     let _ = fs::remove_dir_all(&dir);
