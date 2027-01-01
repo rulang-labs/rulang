@@ -21,7 +21,7 @@
 
 1. ✅ **P9-2 多文件 `mod` 命名空间**（已完成，2027-01-02）：`mod foo;` / `use foo;` / `foo::bar(...)`；
    `use std::collections;` 可用；path 依赖按包名命名空间化。设计见 `docs/模块系统设计.md`。
-2. **P10-1 剩余**：native_compiler CLI 对齐 —— `spec`、`bindgen`、`manifest`、`add/remove/tree/why/fetch/update/vendor`、`publish/yank`、`self-update`（`build --interface/--lib/--target`、`serve/remote`、`keygen/sign/verify`、`doc`/`explain`/`targets`/`ar` 已完成）
+2. **P10-1 剩余**：native_compiler CLI 对齐 —— `bindgen`、`manifest`、`add/remove/tree/why/fetch/update/vendor`、`publish/yank`、`self-update`（`build --interface/--lib/--target`、`serve/remote`、`keygen/sign/verify`、`doc`/`explain`/`targets`/`ar`/`spec` 已完成）
 3. **P10-2** 新语义对齐：`.rui` 闭源依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希在 rulang 编译器里重做
 4. **P10-3** 六平台原生种子（windows/macos/linux × x86_64/aarch64）
 5. **P10-4** 测试搬移 + rulang-only CI job（无 cargo/rustc）
@@ -400,7 +400,8 @@
   - 已完成：native_compiler 实现 `doc [--json] <file.ru>` 与 `explain <code>`（rulang 版）：`///` 文档注释扫描生成 Markdown / JSON（含 `fn`/`let`/`var`/`#[test]` 声明名与签名提取），诊断码解释表与 Stage 0 `src/diag.rs` 的 DIAGNOSTICS 同步（50 条，含 L999/P999/S999 兜底）；两条命令的输出与 `ruc`（Rust）逐字节一致。测试 `原生种子支持doc与explain`；native 种子重建 `5ca7791a…`。
   - 已完成：native_compiler 实现 `targets [--json]`：列出本编译器当前可产出的两个原生目标（`linux-x86_64` / `linux-aarch64`，表格行与 Stage 0 逐字节一致）与 cpu_levels（JSON 结构对齐；其余平台目标待 P10-3 六平台种子补齐）；测试 `原生种子支持doc与explain` 内含 targets 断言；native 种子重建 `e32a7d30…`。
   - 已完成：native_compiler 实现 `ar <file.a> [--json]`（rulang 版 ar 解析：`!<arch>` 成员、`//` 长文件名表、ELF64 `.symtab` 符号提取；输出与 Stage 0 逐字节一致）；测试 `原生种子支持ar子命令`；native 种子重建 `0196f56d…`。
-  - 待做：其余 CLI 子命令（`spec`、`bindgen`、`manifest`、`add/remove/tree/why/fetch/update/vendor`、`publish/yank`、`self-update`）。
+  - 已完成：native_compiler 实现 `spec [--json]`：完整语言规范（keyword/type/effect/operator/builtins 336 条/targets/cpu_levels/diagnostics 50 条），与 Stage 0 `src/spec.rs` 输出逐字节一致（`host_target` 按本机运行环境填入）；摘要输出亦逐字节一致。测试 `原生种子支持spec子命令`；native 种子重建 `cf6249c1…`。
+  - 待做：其余 CLI 子命令（`bindgen`、`manifest`、`add/remove/tree/why/fetch/update/vendor`、`publish/yank`、`self-update`）。
   - 验收：同一组命令在 `ruc`（Rust）与 `bootstrap/native_compiler`（rulang）下参数、退出码、输出一致；用 `tests/self_elf.rs` 风格差分测试逐条覆盖。
 - [ ] **P10-2** 新语义对齐：`#[export]`、`.rui` 接口契约、闭源库依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希、ed25519 签名/验签全部在 rulang 编译器里实现。
   - 验收：闭源库端到端用例在 rulang 编译器下同样通过（`closure_e2e` 差分）。

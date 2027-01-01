@@ -5519,6 +5519,19 @@ fn t_add() {
 }
 
 #[test]
+fn 原生种子支持spec子命令() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    for args in [vec!["spec"], vec!["spec", "--json"]] {
+        let out = Command::new(&seed).current_dir(root()).args(&args).output().unwrap();
+        assert!(out.status.success(), "spec failed: {}", String::from_utf8_lossy(&out.stderr));
+        let (ok, expected, err) = run_cli(&args);
+        assert!(ok, "stage0 spec failed: {}", err);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "spec output mismatch for {:?}", args);
+    }
+}
+
+#[test]
 fn 原生种子支持ar子命令() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
