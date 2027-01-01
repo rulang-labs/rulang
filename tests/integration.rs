@@ -4437,6 +4437,27 @@ fn 裸机定时器中断存根与向量表() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 裸机MMU页表与地址翻译() {
+    let out = root().join(".ruc").join("test").join("embedded_mmu.elf");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--target", "aarch64-unknown-none",
+        "examples/embedded_mmu.ru", "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "bare-metal MMU example failed to build: {}", err);
+    let bytes = fs::read(&out).unwrap();
+    // 启动序言应写入 MAIR/TCR/TTBR0/SCTLR 并打开 MMU。
+    let head = &bytes[0x1000..0x1000 + 0x200];
+    let has = |pat: u32| head.chunks(4).any(|c| u32::from_le_bytes(c.try_into().unwrap()) & 0xFFFF_FFE0 == pat);
+    assert!(has(0xD518_A200), "MAIR_EL1 write missing");
+    assert!(has(0xD518_2040), "TCR_EL1 write missing");
+    assert!(has(0xD518_2000), "TTBR0_EL1 write missing");
+    assert!(has(0xD538_1000), "SCTLR_EL1 read missing");
+    assert!(has(0xD518_1000), "SCTLR_EL1 write missing");
+    assert!(bytes.windows(4).any(|w| w == 0xD5033FDFu32.to_le_bytes()), "isb barrier missing");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn elf节头表含链接段布局() {
     let src = temp_file("elf_sections.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    println(\"sections\");\n}\n");
     let out = root().join(".ruc").join("test").join("elf_sections.bin");

@@ -209,12 +209,12 @@
   - 已完成：BSP 源码层——`std/bsp/pl011.ru` 用 rulang 封装 QEMU virt 的 PL011 UART（`uart_init`/`uart_tx_ready`/`uart_putc`/`uart_puts`/`uart_println`/`uart_print_int`），通过 `ru.toml` 的 path 依赖并入固件；示例工程 `embedded/bsp_qemu/`（`ruc build --native --target aarch64-unknown-none embedded/bsp_qemu/main.ru`）在 QEMU 中输出 `rulang bare-metal BSP: PL011 UART driver ok` 与 `answer = 42`；CI `embedded-qemu` job 增加该回归，测试 `裸机BSP源码层驱动串口`。
   - 已完成：GICv2 与 EL1 物理定时器初始化——带 `#[interrupt]` 的裸机程序由启动序言配置 GICD/GICC、使能 INTID 30（PPI 14 定时器）、以 `cntfrq/100`（约 10ms）装载 `CNTP_TVAL_EL0` 并解除 IRQ 屏蔽；向量表 16 项跳转到 IRQ 存根（保存 x0..x18/x30、读 GICC_IAR、写 GICC_EOIR、重装定时器、`bl` 处理函数后 `eret`）；顺带修复 `set_vbar` 的寄存器编码（原先 Rt 被左移 5 位导致非法指令）；新增 `examples/embedded_irq.ru`，在 QEMU 中输出 `timer tick count = 3` 与 `IRQ COUNT OK`；CI `embedded-qemu` job 增加该回归，测试 `裸机定时器中断存根与向量表`。
   - 验收：QEMU 中断计数走 UART；panic 打印位置并停机。（已达成）
-- [ ] **K2 内存管理**：物理帧分配器、页表 + MMU、内核堆分配器（bump → slab）、地址空间与 MMIO 映射。
+- [x] **K2 内存管理**：物理帧分配器、页表 + MMU、内核堆分配器（bump → slab）、地址空间与 MMIO 映射。
   - 已完成（部分）：内核内存分配原语 `std/kernel/alloc.ru`（纯 rulang）——物理帧位图分配器（`frame_init`/`frame_alloc`/`frame_free`/`frame_used`，32 帧一字、位运算以乘除模拟）与 bump 内核堆（`heap_init`/`heap_alloc`/`heap_used`/`heap_reset`，8 字节对齐）；测试 `frame_allocator_bitmap`、`bump_heap_aligned_alloc`（随 `ruc test examples std` 运行）。
   - 已完成（部分）：slab 定长块分配器 `std/kernel/slab.ru`——`slab_init`/`slab_alloc`/`slab_free`/`slab_used`（空闲块表、O(1) 分配回收、重复释放与非法/越界偏移拒绝）与尺寸档位 `slab_class_for`（16/32/64/128/256）；测试 `slab_alloc_free_cycle`、`slab_size_classes`。
   - 已完成（部分）：页表与地址空间映射 `std/kernel/mmu.ru`——AArch64 风格三级页表（L1 1 GiB 块、L2 2 MiB 块、L3 4 KiB 页，每级 512 项），`mmu_table_new`/`mmu_map`/`mmu_lookup`/`mmu_unmap`/`mmu_translate`（含对齐与档位校验、块与页混用不互相干扰）；测试 `mmu_maps_4k_pages`、`mmu_maps_blocks_and_giant_pages`。
-  - 待做：把页表树落到物理帧、写 TTBR0/开启 MMU，并在 QEMU 中验收。
-  - 验收：打开 MMU 后内核继续运行；页表映射测试在 QEMU 通过。
+  - 已完成：真实 MMU——启动序言在 RAM 顶部（0x43F00000 起）写 L1/L2/L3 三级页表：L1[0] 以 1 GiB 块恒等映射设备区（Device-nGnRnE）、L1[1] 以 1 GiB 块恒等映射 RAM（Normal WB、inner shareable），L1[2]→L2[0]→L3[0] 把 VA 0x80000000 的 4 KiB 页映射到 PA 0x40000000；写 MAIR_EL1（Attr0=0x00、Attr1=0xFF）、TCR_EL1（4 KiB 粒度、T0SZ=25、IPS=40 位、禁用 TTBR1）、TTBR0_EL1，`dsb`/`isb` 后置 SCTLR_EL1.M 打开 MMU；新增 arm64 指令 `read_sctlr`/`write_sctlr`/`write_mair`/`write_tcr`/`write_ttbr0`/`instruction_barrier`/`data_sync_barrier`；新增 `examples/embedded_mmu.ru`（QEMU 输出 `MMU TRANSLATION OK`），CI `embedded-qemu` job 增加该回归，测试 `裸机MMU页表与地址翻译`。
+  - 验收：打开 MMU 后内核继续运行；页表映射测试在 QEMU 通过。（已达成）
 - [ ] **K3 调度与并发**：定时器中断与时钟节拍、调度器（协作 → 抢占）、上下文切换、语言级原子操作（`fetch_add`、`compare_exchange`、fence）。
   - 已完成（部分）：语言级原子操作内建 `std::atomic::new/load/store/fetch_add/compare_exchange/fence`（VM 实现，`sema` 已知能力 `std::atomic`）；测试 `原子操作内建`。
   - 验收：两个内核任务交替运行，输出顺序确定。

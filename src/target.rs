@@ -1389,6 +1389,9 @@ impl TargetAbi for SysVLinuxAbi {
 
 /// 裸机中断向量表在映像中的固定虚拟地址（2 KB 对齐，位于 .text 映射范围内）。
 pub const BARE_ARM64_VBAR: u64 = 0x4007_F000;
+/// 裸机页表固定放在 RAM 靠上位置（QEMU virt 256M RAM = 0x40000000..0x50000000）。
+/// L1 表占 4 KiB，紧接着是 L2、L3 表。
+pub const BARE_ARM64_PT_L1: u64 = 0x43F0_0000;
 
 pub struct BareMetalAarch64Abi {
     /// 程序带 `#[interrupt]` 函数时，启动序言负责打开 GICv2 与 EL1 物理定时器并解除 IRQ 屏蔽。
@@ -1415,6 +1418,38 @@ impl TargetAbi for BareMetalAarch64Abi {
         // 中断向量表基址：VBAR_EL1 指向映像内的固定 2 KB 对齐地址。
         a.mov_imm64(T0, BARE_ARM64_VBAR);
         a.set_vbar(T0);
+        // 页表：L1 表恒等映射设备区（1 GiB 块）与 RAM（1 GiB 块），
+        // 并用 L1→L2→L3 三级页表把 VA 0x80000000 映射到 PA 0x40000000，便于验证地址翻译。
+        let l2 = BARE_ARM64_PT_L1 + 0x1000;
+        let l3 = BARE_ARM64_PT_L1 + 0x2000;
+        a.mov_imm64(T0, BARE_ARM64_PT_L1);
+        a.mov_imm64(T1, 0x0000_0401);              // 设备 1 GiB 块（AttrIndx=0、AF）
+        a.store_base(T0, 0, T1);
+        a.mov_imm64(T1, 0x4000_0705);              // 普通内存 1 GiB 块（AttrIndx=1、AF、inner shareable）
+        a.store_base(T0, 8, T1);
+        a.mov_imm64(T1, l2 + 3);                   // L1[2] → L2 表描述符
+        a.store_base(T0, 16, T1);
+        a.mov_imm64(T0, l2);
+        a.mov_imm64(T1, l3 + 3);                   // L2[0] → L3 表描述符
+        a.store_base(T0, 0, T1);
+        a.mov_imm64(T0, l3);
+        a.mov_imm64(T1, 0x4000_0703);              // L3[0] = 4 KiB 页 → PA 0x40000000
+        a.store_base(T0, 0, T1);
+        // MAIR_EL1：Attr0 = 0x00（Device-nGnRnE），Attr1 = 0xFF（Normal WB）
+        a.mov_imm64(T0, 0xFF00);
+        a.write_mair(T0);
+        // TCR_EL1：4 KiB 粒度、T0SZ=25（39 位 VA，起始 L1）、inner shareable、IPS=40 位、禁用 TTBR1
+        a.mov_imm64(T0, 0x0000_0002_0080_3519);
+        a.write_tcr(T0);
+        a.mov_imm64(T0, BARE_ARM64_PT_L1);
+        a.write_ttbr0(T0);
+        a.data_sync_barrier();
+        a.instruction_barrier();
+        // SCTLR_EL1.M = 1：打开 MMU
+        a.read_sctlr(T0);
+        a.add_u8_imm8(T0, 1);
+        a.write_sctlr(T0);
+        a.instruction_barrier();
         if self.interrupts {
             // GICv2（QEMU virt：GICD 0x08000000，GICC 0x08010000）使能 PPI 14（EL1 物理定时器）。
             a.mov_imm64(T0, 0x0800_0000);

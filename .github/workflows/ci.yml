@@ -121,6 +121,7 @@ jobs:
           ./target/debug/ruc build --tests --native --target aarch64-unknown-none examples/embedded_tests.ru -o .ruc/embedded_tests.elf
           ./target/debug/ruc build --native --target aarch64-unknown-none embedded/bsp_qemu/main.ru -o .ruc/bsp_qemu.elf
           ./target/debug/ruc build --native --target aarch64-unknown-none examples/embedded_irq.ru -o .ruc/embedded_irq.elf
+          ./target/debug/ruc build --native --target aarch64-unknown-none examples/embedded_mmu.ru -o .ruc/embedded_mmu.elf
 
       - name: Run bare-metal ELF in QEMU
         shell: bash
@@ -145,6 +146,9 @@ jobs:
           cat .ruc/embedded_irq.out
           grep -q "IRQ COUNT OK" .ruc/embedded_irq.out
           grep -q "timer tick count = 3" .ruc/embedded_irq.out
+          timeout 10s qemu-system-aarch64 -machine virt -cpu cortex-a57 -nographic -m 256M -kernel .ruc/embedded_mmu.elf > .ruc/embedded_mmu.out 2>&1
+          cat .ruc/embedded_mmu.out
+          grep -q "MMU TRANSLATION OK" .ruc/embedded_mmu.out
           exit 0
 
   linux-aarch64:

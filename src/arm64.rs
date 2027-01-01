@@ -277,6 +277,13 @@ impl MachineCode for Arm64Asm {
     fn write_cntp_ctl(&mut self, reg: u8) { self.emit(0xD51B_E220 | phys(reg) as u32); }
     fn irq_unmask(&mut self) { self.emit(0xD503_42FF); }
     fn exception_return(&mut self) { self.emit(0xD69F_03E0); }
+    fn read_sctlr(&mut self, dst: u8) { self.emit(0xD538_1000 | phys(dst) as u32); }
+    fn write_sctlr(&mut self, reg: u8) { self.emit(0xD518_1000 | phys(reg) as u32); }
+    fn write_mair(&mut self, reg: u8) { self.emit(0xD518_A200 | phys(reg) as u32); }
+    fn write_tcr(&mut self, reg: u8) { self.emit(0xD518_2040 | phys(reg) as u32); }
+    fn write_ttbr0(&mut self, reg: u8) { self.emit(0xD518_2000 | phys(reg) as u32); }
+    fn instruction_barrier(&mut self) { self.emit(0xD503_3FDF); }
+    fn data_sync_barrier(&mut self) { self.emit(0xD503_3B9F); }
     fn ret(&mut self) { self.emit(0xD65F03C0); }
 
     fn push(&mut self, r: u8) {

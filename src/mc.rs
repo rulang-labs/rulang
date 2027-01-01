@@ -235,4 +235,18 @@ pub trait MachineCode {
     fn irq_unmask(&mut self) {}
     /// AArch64：`eret`（异常返回）。其它架构为空操作。
     fn exception_return(&mut self) {}
+    /// AArch64：`mrs dst, sctlr_el1`（读系统控制寄存器）。其它架构为空操作。
+    fn read_sctlr(&mut self, _dst: u8) {}
+    /// AArch64：`msr sctlr_el1, reg`（写系统控制寄存器，bit0 = M 打开 MMU）。其它架构为空操作。
+    fn write_sctlr(&mut self, _reg: u8) {}
+    /// AArch64：`msr mair_el1, reg`（内存属性间接寄存器）。其它架构为空操作。
+    fn write_mair(&mut self, _reg: u8) {}
+    /// AArch64：`msr tcr_el1, reg`（转换控制寄存器）。其它架构为空操作。
+    fn write_tcr(&mut self, _reg: u8) {}
+    /// AArch64：`msr ttbr0_el1, reg`（EL1 用户/内核低地址页表基址）。其它架构为空操作。
+    fn write_ttbr0(&mut self, _reg: u8) {}
+    /// AArch64：`isb`（指令同步屏障）。其它架构为空操作。
+    fn instruction_barrier(&mut self) {}
+    /// AArch64：`dsb ish`（数据同步屏障）。其它架构为空操作。
+    fn data_sync_barrier(&mut self) {}
 }
