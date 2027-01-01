@@ -2610,6 +2610,41 @@ fn wrap_elf_image(code: bytes) -> bytes {
     return out;
 }
 
+// ── 目标描述与分派（平台抽象）──
+// arch = CPU 后端（x86_64 / aarch64），format = 映像封装（elf64 / pe64 / macho），
+// abi = 系统调用/运行时 ABI（linux 等）。新增平台时在这里加表项并实现对应层。
+fn native_target_table() -> map {
+    return {
+        "linux-x86_64": {"name": "linux-x86_64", "arch": "x86_64", "format": "elf64", "abi": "linux"},
+        "linux-aarch64": {"name": "linux-aarch64", "arch": "aarch64", "format": "elf64", "abi": "linux"},
+    };
+}
+
+fn resolve_native_target(name: str) -> map {
+    let table = native_target_table();
+    if name == "" { return get(table, "linux-x86_64"); }
+    if !has(table, name) {
+        println("error: unsupported target `" + name + "` (supported: " + join(keys(table), ", ") + ")");
+        exit(1);
+    }
+    return get(table, name);
+}
+
+/// 按目标的 arch/format 分派到对应后端，返回最终映像字节。
+fn compile_for_target(program: map, target: map) -> bytes {
+    let arch = get(target, "arch");
+    let format = get(target, "format");
+    if format != "elf64" {
+        println("error: unsupported image format `" + format + "` for target `" + get(target, "name") + "`");
+        exit(1);
+    }
+    if arch == "x86_64" { return nx_compile_program(program); }
+    if arch == "aarch64" { return a64_compile_program(program); }
+    println("error: unsupported architecture `" + arch + "` for target `" + get(target, "name") + "`");
+    exit(1);
+    return bytes_of("");
+}
+
 // ── AArch64 最小后端（P4-1 起步）：字符串常量的 println/print ──
 
 fn a64_emit(code: bytes, word: int) -> unit {
@@ -11675,13 +11710,8 @@ fn main() {
     set(program, "extern_funcs", get(st, "extern_funcs"));
     var target_name = "";
     if has(opts, "target") { target_name = get(opts, "target"); }
-    var image = nx_compile_program(program);
-    if target_name == "linux-aarch64" {
-        image = a64_compile_program(program);
-    } else if target_name != "" && target_name != "linux-x86_64" {
-        println("error: unsupported target `" + target_name + "` (supported: linux-x86_64, linux-aarch64)");
-        exit(1);
-    }
+    let target = resolve_native_target(target_name);
+    let image = compile_for_target(program, target);
     let out_path: str = get(opts, "out_path");
     write_bytes(out_path, image);
     println("built native executable " + out_path + " (" + str(len(image)) + " bytes)");
