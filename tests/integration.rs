@@ -5500,6 +5500,22 @@ fn t_add() {
     assert!(!out.status.success(), "unknown diagnostic code must exit non-zero");
     assert!(String::from_utf8_lossy(&out.stdout).contains("unknown diagnostic code"), "{}",
         String::from_utf8_lossy(&out.stdout));
+
+    // targets：本编译器支持的目标行必须与 Stage 0 的表格行逐字节一致
+    let out = Command::new(&seed).current_dir(root()).args(["targets"]).output().unwrap();
+    assert!(out.status.success(), "targets failed: {}", String::from_utf8_lossy(&out.stderr));
+    let targets_out = String::from_utf8_lossy(&out.stdout).to_string();
+    let (_, stage0_targets, _) = run_cli(&["targets"]);
+    for line in targets_out.lines() {
+        assert!(stage0_targets.contains(line), "targets line not in stage0 output: {:?}", line);
+    }
+    assert!(targets_out.contains("linux-aarch64"), "{}", targets_out);
+
+    let out = Command::new(&seed).current_dir(root()).args(["targets", "--json"]).output().unwrap();
+    assert!(out.status.success(), "targets --json failed: {}", String::from_utf8_lossy(&out.stderr));
+    let targets_json = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(targets_json.contains("\"name\":\"linux-x86_64\",\"arch\":\"x86_64\",\"format\":\"ELF64\",\"os\":\"linux\""), "{}", targets_json);
+    assert!(targets_json.contains("\"name\":\"linux-aarch64\""), "{}", targets_json);
 }
 
 #[test]

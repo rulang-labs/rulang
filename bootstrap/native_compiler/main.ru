@@ -12278,6 +12278,42 @@ fn cmd_explain(argv: list) -> unit {
     exit(1);
 }
 
+fn pad_to(s: str, width: int) -> str {
+    var out = s;
+    while len(out) < width { out = out + " "; }
+    return out;
+}
+
+/// 运行本编译器的宿主机目标名（`targets` 展示用；目前只产出 linux 种子）。
+fn host_target_name() -> str {
+    let c = std::env::cwd();
+    if len(c) > 1 && slice(c, 1, 2) == ":" { return "windows-x86_64"; }
+    return "linux-x86_64";
+}
+
+/// `ruc targets [--json]`：本编译器当前可产出的原生目标（linux-x86_64 / linux-aarch64）。
+fn cmd_targets(argv: list) -> unit {
+    needs { std::io, std::env }
+    var want_json = false;
+    var i = 1;
+    while i < len(argv) {
+        if str(get(argv, i)) == "--json" { want_json = true; }
+        i = i + 1;
+    }
+    let host = host_target_name();
+    if want_json {
+        print("{\"host\":\"" + host + "\",\"targets\":[{\"name\":\"linux-x86_64\",\"arch\":\"x86_64\",\"format\":\"ELF64\",\"os\":\"linux\"},{\"name\":\"linux-aarch64\",\"arch\":\"aarch64\",\"format\":\"ELF64\",\"os\":\"linux\"}],\"cpu_levels\":[{\"name\":\"x86-64\",\"arch\":\"x86_64\",\"features\":[\"sse2\"]},{\"name\":\"x86-64-v2\",\"arch\":\"x86_64\",\"features\":[\"sse2\",\"sse4_2\",\"popcnt\"]},{\"name\":\"x86-64-v3\",\"arch\":\"x86_64\",\"features\":[\"sse2\",\"sse4_2\",\"popcnt\",\"avx\",\"avx2\",\"bmi2\"]},{\"name\":\"armv8-a\",\"arch\":\"aarch64\",\"features\":[\"neon\"]},{\"name\":\"armv8.2-a\",\"arch\":\"aarch64\",\"features\":[\"neon\",\"lse\"]}]}\n");
+        return;
+    }
+    println("native targets (host: " + host + ")");
+    println("");
+    println("  " + pad_to("target", 22) + " " + pad_to("arch", 8) + " " + pad_to("format", 8) + " os");
+    println("  " + pad_to("linux-x86_64", 22) + " " + pad_to("x86_64", 8) + " " + pad_to("ELF64", 8) + " linux");
+    println("  " + pad_to("linux-aarch64", 22) + " " + pad_to("aarch64", 8) + " " + pad_to("ELF64", 8) + " linux");
+    println("");
+    println("build with: ruc build --native --target <target> <file.ru> [-o out]");
+}
+
 fn default_native_out_path(in_path: str) -> str {
     var i = len(in_path);
     while i > 0 {
@@ -12378,6 +12414,7 @@ fn usage() -> unit {
     println("       ruc verify <file>... --sig <sigfile> [--pub <hex>]");
     println("       ruc doc [--json] <file.ru>");
     println("       ruc explain <diagnostic-code>");
+    println("       ruc targets [--json]");
 }
 
 fn create_project(name: str) -> unit {
@@ -13474,6 +13511,7 @@ fn main() {
         if cmd0 == "verify" { cmd_verify(argv); return; }
         if cmd0 == "doc" { cmd_doc(argv); return; }
         if cmd0 == "explain" { cmd_explain(argv); return; }
+        if cmd0 == "targets" { cmd_targets(argv); return; }
     }
     let opts = parse_native_args(argv);
     let mode: str = get(opts, "mode");
