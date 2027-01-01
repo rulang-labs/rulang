@@ -209,6 +209,8 @@
   - 已完成：BSP 源码层——`std/bsp/pl011.ru` 用 rulang 封装 QEMU virt 的 PL011 UART（`uart_init`/`uart_tx_ready`/`uart_putc`/`uart_puts`/`uart_println`/`uart_print_int`），通过 `ru.toml` 的 path 依赖并入固件；示例工程 `embedded/bsp_qemu/`（`ruc build --native --target aarch64-unknown-none embedded/bsp_qemu/main.ru`）在 QEMU 中输出 `rulang bare-metal BSP: PL011 UART driver ok` 与 `answer = 42`；CI `embedded-qemu` job 增加该回归，测试 `裸机BSP源码层驱动串口`。
   - 验收：QEMU 中断计数走 UART；panic 打印位置并停机。
 - [ ] **K2 内存管理**：物理帧分配器、页表 + MMU、内核堆分配器（bump → slab）、地址空间与 MMIO 映射。
+  - 已完成（部分）：内核内存分配原语 `std/kernel/alloc.ru`（纯 rulang）——物理帧位图分配器（`frame_init`/`frame_alloc`/`frame_free`/`frame_used`，32 帧一字、位运算以乘除模拟）与 bump 内核堆（`heap_init`/`heap_alloc`/`heap_used`/`heap_reset`，8 字节对齐）；测试 `frame_allocator_bitmap`、`bump_heap_aligned_alloc`（随 `ruc test examples std` 运行）。
+  - 待做：slab 分配器、页表 + MMU 与地址空间映射。
   - 验收：打开 MMU 后内核继续运行；页表映射测试在 QEMU 通过。
 - [ ] **K3 调度与并发**：定时器中断与时钟节拍、调度器（协作 → 抢占）、上下文切换、语言级原子操作（`fetch_add`、`compare_exchange`、fence）。
   - 已完成（部分）：语言级原子操作内建 `std::atomic::new/load/store/fetch_add/compare_exchange/fence`（VM 实现，`sema` 已知能力 `std::atomic`）；测试 `原子操作内建`。

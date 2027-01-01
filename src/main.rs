@@ -563,9 +563,15 @@ fn collect_ru_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 fn cmd_test(args: &[String]) -> Result<(), String> {
-    let target = args.first().map(|s| s.as_str()).unwrap_or("examples");
+    let targets: Vec<String> = if args.is_empty() {
+        vec!["examples".to_string()]
+    } else {
+        args.to_vec()
+    };
     let mut files = Vec::new();
-    collect_ru_files(Path::new(target), &mut files)?;
+    for target in &targets {
+        collect_ru_files(Path::new(target), &mut files)?;
+    }
     files.sort();
     let mut passed = 0usize;
     let mut failed = Vec::new();
