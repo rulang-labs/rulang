@@ -5308,3 +5308,30 @@ fn check与test加载path依赖() {
     assert!(ok, "ruc test should load path deps: {}{}", out, err);
     assert!(out.contains("1 passed / 1 total"), "{}", out);
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子支持target选项生成不同架构可执行文件() {
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let src = temp_file("nc_target.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    println(\"target ok\");\n}\n");
+    let out_x64 = root().join(".ruc").join("test").join("nc_target_x64.elf");
+    let out_arm = root().join(".ruc").join("test").join("nc_target_arm64.elf");
+    let run = |args: &[&str]| {
+        let out = Command::new(&seed).current_dir(root()).args(args).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    };
+    run(&["build", src.to_str().unwrap(), "-o", out_x64.to_str().unwrap()]);
+    run(&["build", src.to_str().unwrap(), "--target", "linux-aarch64", "-o", out_arm.to_str().unwrap()]);
+    let x64 = fs::read(&out_x64).unwrap();
+    let arm = fs::read(&out_arm).unwrap();
+    assert_eq!(&x64[0..4], b"\x7fELF");
+    assert_eq!(&arm[0..4], b"\x7fELF");
+    assert_eq!(u16::from_le_bytes([x64[18], x64[19]]), 62, "x86-64 e_machine");
+    assert_eq!(u16::from_le_bytes([arm[18], arm[19]]), 183, "aarch64 e_machine");
+    // x86-64 产物可直接运行
+    make_executable(&out_x64);
+    let res = Command::new(&out_x64).output().unwrap();
+    assert!(res.status.success());
+    assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), "target ok");
+}
