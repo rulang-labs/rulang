@@ -77,7 +77,7 @@ pub fn check_with_externs(
     let mut diags = Vec::new();
     let mut funcs: HashMap<String, (usize, Vec<(String, String)>, Option<String>)> = HashMap::new();
     let mut uses: HashSet<String> = HashSet::new();
-    let mut globals: HashMap<String, String> = HashMap::new();
+    let mut globals: HashMap<String, (String, bool)> = HashMap::new();
     let mut extern_names: HashSet<String> = HashSet::new();
     let mut ext_modules: HashSet<String> = HashSet::new();
     for f in externs {
@@ -103,7 +103,7 @@ pub fn check_with_externs(
                     uses.insert(short.to_string());
                 }
             }
-            Node::Let { name, ty, .. } => {
+            Node::Let { name, ty, mutable, .. } => {
                 if globals.contains_key(name) {
                     diags.push(Diag { line, col, message: format!("global variable `{}` is already defined", name) });
                 }
@@ -112,7 +112,7 @@ pub fn check_with_externs(
                     diags.push(Diag { line, col, message: format!("unknown type `{}`; available types: {}", t, KNOWN_TYPES.join(", ")) });
                     }
                 }
-                globals.insert(name.clone(), ty.clone().unwrap_or_else(|| "any".to_string()));
+                globals.insert(name.clone(), (ty.clone().unwrap_or_else(|| "any".to_string()), *mutable));
             }
             Node::Fn { name, params, ret, .. } => {
                 if funcs.contains_key(name) {
@@ -166,10 +166,18 @@ pub fn check_with_externs(
     for &id in &prog.top {
         let (line, col) = prog.span(id);
         match prog.get(id) {
-            Node::Let { ty, init, .. } => {
-                let scope: HashMap<String, String> = globals.clone();
+            Node::Let { name, ty, init, mutable, .. } => {
+                let scope: HashMap<String, (String, bool)> = globals.clone();
                 let mut flow = Flow::default();
                 let inferred = infer_type(prog, *init, &scope, builtins, &funcs, &uses, &mut flow, &mut diags);
+                if ty.is_none() {
+                    // 未标注类型的全局量：用初始化表达式推断，避免默认落成 any（issue #5）。
+                    if let Some(it) = &inferred {
+                        if it != "any" {
+                            globals.insert(name.clone(), (it.clone(), *mutable));
+                        }
+                    }
+                }
                 if let (Some(t), Some(it)) = (ty, inferred) {
                     check_int_literal_width(prog, *init, t, &mut diags);
                     check_array_literal(prog, *init, t, &mut diags);
@@ -190,9 +198,9 @@ pub fn check_with_externs(
                         });
                     }
                 }
-                let mut scope: HashMap<String, String> = globals.clone();
+                let mut scope: HashMap<String, (String, bool)> = globals.clone();
                 for (p, t) in params {
-                    scope.insert(p.clone(), t.clone());
+                    scope.insert(p.clone(), (t.clone(), true));
                 }
                 let mut has_return = false;
                 let mut flow = Flow::default();
@@ -358,7 +366,7 @@ impl Flow {
 fn check_stmt(
     prog: &Program,
     id: usize,
-    scope: &mut HashMap<String, String>,
+    scope: &mut HashMap<String, (String, bool)>,
     ret_ty: Option<&str>,
     has_return: &mut bool,
     builtins: &HashMap<String, (usize, usize)>,
@@ -370,7 +378,7 @@ fn check_stmt(
     let sid = id as u32;
     let (line, col) = prog.span(sid);
     match prog.get(sid) {
-        Node::Let { name, ty, init, .. } => {
+        Node::Let { name, ty, init, mutable, .. } => {
             let it = infer_type(prog, *init, scope, builtins, funcs, uses, flow, diags);
             let init_owned = it.as_deref().map(is_owned_type).unwrap_or(false);
             let declared = match ty {
@@ -392,7 +400,7 @@ fn check_stmt(
                 }
                 None => it.unwrap_or_else(|| "any".to_string()),
             };
-            scope.insert(name.clone(), declared);
+            scope.insert(name.clone(), (declared, *mutable));
             if matches!(prog.get(*init),
                 Node::Unary { op: crate::ast::UnOp::Ref | crate::ast::UnOp::RefMut, .. })
             {
@@ -420,6 +428,14 @@ fn check_stmt(
             let vt = infer_type(prog, *value, scope, builtins, funcs, uses, flow, diags);
             let value_owned = vt.as_deref().map(is_owned_type).unwrap_or(false);
             let tt = infer_type(prog, *target, scope, builtins, funcs, uses, flow, diags);
+            if let Node::Var(tgt) = prog.get(*target) {
+                if let Some((_, false)) = scope.get(tgt) {
+                    diags.push(Diag {
+                        line, col,
+                        message: format!("cannot assign to immutable variable `{}` (declare it with `var`)", tgt),
+                    });
+                }
+            }
             if let (Some(t), Some(v)) = (tt, vt) {
                 check_int_literal_width(prog, *value, &t, diags);
                 check_array_literal(prog, *value, &t, diags);
@@ -470,13 +486,25 @@ fn check_stmt(
         Node::For { var, iter, body } => {
             let it = infer_type(prog, *iter, scope, builtins, funcs, uses, flow, diags);
             let iter_owned = it.as_deref().map(is_owned_type).unwrap_or(false);
-            if let Some(t) = it {
-                if !matches!(t.as_str(), "list" | "str" | "bytes" | "map") && !is_array_type(&t) {
+            if let Some(t) = &it {
+                if !matches!(t.as_str(), "list" | "str" | "bytes" | "map") && !is_array_type(t) {
                     diags.push(Diag { line, col, message: format!("`for` can only iterate over list/str/bytes/map, got `{}`", t) });
                 }
             }
+            // 循环变量类型跟随被迭代的容器：map 迭代得到键（str），list 元素为 any。
+            let elem_ty = match it.as_deref() {
+                Some("list") => "any".to_string(),
+                Some("str") => "str".to_string(),
+                Some("bytes") => "int".to_string(),
+                Some("map") => "str".to_string(),
+                Some(t) if is_array_type(t) => {
+                    let inner = t.trim_start_matches('[').trim_end_matches(']');
+                    inner.split(';').next().unwrap_or("any").trim().to_string()
+                }
+                _ => "any".to_string(),
+            };
             let mut s = scope.clone();
-            s.insert(var.clone(), "int".to_string());
+            s.insert(var.clone(), (elem_ty, false));
             let snap = flow.borrow_snapshot();
             if iter_owned {
                 if let Node::Var(name) = prog.get(*iter) {
@@ -561,7 +589,7 @@ fn check_stmt(
 fn check_expr_type(
     prog: &Program,
     id: u32,
-    scope: &HashMap<String, String>,
+    scope: &HashMap<String, (String, bool)>,
     expected: &str,
     builtins: &HashMap<String, (usize, usize)>,
     funcs: &FuncTable,
@@ -583,7 +611,7 @@ fn check_expr_type(
 fn infer_type(
     prog: &Program,
     id: u32,
-    scope: &HashMap<String, String>,
+    scope: &HashMap<String, (String, bool)>,
     builtins: &HashMap<String, (usize, usize)>,
     funcs: &FuncTable,
     uses: &HashSet<String>,
@@ -618,7 +646,7 @@ fn infer_type(
                 });
             }
             match scope.get(name) {
-                Some(t) => Some(t.clone()),
+                Some((t, _)) => Some(t.clone()),
                 None => {
                     diags.push(Diag { line, col, message: format!("undefined variable `{}`", name) });
                     None

@@ -2803,7 +2803,7 @@ fn a64_emit_function(program: map, fid: int, code: bytes,
                 push(str_fixups, [p1, p2, b]);
                 a64_push_x0(code);
             } else {
-                let v = 0;
+                var v = 0;
                 if tag == 1 {
                     if get(record, "bool") { v = 1; }
                 } else {
@@ -10850,7 +10850,7 @@ let vm_atomics = [];
 // 字节串转小写十六进制。
 fn serve_hex(data: bytes) -> str {
     let digits = "0123456789abcdef";
-    let out = "";
+    var out = "";
     var i = 0;
     while i < len(data) {
         let b = get(data, i);
@@ -11129,7 +11129,7 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     } else if name == "join" || name == "std::str::join" {
         let sep = str(pop(stack));
         let items = pop(stack);
-        let joined = "";
+        var joined = "";
         var ji = 0;
         while ji < len(items) {
             if ji > 0 { joined = joined + sep; }

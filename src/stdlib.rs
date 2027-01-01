@@ -206,6 +206,25 @@ fn atomic_index(raw: i64) -> Result<usize, String> {
     Ok(raw as usize)
 }
 
+/// option/result 在 VM 中的表示：两元素列表 `[tag, payload]`，tag=1 表示 some/ok，0 表示 none/err。
+pub fn option_tag(v: &Value) -> i64 {
+    match v {
+        Value::List(id) => crate::arena::with_list(*id, |items| match items.first() {
+            Some(Value::Int(t)) => *t,
+            _ => 0,
+        }),
+        _ => 0,
+    }
+}
+
+/// 取 option/result 的载荷（没有载荷时为 unit）。
+pub fn option_payload(v: &Value) -> Value {
+    match v {
+        Value::List(id) => crate::arena::with_list(*id, |items| items.get(1).cloned().unwrap_or(Value::Unit)),
+        _ => Value::Unit,
+    }
+}
+
 pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, String> {
     let name = canonical_name(name);
     // 参数个数防御性校验（正常已由 sema 检查）
@@ -809,6 +828,33 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         | "std::mmio::read64" | "std::mmio::write64"
         | "std::mmio::barrier" =>
             Err("std::mmio is only available on bare-metal targets".to_string()),
+        // ── std::option / std::result ──
+        "std::option::some" | "std::result::ok" => Ok(Value::list(vec![Value::Int(1), a[0].clone()])),
+        "std::option::none" => Ok(Value::list(vec![Value::Int(0), Value::Unit])),
+        "std::result::err" => Ok(Value::list(vec![Value::Int(0), a[0].clone()])),
+        "std::option::is_some" | "std::result::is_ok" => Ok(Value::Bool(option_tag(&a[0]) == 1)),
+        "std::option::is_none" | "std::result::is_err" => Ok(Value::Bool(option_tag(&a[0]) == 0)),
+        "std::option::unwrap" | "std::result::unwrap" => {
+            if option_tag(&a[0]) == 1 {
+                Ok(option_payload(&a[0]))
+            } else {
+                Err(format!("called `{}` on a none/err value", name))
+            }
+        }
+        "std::result::unwrap_err" => {
+            if option_tag(&a[0]) == 0 {
+                Ok(option_payload(&a[0]))
+            } else {
+                Err("called `unwrap_err` on an ok value".to_string())
+            }
+        }
+        "std::option::unwrap_or" | "std::result::unwrap_or" => {
+            if option_tag(&a[0]) == 1 {
+                Ok(option_payload(&a[0]))
+            } else {
+                Ok(a[1].clone())
+            }
+        }
         _ => Err(format!("unregistered builtin `{}`", name)),
     }
 }

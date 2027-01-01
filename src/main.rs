@@ -665,7 +665,11 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
     let file = args.iter().find(|a| !a.starts_with("--"))
         .ok_or("usage: ruc check [--json] <file.ru>")?;
     let t0 = Instant::now();
-    let src = read_src(file)?;
+    let bundle = collect_dependency_bundle(file)?;
+    let src = match &bundle.source {
+        Some(s) => s.clone(),
+        None => read_src(file)?,
+    };
 
     let mut items: Vec<String> = Vec::new();
     let mut human: Vec<String> = Vec::new();
@@ -685,7 +689,7 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
             return emit_check_diags(json, items, human);
         }
     };
-    let externs = collect_dependency_bundle(file)?.externs;
+    let externs = bundle.externs.clone();
     let diags = sema::check_with_externs(&prog, &stdlib::builtin_arities(), &externs);
     if !diags.is_empty() {
         for d in &diags {
@@ -795,7 +799,12 @@ fn cmd_test(args: &[String]) -> Result<(), String> {
     let mut total = 0usize;
     for file in &files {
         let path = file.to_string_lossy();
-        let src = read_src(&path)?;
+        // 依赖源码一并装入（与 run/build 一致），否则 `ruc test` 看不到 path 依赖的函数。
+        let bundle = collect_dependency_bundle(&path)?;
+        let src = match &bundle.source {
+            Some(s) => s.clone(),
+            None => read_src(&path)?,
+        };
         let tokens = lexer::lex(&src)
             .map_err(|e| format!("{}:{}:{}：{}", file.display(), e.line, e.col, e.message))?;
         let prog = parser::parse(&tokens)
@@ -807,11 +816,19 @@ fn cmd_test(args: &[String]) -> Result<(), String> {
             }
         }).collect();
         if test_names.is_empty() { continue; }
-        let bc = compile_file(&path)?;
+        let bc = daemon::compile_source_with_externs(&src, &bundle.externs)?;
         for name in test_names {
             total += 1;
             let mut vm = Vm::new(Vec::new());
             vm.echo_stdout = false;
+            // 与 main 入口一致：先执行全局初始化 `$init`，再跑测试函数（issue #2）。
+            if bc.funcs.iter().any(|f| f.name == "$init") {
+                if let Err(e) = vm.call_function(&bc, "$init", Vec::new()) {
+                    failed.push(format!("{}::{} — $init failed: {}", file.display(), name, e));
+                    println!("  FAIL {}::{}: $init failed: {}", file.display(), name, e);
+                    continue;
+                }
+            }
             match vm.call_function(&bc, &name, Vec::new()) {
                 Ok(_) => { passed += 1; println!("  PASS {}::{}", file.display(), name); }
                 Err(e) => {

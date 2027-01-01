@@ -416,6 +416,21 @@
 
 ---
 
+## 实测反馈修复（2027-01-02）
+
+来自另一台机器的 `ruc 0.0.1` 使用反馈，VM/语义层已修：
+
+- [x] **#1 option/result 在 VM 未注册**：`stdlib.rs` 补 `option/result` 内建（some/none/ok/err/is_*/unwrap*/unwrap_err），VM 用两元素列表 `[tag, payload]` 表示；`OP_TRY`（`?`）实现提前返回。测试 `VM支持option与result内建和问号`。（原生后端 `str(option)` 输出仍与 VM 不一致，待修）
+- [x] **#2 `#[test]` 不跑全局初始化**：`cmd_test` 在跑测试函数前先执行 `$init`。测试 `test函数执行全局初始化`。
+- [x] **#3 `for k in map` 得到 unit**：VM `index_get` 对 map 的整数下标返回第 i 个键（字典序），`for` 脱糖遍历即可取键。测试 `for遍历map得到键`。
+- [x] **#4 `let` 可被重新赋值**：`sema` 作用域改为 `(类型, 可变)`，对 `let` 赋值报 `cannot assign to immutable variable`。测试 `let不可重新赋值`。
+- [x] **#5 全局量无类型标注推断成 any**：第二遍对未标注类型的全局量用初始化表达式推断。测试 `无类型标注的全局量从初始化推断`。
+- [x] **#9 `for` 循环变量一律当 int**：循环变量类型跟随被迭容器（map→str、str→str、bytes→int、list→any、[T;N]→T）。测试见 `VM支持option与result内建和问号`。
+- [x] **#10 `ruc check` / `ruc test` 不加载 path 依赖**：两者改为走 `collect_dependency_bundle`（合并依赖源码 + 外部契约签名）。测试 `check与test加载path依赖`。
+- [ ] 已知未修：原生后端 `option/result` 的 `str()` 输出（与 VM 表示不一致）；`std::net::tcp_serve` 单行/单线程限制；无函数值/闭包；无多文件 `mod` 命名空间。
+
+---
+
 ## 验收命令速查
 
 ```bash

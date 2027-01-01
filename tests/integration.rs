@@ -1567,7 +1567,7 @@ use std::io;
 use std::json;
 use std::str;
 
-let 全局计数 = 0;
+var 全局计数 = 0;
 var 全局前缀 = "值";
 let 全局表 = {"甲": 1, "乙": 2};
 
@@ -5177,4 +5177,134 @@ fn helper(x: int) -> int { return x; }
         src.to_str().unwrap(), "--interface", "-o", st1_out.to_str().unwrap()]);
     assert!(ok, "stage1 interface failed: {}{}", out1, err1);
     assert_eq!(fs::read_to_string(&st1_out).unwrap(), ref_text, "stage1 .rui differs from stage0");
+}
+
+#[test]
+fn VM支持option与result内建和问号() {
+    let src = temp_file("vm_option.ru", r#"
+use std::io;
+use std::option;
+use std::result;
+
+fn get(n: int) -> option {
+    if n > 0 { return some(n); }
+    return none();
+}
+
+fn bump(n: int) -> option {
+    let v = get(n)?;
+    return some(v + 1);
+}
+
+fn parse_positive(n: int) -> result {
+    if n > 0 { return ok(n); }
+    return err("negative");
+}
+
+fn main() {
+    needs { std::io }
+    println(str(is_some(some(1))));
+    println(str(unwrap(some(7))));
+    println(str(is_none(none())));
+    println(str(unwrap_or(none(), 42)));
+    println(str(unwrap(bump(5))));
+    println(str(is_none(bump(0))));
+    println(str(is_ok(parse_positive(3))));
+    println(str(unwrap_err(parse_positive(-1))));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "vm option run failed: {}{}", out, err);
+    let lines: Vec<&str> = out.lines().take(8).collect();
+    assert_eq!(lines, vec!["true", "7", "true", "42", "6", "true", "true", "negative"], "{}", out);
+}
+
+#[test]
+fn for遍历map得到键() {
+    let src = temp_file("for_map.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    let m = {"b": 2, "a": 1};
+    for k in m { println(k + "=" + str(m[k])); }
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "for over map failed: {}{}", out, err);
+    let lines: Vec<&str> = out.lines().take(2).collect();
+    assert_eq!(lines, vec!["a=1", "b=2"], "{}", out);
+}
+
+#[test]
+fn let不可重新赋值() {
+    let src = temp_file("let_immutable.ru", r#"
+use std::io;
+fn main() {
+    needs { std::io }
+    let x = 1;
+    x = 2;
+    println(str(x));
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", src.to_str().unwrap()]);
+    assert!(!ok, "assigning to a `let` binding must be rejected");
+    assert!(err.contains("cannot assign to immutable variable"), "{}", err);
+    let ok_src = temp_file("let_immutable_ok.ru", "fn main() { var x = 1; x = 2; }\n");
+    let (ok, _, err) = run_cli(&["check", ok_src.to_str().unwrap()]);
+    assert!(ok, "var assignment should be allowed: {}", err);
+}
+
+#[test]
+fn 无类型标注的全局量从初始化推断() {
+    let src = temp_file("global_infer.ru", r#"
+let ROUTES = [1, 2, 3];
+fn main() {
+    needs { std::io }
+    var s = 0;
+    for r in ROUTES { s = s + r; }
+    println(str(s));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "global inference run failed: {}{}", out, err);
+    assert!(out.starts_with("6"), "{}", out);
+}
+
+#[test]
+fn test函数执行全局初始化() {
+    let src = temp_file("test_global_init.ru", r#"
+use std::assert;
+
+let GREETING = "hi";
+
+#[test]
+fn t_global() {
+    assert::eq(GREETING, "hi");
+}
+
+fn main() { }
+"#);
+    let (ok, out, err) = run_cli(&["test", src.to_str().unwrap()]);
+    assert!(ok, "ruc test failed: {}{}", out, err);
+    assert!(out.contains("1 passed / 1 total"), "{}", out);
+}
+
+#[test]
+fn check与test加载path依赖() {
+    let base = root().join(".ruc").join("test").join("dep_check");
+    let _ = fs::remove_dir_all(&base);
+    let lib = base.join("lib");
+    let app = base.join("app");
+    fs::create_dir_all(&lib).unwrap();
+    fs::create_dir_all(&app).unwrap();
+    fs::write(lib.join("ru.toml"), "[package]\nname = \"myutil\"\nversion = \"0.1.0\"\nentry = \"util.ru\"\n").unwrap();
+    fs::write(lib.join("util.ru"), "fn add2(x: int) -> int { return x + 2; }\n").unwrap();
+    fs::write(app.join("ru.toml"), "[package]\nname = \"depapp\"\nversion = \"0.1.0\"\nentry = \"main.ru\"\n\n[dependencies]\nmyutil = { path = \"../lib\" }\n").unwrap();
+    fs::write(app.join("main.ru"), "use std::assert;\n#[test]\nfn t_dep() { assert::eq(add2(3), 5); }\nfn main() { let x = add2(3); }\n").unwrap();
+    let main_ru = app.join("main.ru");
+    let (ok, out, err) = run_cli(&["check", main_ru.to_str().unwrap()]);
+    assert!(ok, "ruc check should load path deps: {}{}", out, err);
+    let (ok, out, err) = run_cli(&["test", main_ru.to_str().unwrap()]);
+    assert!(ok, "ruc test should load path deps: {}{}", out, err);
+    assert!(out.contains("1 passed / 1 total"), "{}", out);
 }

@@ -2755,7 +2755,7 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     } else if name == "join" || name == "std::str::join" {
         let sep = str(pop(stack));
         let items = pop(stack);
-        let joined = "";
+        var joined = "";
         var ji = 0;
         while ji < len(items) {
             if ji > 0 { joined = joined + sep; }
@@ -3335,7 +3335,7 @@ fn decode_bytecode(data: bytes) -> map {
         } else {
             let length = bc_u32(data, pos);
             pos = pos + 4;
-            let text = "";
+            var text = "";
             if tag == 2 { text = text_of(slice(data, pos, pos + length)); }
             push(consts, {"tag": 2, "v": text});
             pos = pos + length;

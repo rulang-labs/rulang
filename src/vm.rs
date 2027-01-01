@@ -278,6 +278,26 @@ impl Vm {
                 continue;
             }
 
+            // `?`：成功取载荷，失败提前把 none/err 返回给调用者。
+            if ins.op == OP_TRY {
+                self.frames.last_mut().unwrap().pc += 1;
+                let v = self.stack.pop().ok_or("OP_TRY stack underflow")?;
+                if crate::stdlib::option_tag(&v) == 1 {
+                    self.stack.push(crate::stdlib::option_payload(&v));
+                    continue;
+                }
+                let fd = self.frames.last().unwrap().stack_depth;
+                if self.stack.len() != fd {
+                    return Err(format!("internal error: operand stack imbalance in function `{}`", bc.funcs[fi].name));
+                }
+                self.frames.pop();
+                if self.frames.is_empty() {
+                    return Ok(v);
+                }
+                self.stack.push(v);
+                continue;
+            }
+
             // 区域栈与 drop（P1 基础）：VM 值由 Rc 托管，回滚只需截断操作数栈。
             if ins.op == OP_REGION_ENTER {
                 self.frames.last_mut().unwrap().pc += 1;
@@ -570,6 +590,15 @@ pub fn index_get(target: &Value, idx: &Value) -> Result<Value, String> {
             })
         }
         Value::Map(m) => {
+            // 整数下标用于 `for k in map` 的脱糖遍历：按键的字典序返回第 i 个键。
+            if let Value::Int(i) = idx {
+                return crate::arena::with_map(*m, |v| {
+                    if *i < 0 || *i as usize >= v.len() {
+                        return Err(format!("map key index {} out of bounds (length {})", i, v.len()));
+                    }
+                    Ok(Value::str(v.keys().nth(*i as usize).cloned().unwrap_or_default()))
+                });
+            }
             Ok(idx.with_key(|k| crate::arena::with_map(*m, |v| v.get(k).cloned().unwrap_or(Value::Unit))))
         }
         _ => Err(format!("`{}` does not support indexing", target.type_name())),
