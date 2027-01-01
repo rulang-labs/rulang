@@ -5137,3 +5137,44 @@ fn 域名站点与默认注册表() {
     assert!(pages.contains("actions/deploy-pages"), "{}", pages);
     assert!(pages.contains("path: site"), "{}", pages);
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子与Stage1支持接口生成() {
+    let src = temp_file("stage1_iface.ru", r#"
+#[export]
+fn add(a: int, b: int) -> int { return a + b; }
+
+#[export]
+fn read_cfg(path: str) -> str {
+    needs { std::fs }
+    return path;
+}
+
+fn helper(x: int) -> int { return x; }
+"#);
+    let reference = root().join(".ruc").join("test").join("stage1_iface_ref.rui");
+    let (ok, _, err) = run_cli(&["build", "--interface", src.to_str().unwrap(), "-o", reference.to_str().unwrap()]);
+    assert!(ok, "stage0 interface failed: {}", err);
+    let ref_text = fs::read_to_string(&reference).unwrap();
+    assert!(ref_text.contains("fn add(a: int, b: int) -> int"), "{}", ref_text);
+    assert!(ref_text.contains("fn read_cfg(path: str) -> str needs { std::fs }"), "{}", ref_text);
+
+    // native seed compiler
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let nc_out = root().join(".ruc").join("test").join("stage1_iface_nc.rui");
+    let out = Command::new(&seed).current_dir(root())
+        .args(["build", src.to_str().unwrap(), "--interface", "-o", nc_out.to_str().unwrap()])
+        .output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read_to_string(&nc_out).unwrap(), ref_text, "native seed .rui differs from stage0");
+
+    // Stage 1 bytecode seed
+    let seed1 = root().join("bootstrap").join("seed_py").join("stage1.rubc");
+    let st1_out = root().join(".ruc").join("test").join("stage1_iface_st1.rui");
+    let (ok, out1, err1) = run_cli(&["run-bc", seed1.to_str().unwrap(), "--", "build",
+        src.to_str().unwrap(), "--interface", "-o", st1_out.to_str().unwrap()]);
+    assert!(ok, "stage1 interface failed: {}{}", out1, err1);
+    assert_eq!(fs::read_to_string(&st1_out).unwrap(), ref_text, "stage1 .rui differs from stage0");
+}

@@ -369,6 +369,7 @@
 - [ ] **P9-4** 可选 LLVM 后端（开发期优化工具，不进入自举链）：把 IR 降到 LLVM IR 生成 `.o`，用于对比 CPU 优化收益；默认仍用自带后端。
   - 验收：至少一个基准在 LLVM 后端下更快，两后端输出一致。
 - [ ] **P9-5** 发布流水线增强：多平台二进制、`ruc --version` 带 git commit、CHANGELOG 自动生成。
+- [ ] **P9-8** 构建配置档（`--profile dev|release`）设计：默认 `dev`（快编译、保留调试信息）；`release` 做内联/常量折叠等优化。**安全语义不随 profile 变化**——溢出检查、边界检查在 release 仍保留（与 Rust 关掉溢出检查的做法不同），需要关闭时必须显式 `--unsafe-checks`。当前无优化器，`--release` 暂为占位（等 P9-4 / 自带 peephole 之后再生效）。
 - [x] **P9-6** 自升级：`ruc self-update [--check]` —— 读 GitHub Release 最新版本、按平台选择产物、下载后校验 `SHA256SUMS`、校验通过再原子替换自身；离线/校验失败时明确报错不覆盖。
   - 已完成：`src/selfupdate.rs`：读 `releases/latest`（`tag_name` + `assets`），按 `OS/ARCH` 选 `ruc-<os>-<arch>.tar.gz|.zip`，下载归档与其 `.sha256`，校验通过后 `tar -xf` 解包并原子替换（先写 `<target>.new` 再 rename，Unix 置 0755）。`https://` 走系统 `curl`，`http://` 用内置最简 HTTP GET（便于离线镜像与测试）。
   - 选项：`--check` 只打印 `current`/`latest`；`--base <url>` 指向镜像（读 `<base>/latest.json`）；`--install-to <path>` 指定替换目标（默认当前可执行文件）。
@@ -388,6 +389,8 @@
 > 判定标准见 `docs/何时可以移除Rust.md`（B 级：不装 Rust 也能构建/运行/发布；C 级：从公开非 Rust 种子冷启动重建）。
 
 - [ ] **P10-1** Stage 1 / native_compiler CLI 对齐：补齐 Stage 0 现有子命令——`serve`、`remote`、`spec`、`explain`、`doc`、`targets`、`bindgen`、`ar`、`manifest`、`add/remove/tree/why/fetch/update/vendor`、`publish/yank`、`keygen`、`sign`、`verify`、`self-update`、`build --interface/--lib/--native --target`。
+  - 已完成（部分）：`bootstrap/stage1/main.ru` 与 `bootstrap/native_compiler/main.ru` 支持 `#[export]` 属性与 `build <file> --interface [-o out.rui]`（签名 + `needs` 效果，abi = 签名文本 SHA-256 前 16 位，与 Stage 0 `src/interface.rs` 输出逐字节一致）；`native_compiler` 已有 `--target`（linux-x86-64 / linux-aarch64）。测试 `原生种子与Stage1支持接口生成`；两处种子已重建（native seed `5db4a38c…`、stage1 seed `1ab2e1a9…`）。
+  - 待做：`build --lib`（x64 可重定位对象 + ar 归档）、`keygen/sign/verify`（rulang 版 ed25519）、其余 CLI 子命令。
   - 验收：同一组命令在 `ruc`（Rust）与 `bootstrap/native_compiler`（rulang）下参数、退出码、输出一致；用 `tests/self_elf.rs` 风格差分测试逐条覆盖。
 - [ ] **P10-2** 新语义对齐：`#[export]`、`.rui` 接口契约、闭源库依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希、ed25519 签名/验签全部在 rulang 编译器里实现。
   - 验收：闭源库端到端用例在 rulang 编译器下同样通过（`closure_e2e` 差分）。
