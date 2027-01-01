@@ -4641,7 +4641,7 @@ fn emit_rand_bytes(code: bytes, relocations: list) -> unit {
 
 // std::fs::list_dir(path)：使用 getdents64 列举目录名，过滤 . 与 ..，并按字节序排序。
 fn emit_list_dir(code: bytes, relocations: list) -> unit {
-    emit_bytes(code, [83]);                                  // push rbx
+    emit_bytes(code, [83, 65, 84, 65, 87]);                  // push rbx; push r12; push r15
     emit_bytes(code, [72, 129, 236, 64, 32, 0, 0]);          // sub rsp, 0x2040
     emit_bytes(code, [72, 139, 8]);                          // mov rcx, [rax] (len)
     emit_bytes(code, [72, 129, 249, 0, 16, 0, 0]);           // cmp rcx, 4096
@@ -4766,7 +4766,7 @@ fn emit_list_dir(code: bytes, relocations: list) -> unit {
     patch_branch(code, sorted1, sorted2);
     emit_bytes(code, [72, 139, 132, 36, 8, 32, 0, 0]);       // mov rax, [rsp+8200]
     emit_bytes(code, [72, 129, 196, 64, 32, 0, 0]);          // add rsp, 0x2040
-    emit_bytes(code, [91]);                                  // pop rbx
+    emit_bytes(code, [65, 95, 65, 92, 91]);                  // pop r15; pop r12; pop rbx
     emit_bytes(code, [195]);                                 // ret
 }
 

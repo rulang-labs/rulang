@@ -8030,7 +8030,7 @@ fn emit_rand_bytes(code: bytes, relocations: list) -> unit {
 
 // std::fs::list_dir(path)：使用 getdents64 列举目录名，过滤 . 与 ..，并按字节序排序。
 fn emit_list_dir(code: bytes, relocations: list) -> unit {
-    emit_bytes(code, [83]);                                  // push rbx
+    emit_bytes(code, [83, 65, 84, 65, 87]);                  // push rbx; push r12; push r15
     emit_bytes(code, [72, 129, 236, 64, 32, 0, 0]);          // sub rsp, 0x2040
     emit_bytes(code, [72, 139, 8]);                          // mov rcx, [rax] (len)
     emit_bytes(code, [72, 129, 249, 0, 16, 0, 0]);           // cmp rcx, 4096
@@ -8155,7 +8155,7 @@ fn emit_list_dir(code: bytes, relocations: list) -> unit {
     patch_branch(code, sorted1, sorted2);
     emit_bytes(code, [72, 139, 132, 36, 8, 32, 0, 0]);       // mov rax, [rsp+8200]
     emit_bytes(code, [72, 129, 196, 64, 32, 0, 0]);          // add rsp, 0x2040
-    emit_bytes(code, [91]);                                  // pop rbx
+    emit_bytes(code, [65, 95, 65, 92, 91]);                  // pop r15; pop r12; pop rbx
     emit_bytes(code, [195]);                                 // ret
 }
 
@@ -9763,6 +9763,10 @@ fn bench_directory(dir: str) -> unit {
 
 let serve_cache = {};
 let serve_state = {"hits": 0, "misses": 0, "vfs_files": 0};
+// 内嵌解释器的运行时状态：当前程序（供 task::spawn 查函数）与任务结果表。
+let vm_runtime_state = {};
+let vm_tasks = [];
+let vm_task_results = {};
 
 // 字节串转小写十六进制。
 fn serve_hex(data: bytes) -> str {
@@ -10159,6 +10163,88 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
         push(stack, std::env::get(str(pop(stack))));
     } else if name == "cwd" || name == "std::env::cwd" {
         push(stack, std::env::cwd());
+    } else if name == "read_file" || name == "std::fs::read_file" {
+        push(stack, read_file(str(pop(stack))));
+    } else if name == "std::fs::read_bytes" {
+        push(stack, std::fs::read_bytes(str(pop(stack))));
+    } else if name == "write_file" || name == "std::fs::write_file" {
+        let content = str(pop(stack));
+        let path = str(pop(stack));
+        write_file(path, content);
+        push(stack, 0);
+    } else if name == "append_file" || name == "std::fs::append_file" {
+        let content = str(pop(stack));
+        let path = str(pop(stack));
+        append_file(path, content);
+        push(stack, 0);
+    } else if name == "file_exists" || name == "std::fs::exists" {
+        push(stack, std::fs::exists(str(pop(stack))));
+    } else if name == "list_dir" || name == "std::fs::list_dir" {
+        push(stack, std::fs::list_dir(str(pop(stack))));
+    } else if name == "mkdir" || name == "std::fs::mkdir" {
+        std::fs::mkdir(str(pop(stack)));
+        push(stack, 0);
+    } else if name == "remove_file" || name == "std::fs::remove" {
+        remove_file(str(pop(stack)));
+        push(stack, 0);
+    } else if name == "tcp_connect" || name == "std::net::tcp_connect" {
+        let payload = str(pop(stack));
+        let port = vm_as_int(pop(stack));
+        let host = str(pop(stack));
+        push(stack, std::net::tcp_connect(host, port, payload));
+    } else if name == "http_get" || name == "std::net::http_get" {
+        push(stack, std::net::http_get(str(pop(stack))));
+    } else if name == "http_post" || name == "std::net::http_post" {
+        let body = str(pop(stack));
+        let url = str(pop(stack));
+        push(stack, std::net::http_post(url, body));
+    } else if name == "task_chan" || name == "std::task::chan" {
+        push(stack, []);
+    } else if name == "task_send" || name == "std::task::send" {
+        let value = pop(stack);
+        let channel = pop(stack);
+        push(channel, value);
+        push(stack, 0);
+    } else if name == "task_recv" || name == "std::task::recv" {
+        let channel = pop(stack);
+        push(stack, pop(channel));
+    } else if name == "task_join" || name == "std::task::join" {
+        let id = vm_as_int(pop(stack));
+        if id >= 0 && id < len(vm_tasks) {
+            push(stack, get(vm_tasks, id));
+        } else {
+            push(stack, 0);
+        }
+    } else if name == "wait_all" || name == "std::task::wait_all" {
+        push(stack, 0);
+    } else if name == "task_spawn" || name == "std::task::spawn" {
+        let argv = pop(stack);
+        let fname = str(pop(stack));
+        let program = get(vm_runtime_state, "program");
+        let funcs = get(program, "funcs");
+        let consts = get(program, "consts");
+        var target = -1;
+        var fi = 0;
+        while fi < len(funcs) {
+            if vm_func_name(funcs, fi, consts) == fname { target = fi; }
+            fi = fi + 1;
+        }
+        if target < 0 {
+            println("task::spawn: undefined function `" + fname + "`");
+            exit(1);
+        }
+        let call_args = [];
+        if type_of(argv) == "list" {
+            var ai = 0;
+            while ai < len(argv) {
+                push(call_args, get(argv, ai));
+                ai = ai + 1;
+            }
+        }
+        vm_run_from_args(program, [], target, call_args);
+        let result = get(vm_task_results, "last");
+        push(vm_tasks, result);
+        push(stack, len(vm_tasks) - 1);
     } else if name == "some" || name == "option::some" || name == "std::option::some" || name == "ok" || name == "result::ok" || name == "std::result::ok" {
         let v = pop(stack);
         push(stack, [1, v]);
@@ -10181,6 +10267,12 @@ fn vm_run(program: map, script_args: list) -> any {
 
 // 从指定函数入口启动解释器（test 子命令用它在同一份程序上逐个调用测试函数）。
 fn vm_run_from(program: map, script_args: list, entry: int) -> any {
+    return vm_run_from_args(program, script_args, entry, []);
+}
+
+// 带实参入口（task::spawn 用）。
+fn vm_run_from_args(program: map, script_args: list, entry: int, call_args: list) -> any {
+    set(vm_runtime_state, "program", program);
     let consts = get(program, "consts");
     let funcs = get(program, "funcs");
     let stack = [];
@@ -10199,7 +10291,11 @@ fn vm_run_from(program: map, script_args: list, entry: int) -> any {
     var base = 0;
     let initial_locals = get(get(funcs, entry), "locals");
     var li = 0;
-    while li < initial_locals { push(slots, vm_any(0)); li = li + 1; }
+    while li < initial_locals {
+        if li < len(call_args) { push(slots, get(call_args, li)); }
+        else { push(slots, vm_any(0)); }
+        li = li + 1;
+    }
     while true {
         let code = get(get(funcs, fid), "code");
         let off = pc * 16;
@@ -10360,7 +10456,7 @@ fn vm_run_from(program: map, script_args: list, entry: int) -> any {
         }
         else if op == 28 {
             let result = pop(stack);
-            if len(frames) == 0 { return result; }
+            if len(frames) == 0 { set(vm_task_results, "last", result); return result; }
             while len(slots) > base { pop(slots); }
             let frame = pop(frames);
             fid = frame[0];

@@ -1216,3 +1216,51 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&native.stdout).trim(),
         "hi\nABC\nabc\n6\na:b:c\ntrue\ntrue\nbcd\n[a, b, c]\n65\nA\n1024\n4\n6\n10\n42\ntrue\nhi\n[1,2]\n6869\n2\nhi\ntrue\ntrue");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子解释器fs与task内建与VM一致() {
+    use std::os::unix::fs::PermissionsExt;
+    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    if !seed.exists() { return; }
+    let _ = fs::set_permissions(&seed, fs::Permissions::from_mode(0o755));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".ruc").join("self_fs_task");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("input.ru");
+    fs::write(&src, r#"use std::io;
+use std::fs;
+use std::task;
+
+fn square(x: int) -> int {
+    return x * x;
+}
+
+fn main() {
+    needs { std::io, std::fs, std::task }
+    let path = ".ruc/self_fs_task/tmp.txt";
+    write_file(path, "hello");
+    append_file(path, "-world");
+    println(str(file_exists(path)));
+    println(read_file(path));
+    let entries = list_dir(".ruc/self_fs_task");
+    println(str(len(entries) >= 1));
+    remove_file(path);
+    println(str(file_exists(path)));
+    let t1 = task::spawn("square", [7]);
+    println(str(task::join(t1)));
+    let ch = task::chan();
+    task::send(ch, 42);
+    println(str(task::recv(ch)));
+    task::wait_all();
+}
+"#).unwrap();
+    let vm = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(vm.status.success(), "{}", String::from_utf8_lossy(&vm.stderr));
+    let native = Command::new(&seed).current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", src.to_str().unwrap()]).output().unwrap();
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(native.stdout, vm.stdout);
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(),
+        "true\nhello-world\ntrue\nfalse\n49\n42");
+}
