@@ -350,8 +350,13 @@
 > 不承诺具体 GUI 方案（老式 Win32 绑定只是其中一种，见 `docs/GUI技术储备.md`）。
 > 原则：先把能力做成通用 FFI 能力，GUI 绑定/框架留给生态层。
 
-- [ ] **G-1 多库导入**：`extern "C"` 按库分组（`#[link("user32")]` 或 `needs { ffi "user32" }`），
-  PE 生成多个 `IMAGE_IMPORT_DESCRIPTOR`（目前 `src/pe.rs` 写死单个 `msvcrt.dll`）。
+- [x] **G-1 多库导入**：`extern "C"` 按库分组（`#[link("user32")]`），PE 按库名生成导入描述符。
+  - 已完成（2027-01-02）：parser 支持 `#[link("user32")]` 属性（挂在 `extern "C" { ... }` 块前，写入
+    `Node::Extern.lib`）；`ExternSig.lib` 经 `compile_target_with_link` 传到 `Gen.extern_libs`；
+    `Image::add_extern_slot_in(name, lib)`（PeBuilder 记录每个 extern 的 DLL，未指定时仍为 `msvcrt.dll`），
+    `pe.rs` 的 `build()` 按 DLL 名生成 `IMAGE_IMPORT_DESCRIPTOR`（同一 DLL 共用一份名字串）。
+    测试 `windows多库导入按link分组`（user32/gdi32 两个链接库分别入库，符号 MessageBoxW/GetStockObject）。
+  - 说明：目前每个 extern 一条描述符（IAT 槽按 16B 独立分配，带零终止项）；ELF/Mach-O 仍是符号级 GOT。
 - [x] **G-2 extern 栈传参**：Win64 超过 4 个寄存器参数按 ABI 放到 `[rsp+32+8k]`（shadow space 之后）。
   - 已完成（2027-01-02）：`src/native.rs` 的 extern 调用按 ABI 分配 `shadow + 8*溢出参数` 栈空间，前 4 个走
     `rcx/rdx/r8/r9`，第 5 个起写入 `[rsp+32]`、`[rsp+40]`…；调用后恢复栈。非 shadow ABI（SysV/AArch64）

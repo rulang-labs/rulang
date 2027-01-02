@@ -74,8 +74,22 @@ impl<'a> Parser<'a> {
             let mut is_task = false;
             let mut is_export = false;
             let mut effects: Vec<String> = Vec::new();
+            let mut link_lib: Option<String> = None;
             while self.at(TokKind::Attr) {
                 let attr = self.bump().lexeme.clone();
+                if let Some(rest) = attr.strip_prefix("link") {
+                    let rest = rest.trim();
+                    if !rest.starts_with('(') || !rest.ends_with(')') {
+                        return Err(self.err(format!(
+                            "`link` attribute needs a library name: `#[link(\"user32\")]`; got `#[{}]`", attr)));
+                    }
+                    let name = rest[1..rest.len() - 1].trim().trim_matches('"').to_string();
+                    if name.is_empty() {
+                        return Err(self.err("`link` attribute needs a non-empty library name".to_string()));
+                    }
+                    link_lib = Some(name);
+                    continue;
+                }
                 let needs_rest = attr.strip_prefix("needs").or_else(|| attr.strip_prefix("需要"));
                 if let Some(rest) = needs_rest {
                     let rest = rest.trim();
@@ -116,7 +130,7 @@ impl<'a> Parser<'a> {
                 }
             }
             if self.at(TokKind::Ident) && self.peek().lexeme == "extern" {
-                let id = self.parse_extern_block()?;
+                let id = self.parse_extern_block(link_lib)?;
                 self.prog.top.push(id);
                 continue;
             }
@@ -167,7 +181,7 @@ impl<'a> Parser<'a> {
         Ok(s)
     }
 
-    fn parse_extern_block(&mut self) -> Result<NodeId, ParseError> {
+    fn parse_extern_block(&mut self, lib: Option<String>) -> Result<NodeId, ParseError> {
         let tok = self.bump(); // `extern`
         let (line, col) = (tok.line, tok.col);
         let abi = self.expect(TokKind::Str, "ABI string literal")?.lexeme.clone();
@@ -203,7 +217,7 @@ impl<'a> Parser<'a> {
             fns.push((name, params, ret));
         }
         self.expect(TokKind::RBrace, "`}`")?;
-        Ok(self.node(Node::Extern { abi, fns }, line, col))
+        Ok(self.node(Node::Extern { abi, fns, lib }, line, col))
     }
 
     fn parse_type_name(&mut self) -> Result<String, ParseError> {

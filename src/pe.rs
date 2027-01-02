@@ -62,8 +62,8 @@ pub struct PeBuilder {
     pub entry_offset: usize,
     /// COFF Machine：0x8664 = AMD64，0xAA64 = ARM64
     pub machine: u16,
-    /// extern "C" 符号：(符号名, IAT 槽在 .data 中的偏移)
-    pub externs: Vec<(String, usize)>,
+    /// extern "C" 符号：(符号名, IAT 槽在 .data 中的偏移, 所在 DLL)
+    pub externs: Vec<(String, usize, Option<String>)>,
     /// 零初始化区（.bss）长度：只占虚拟内存，不写入文件（PE 加载器自动清零）。
     pub bss_len: usize,
 }
@@ -168,12 +168,17 @@ impl PeBuilder {
 
     /// extern "C" 的 IAT 槽：槽 + 一个 8 字节空终止项，导入表在 `build()` 时追加。
     pub fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> {
-        if let Some((_, off)) = self.externs.iter().find(|(n, _)| n == name) {
+        self.add_extern_slot_in(name, None)
+    }
+
+    /// G-1：带上库名的 extern 槽（`#[link("user32")]` → `user32.dll`；None 用 msvcrt.dll）。
+    pub fn add_extern_slot_in(&mut self, name: &str, lib: Option<&str>) -> Result<usize, String> {
+        if let Some((_, off, _)) = self.externs.iter().find(|(n, _, _)| n == name) {
             return Ok(*off);
         }
         let off = self.align_data(8);
         self.add_data(&[0u8; 16]);
-        self.externs.push((name.to_string(), off));
+        self.externs.push((name.to_string(), off, lib.map(|s| s.to_string())));
         Ok(off)
     }
 
@@ -182,14 +187,29 @@ impl PeBuilder {
         if self.text.len() > TEXT_VSIZE {
             return Err("native code exceeds 60 KB .text virtual capacity".to_string());
         }
-        // 追加 extern "C" 导入（msvcrt.dll）：hint/name、INT、描述符与 IAT 槽。
+        // 追加 extern "C" 导入：按 extern 的 DLL 名分组（同一 DLL 共用一份名字串）。
         let mut data = self.data.clone();
         let mut import_dir = (DATA_RVA + DESC_OFF, DESC_SIZE);
         if !self.externs.is_empty() {
-            let dll_off = data.len();
-            data.extend_from_slice(b"msvcrt.dll\0");
-            let mut ints: Vec<usize> = Vec::new();
-            for (name, _) in &self.externs {
+            let mut dll_offs: Vec<(String, usize)> = Vec::new();
+            let mut entries: Vec<(usize, usize, usize)> = Vec::new(); // (int_off, dll_off, slot)
+            for (name, slot, lib) in &self.externs {
+                let dll = match lib {
+                    Some(l) => {
+                        if l.ends_with(".dll") || l.ends_with(".DLL") { l.clone() } else { format!("{}.dll", l) }
+                    }
+                    None => "msvcrt.dll".to_string(),
+                };
+                let dll_off = match dll_offs.iter().find(|(d, _)| *d == dll) {
+                    Some((_, off)) => *off,
+                    None => {
+                        let off = data.len();
+                        data.extend_from_slice(dll.as_bytes());
+                        data.push(0);
+                        dll_offs.push((dll, off));
+                        off
+                    }
+                };
                 if data.len() % 2 != 0 {
                     data.push(0);
                 }
@@ -203,7 +223,7 @@ impl PeBuilder {
                 let int_off = data.len();
                 data.extend_from_slice(&((DATA_RVA + hint_off) as u64).to_le_bytes());
                 data.extend_from_slice(&0u64.to_le_bytes());
-                ints.push(int_off);
+                entries.push((int_off, dll_off, *slot));
             }
             while data.len() % 4 != 0 {
                 data.push(0);
@@ -211,15 +231,15 @@ impl PeBuilder {
             let desc_off = data.len();
             let orig = self.data[DESC_OFF..DESC_OFF + 2 * 20].to_vec();
             data.extend_from_slice(&orig);
-            for (i, (_, slot)) in self.externs.iter().enumerate() {
-                data.extend_from_slice(&((DATA_RVA + ints[i]) as u32).to_le_bytes());
+            for (int_off, dll_off, slot) in &entries {
+                data.extend_from_slice(&((DATA_RVA + *int_off) as u32).to_le_bytes());
                 data.extend_from_slice(&0u32.to_le_bytes());
                 data.extend_from_slice(&0u32.to_le_bytes());
-                data.extend_from_slice(&((DATA_RVA + dll_off) as u32).to_le_bytes());
+                data.extend_from_slice(&((DATA_RVA + *dll_off) as u32).to_le_bytes());
                 data.extend_from_slice(&((DATA_RVA + *slot) as u32).to_le_bytes());
             }
             data.extend_from_slice(&[0u8; 20]);
-            import_dir = (DATA_RVA + desc_off, (2 + self.externs.len() + 1) * 20);
+            import_dir = (DATA_RVA + desc_off, (2 + entries.len() + 1) * 20);
         }
         let text_rawsize = align_up(self.text.len(), FILE_ALIGN);
         let data_vsize = align_up(data.len() + self.bss_len, SECTION_ALIGN);
@@ -291,6 +311,9 @@ impl Image for PeBuilder {
     fn add_u64_slot(&mut self) -> usize { PeBuilder::add_u64_slot(self) }
     fn add_bss(&mut self, size: usize) -> usize { PeBuilder::add_bss(self, size) }
     fn add_extern_slot(&mut self, name: &str) -> Result<usize, String> { PeBuilder::add_extern_slot(self, name) }
+    fn add_extern_slot_in(&mut self, name: &str, lib: Option<&str>) -> Result<usize, String> {
+        PeBuilder::add_extern_slot_in(self, name, lib)
+    }
     fn build(&self) -> Result<Vec<u8>, String> { PeBuilder::build(self) }
 }
 

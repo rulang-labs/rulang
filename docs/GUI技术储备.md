@@ -32,7 +32,7 @@
 
 | 需要 | 现状 | 结论 |
 |---|---|---|
-| 多库导入（user32 / gdi32 / kernel32） | ❌ PE 导入表写死 `msvcrt.dll` | **G-1** |
+| 多库导入（user32 / gdi32 / kernel32） | ✅ 已支持：`#[link("user32")]` 按库生成导入描述符 | G-1 已完成 |
 | 栈传参（Win64 只有 4 个寄存器参数） | ✅ 已支持：第 5 个起写入 `[rsp+32+8k]` | G-2 已完成 |
 | 指针读写（往结构体字段写值） | ⚠ 有 `malloc/free/cstr`，无 deref / poke | **G-3** |
 | 结构体（`WNDCLASSEXW` / `MSG` / `RECT`…） | ❌ 没有 `struct` 定义（`#[repr(C)]` 只被接受，不生成布局） | **G-4** |

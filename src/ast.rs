@@ -73,6 +73,8 @@ pub enum Node {
     Extern {
         abi: String,
         fns: Vec<(String, Vec<(String, String)>, Option<String>)>,
+        /// G-1：`#[link("user32")]` 声明的库名（None 时由后端用默认库）。
+        lib: Option<String>,
     },
     Use { path: String, alias: Option<String> },
 }

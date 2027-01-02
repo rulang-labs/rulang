@@ -50,6 +50,8 @@ impl Ty {
 pub struct ExternSig {
     pub name: String,
     pub ret: Option<String>,
+    /// G-1：`#[link("user32")]` 的库名（Windows PE 导入表按此分组）。
+    pub lib: Option<String>,
 }
 
 /// 把 extern 声明的返回类型映射为原生后端的静态类型。
@@ -1821,6 +1823,8 @@ struct Gen<I: Image, A: TargetAbi, M: MachineCode> {
     fn_slot_str: Vec<bool>,
     /// extern "C" 声明：函数名 → 返回类型
     externs: HashMap<String, Ty>,
+    /// G-1：extern 声明：函数名 → 声明时 `#[link(...)]` 指定的库名
+    extern_libs: HashMap<String, Option<String>>,
 }
 
 impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
@@ -2133,7 +2137,10 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                         for i in 0..reg_used {
                             a.load_base(arg_regs[i], FP, ss(sp - argc + i));
                         }
-                        let slot_off = self.img.add_extern_slot(name)?;
+                        let slot_off = {
+                            let lib = self.extern_libs.get(name).cloned().flatten();
+                            self.img.add_extern_slot_in(name, lib.as_deref())?
+                        };
                         let from = self.img.text_rva(base);
                         let target = self.img.data_rva(slot_off);
                         let p = a.call_indirect_data(target, from);
@@ -3982,6 +3989,7 @@ fn check_target_support(bc: &Bytecode, target: Target) -> Result<(), String> {
 
 fn compile_with_img<I: Image, A: TargetAbi, M: MachineCode>(
     bc: &Bytecode, mut img: I, abi: A, str_limit: i64, externs: &HashMap<String, Ty>,
+    extern_libs: &HashMap<String, Option<String>>,
 ) -> Result<(I, Vec<usize>), String> {
     let analysis = analyze_with_externs(bc, externs)?;
     let rt = RuntimeLayout::new(&mut img, &bc.consts, &bc.funcs, analysis.globals.len(), str_limit)?;
@@ -4003,6 +4011,7 @@ fn compile_with_img<I: Image, A: TargetAbi, M: MachineCode>(
         tasks_used,
         fn_slot_str,
         externs: externs.clone(),
+        extern_libs: extern_libs.clone(),
     };
     for fi in 0..bc.funcs.len() {
         g.emit_fn(bc, fi, &analysis.funcs[fi])?;
@@ -4034,8 +4043,9 @@ fn compile_with_img<I: Image, A: TargetAbi, M: MachineCode>(
 
 fn compile_with<I: Image, A: TargetAbi, M: MachineCode>(
     bc: &Bytecode, img: I, abi: A, str_limit: i64, externs: &HashMap<String, Ty>,
+    extern_libs: &HashMap<String, Option<String>>,
 ) -> Result<Vec<u8>, String> {
-    let (img, _) = compile_with_img::<I, A, M>(bc, img, abi, str_limit, externs)?;
+    let (img, _) = compile_with_img::<I, A, M>(bc, img, abi, str_limit, externs, extern_libs)?;
     img.build()
 }
 
@@ -4322,34 +4332,36 @@ pub fn compile_target_with_link(
     use crate::x64::Asm;
     check_target_support(bc, target)?;
     let mut ex_map: HashMap<String, Ty> = HashMap::new();
+    let mut ex_lib: HashMap<String, Option<String>> = HashMap::new();
     for e in externs {
         ex_map.insert(e.name.clone(), extern_ret_ty(&e.ret));
+        ex_lib.insert(e.name.clone(), e.lib.clone());
     }
     match target {
-        Target::Windows => compile_with::<_, _, Asm>(bc, PeBuilder::new(), Win64Abi, crate::native_rt::MAX_STR, &ex_map),
+        Target::Windows => compile_with::<_, _, Asm>(bc, PeBuilder::new(), Win64Abi, crate::native_rt::MAX_STR, &ex_map, &ex_lib),
         Target::Linux => {
             let mut img = Elf64Builder::new();
             for l in libs {
                 img.add_needed(l);
             }
             if archives.is_empty() {
-                compile_with::<_, _, Asm>(bc, img, SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map)
+                compile_with::<_, _, Asm>(bc, img, SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map, &ex_lib)
             } else {
                 let static_img = Elf64Builder::with_layout(crate::elf64::LAYOUT_X86_64_STATIC);
                 let (mut img, _) = compile_with_img::<Elf64Builder, SysVLinuxAbi, Asm>(
-                    bc, static_img, SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map)?;
+                    bc, static_img, SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map, &ex_lib)?;
                 crate::link::link_static(&mut img, archives)?;
                 img.build()
             }
         }
         Target::LinuxAarch64 =>
-            compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64(), SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map),
+            compile_with::<_, _, Arm64Asm>(bc, Elf64Builder::for_aarch64(), SysVLinuxAbi, crate::native_rt::MAX_STR, &ex_map, &ex_lib),
         Target::WindowsAarch64 =>
-            compile_with::<_, _, Arm64Asm>(bc, PeBuilder::for_aarch64(), Win64Abi, crate::native_rt::MAX_STR, &ex_map),
+            compile_with::<_, _, Arm64Asm>(bc, PeBuilder::for_aarch64(), Win64Abi, crate::native_rt::MAX_STR, &ex_map, &ex_lib),
         Target::MacosX86_64 =>
-            compile_with::<_, _, Asm>(bc, MachOBuilder::new_x86_64(), DarwinAbi, crate::native_rt::MAX_STR, &ex_map),
+            compile_with::<_, _, Asm>(bc, MachOBuilder::new_x86_64(), DarwinAbi, crate::native_rt::MAX_STR, &ex_map, &ex_lib),
         Target::MacosAarch64 =>
-            compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi, crate::native_rt::MAX_STR, &ex_map),
+            compile_with::<_, _, Arm64Asm>(bc, MachOBuilder::new_arm64(), DarwinAbi, crate::native_rt::MAX_STR, &ex_map, &ex_lib),
         Target::Aarch64None => {
             let tasks = bc.consts.iter().filter(|c| {
                 matches!(c, Const::Str(s) if s.starts_with("$task:"))
@@ -4359,7 +4371,7 @@ pub fn compile_target_with_link(
             });
             let (mut img, entries) = compile_with_img::<_, _, Arm64Asm>(
                 bc, Elf64Builder::for_aarch64_none(), BareMetalAarch64Abi { interrupts, tasks },
-                crate::native_rt::MAX_STR_BARE, &ex_map)?;
+                crate::native_rt::MAX_STR_BARE, &ex_map, &ex_lib)?;
             emit_bare_arm64_vector_table(&mut img, bc, &entries);
             img.build()
         }

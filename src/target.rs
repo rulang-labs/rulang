@@ -46,6 +46,10 @@ pub trait Image {
     fn add_extern_slot(&mut self, _name: &str) -> Result<usize, String> {
         Err("FFI extern calls are not supported on this target".to_string())
     }
+    /// 同 `add_extern_slot`，但带上 extern 声明所属的库名（PE 导入表按库分组用）。
+    fn add_extern_slot_in(&mut self, name: &str, _lib: Option<&str>) -> Result<usize, String> {
+        self.add_extern_slot(name)
+    }
     fn build(&self) -> Result<Vec<u8>, String>;
 }
 

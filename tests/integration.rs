@@ -3970,6 +3970,72 @@ fn main() {
 }
 
 #[test]
+fn windows多库导入按link分组() {
+    // G-1：`#[link("user32")]` / `#[link("gdi32")]` 让不同的 extern 走不同的 DLL。
+    let src = temp_file("extern_multi_dll.ru", r#"
+use std::io;
+
+#[link("user32")]
+extern "C" {
+    fn MessageBoxW(a: int, b: int, c: int, d: int) -> int;
+}
+
+#[link("gdi32")]
+extern "C" {
+    fn GetStockObject(a: int) -> int;
+}
+
+#[needs(io, ffi "user32", ffi "gdi32")]
+fn main() {
+    unsafe {
+        println(str(MessageBoxW(1, 2, 3, 4)));
+        println(str(GetStockObject(5)));
+    }
+}
+"#);
+    let out = root().join(".ruc").join("test").join("extern_multi_dll.exe");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--target", "windows", src.to_str().unwrap(), "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "multi-DLL PE build failed: {}", err);
+    let bytes = fs::read(&out).unwrap();
+    let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    let opt = pe + 24;
+    let import_rva = u32::from_le_bytes(bytes[opt + 112 + 8..opt + 112 + 12].try_into().unwrap());
+    let mut off = pe_rva_to_off(&bytes, import_rva);
+    let mut dlls: Vec<String> = Vec::new();
+    let mut syms: Vec<String> = Vec::new();
+    loop {
+        let name_rva = u32::from_le_bytes(bytes[off + 12..off + 16].try_into().unwrap());
+        let ilt_rva = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+        if name_rva == 0 && ilt_rva == 0 {
+            break;
+        }
+        let name_off = pe_rva_to_off(&bytes, name_rva);
+        let end = bytes[name_off..].iter().position(|b| *b == 0).unwrap() + name_off;
+        dlls.push(String::from_utf8_lossy(&bytes[name_off..end]).to_string());
+        let mut thunk = pe_rva_to_off(&bytes, ilt_rva);
+        loop {
+            let v = u64::from_le_bytes(bytes[thunk..thunk + 8].try_into().unwrap());
+            if v == 0 {
+                break;
+            }
+            let hint_off = pe_rva_to_off(&bytes, v as u32);
+            let name_start = hint_off + 2;
+            let name_end = bytes[name_start..].iter().position(|b| *b == 0).unwrap() + name_start;
+            syms.push(String::from_utf8_lossy(&bytes[name_start..name_end]).to_string());
+            thunk += 8;
+        }
+        off += 20;
+    }
+    assert!(dlls.iter().any(|d| d == "user32.dll"), "missing user32.dll: {:?}", dlls);
+    assert!(dlls.iter().any(|d| d == "gdi32.dll"), "missing gdi32.dll: {:?}", dlls);
+    assert!(!dlls.iter().any(|d| d == "msvcrt.dll"), "linked externs must not fall back to msvcrt: {:?}", dlls);
+    assert!(syms.iter().any(|s| s == "MessageBoxW"), "missing MessageBoxW: {:?}", syms);
+    assert!(syms.iter().any(|s| s == "GetStockObject"), "missing GetStockObject: {:?}", syms);
+}
+
+#[test]
 fn Stage1新增new命令() {
     let stage1 = root().join("bootstrap").join("seed_py").join("stage1.rubc");
     let proj = root().join(".ruc").join("test").join("stage1_new_proj");

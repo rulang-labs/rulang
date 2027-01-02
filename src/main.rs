@@ -268,9 +268,9 @@ fn collect_externs(path: &str) -> Result<Vec<native::ExternSig>, String> {
     let prog = parser::parse(&tokens).map_err(|e| format!("line {}, column {}: parser: {}", e.line, e.col, e.message))?;
     let mut out = Vec::new();
     for &id in &prog.top {
-        if let ast::Node::Extern { fns, .. } = prog.get(id) {
+        if let ast::Node::Extern { fns, lib, .. } = prog.get(id) {
             for (name, _params, ret) in fns {
-                out.push(native::ExternSig { name: name.clone(), ret: ret.clone() });
+                out.push(native::ExternSig { name: name.clone(), ret: ret.clone(), lib: lib.clone() });
             }
         }
     }
