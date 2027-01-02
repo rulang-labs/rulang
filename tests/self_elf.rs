@@ -1177,7 +1177,7 @@ fn 原生种子解释器内建覆盖与VM一致() {
 use std::json;
 use std::env;
 
-#[needs(io)]
+#[needs(io, env, time)]
 fn main() {
     println(trim("  hi  "));
     println(upper("abc"));
@@ -1422,6 +1422,7 @@ fn square(x: int) -> int {
     return x * x;
 }
 
+#[needs(task)]
 fn producer(ch: int, n: int) -> int {
     var i = 0;
     while i < n {
@@ -1518,6 +1519,7 @@ use std::task;
 
 fn square(x: int) -> int { return x * x; }
 
+#[needs(task)]
 fn producer(ch: int, n: int) -> int {
     var i = 1;
     while i <= n {

@@ -212,7 +212,7 @@ fn normalize_name(name: str) -> str {
     return name;
 }
 
-#[needs(env, fs, net, rand, time)]
+#[needs(env, fs, net, rand, task, time)]
 fn call_builtin(original_name: str, args: list, program_args: list) -> any {
     let name = normalize_name(original_name);
     if name == "std::io::args" { return program_args; }
@@ -422,7 +422,7 @@ fn collect_child_task(scheduler: map, current: int) -> unit {
     }
 }
 
-#[needs(task, time)]
+#[needs(env, fs, net, rand, task, time)]
 fn step_instruction(program: map, scheduler: map, id: int) -> bool {
     let tasks = get(get(scheduler, "tasks"), id);
     let stack = get(tasks, "stack");
@@ -557,7 +557,7 @@ fn step_instruction(program: map, scheduler: map, id: int) -> bool {
 }
 
 // 每轮给可运行任务一段执行时间，阻塞时立即切换。
-#[needs(time)]
+#[needs(env, fs, net, rand, task, time)]
 fn run_function(program: map, id: int, globals: map, program_args: list) -> any {
     let tasks = [create_task(program, id, [], globals, program_args, -1)];
     let scheduler = {"tasks": tasks, "channels": []};
@@ -596,7 +596,7 @@ fn run_function(program: map, id: int, globals: map, program_args: list) -> any 
     return get(get(tasks, 0), "result");
 }
 
-#[needs(fs)]
+#[needs(env, fs, net, rand, task, time)]
 fn main() {
     let args = args();
     if len(args) == 0 { println("usage: VM <file.rubc> [program args...]"); exit(1); }

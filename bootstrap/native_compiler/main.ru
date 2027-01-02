@@ -565,6 +565,7 @@ fn known_type(t: str) -> bool {
 }
 
 fn known_effect(e: str) -> bool {
+    if starts_with(e, "ffi:") { return true; }
     return e == "std::io" || e == "std::fs" || e == "std::str" || e == "std::bytes"
         || e == "std::math" || e == "std::rand" || e == "std::testing" || e == "std::hash" || e == "std::encoding"
         || e == "std::json" || e == "std::time" || e == "std::env" || e == "std::net"
@@ -690,6 +691,7 @@ fn tlookup(st: map, name: str) -> str {
 
 // 内置函数规格：与 src/stdlib.rs 的 BUILTIN_SPECS + ALIASES 对齐
 
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn init_builtins() -> map {
     let m = {};
     let specs = [
@@ -823,6 +825,7 @@ fn init_builtins() -> map {
 
 // 与 Stage 0 sema::infer_type 的返回类型分支严格对齐（仅规范名命中，短别名回落 any）
 
+#[needs(fs, mmio, task, time)]
 fn builtin_ret_type(name: str) -> str {
     if name == "std::fs::read_bytes" { return "bytes"; }
     if name == "std::str::join" || name == "std::encoding::hex_encode"
@@ -1040,6 +1043,7 @@ fn bin_opcode(op: str) -> int {
 }
 
 // 区间 `a..b` 优先级低于 `||`，与 Stage 0 的 parse_expr 一致
+#[needs(fs, mmio, task, time)]
 fn compile_range(st: map) -> str {
     let ty = compile_expr(st, 1);
     if at_op(st, "..") {
@@ -1051,6 +1055,7 @@ fn compile_range(st: map) -> str {
     return ty;
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_expr(st: map, min_prec: int) -> str {
     var ty = compile_prefix(st);
     while prec(text(st)) >= min_prec && kind(st) >= 10 && kind(st) < 99 {
@@ -1122,6 +1127,7 @@ fn single_ident(st: map, start: int, end: int) -> str {
     return get(tk, "t");
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_prefix(st: map) -> str {
     let at = get(st, "pos");
     let k = kind(st);
@@ -1255,6 +1261,7 @@ fn compile_prefix(st: map) -> str {
     return ty;
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_lvalue(st: map, no_final_index: bool) -> str {
     let at = get(st, "pos");
     let name = expect_ident_as(st, "variable name");
@@ -1273,6 +1280,7 @@ fn compile_lvalue(st: map, no_final_index: bool) -> str {
     return ty;
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_var_decl(st: map, mutable: bool, is_init_global: bool, at: int) -> unit {
     let name = expect_ident_as(st, "variable name");
     var ty = "";
@@ -1469,6 +1477,7 @@ fn body_isolated(st: map, start: int) -> bool {
     return false;
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_stmt(st: map) -> unit {
     let at = get(st, "pos");
     let k = kind(st);
@@ -1794,6 +1803,7 @@ fn parse_fn_name(st: map) -> str {
     return name;
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_fn(st: map, effects: list) -> unit {
     let at = get(st, "pos");
     if at_kw(st, "pub") { bump(st); }
@@ -2095,6 +2105,7 @@ fn collect_symbols(st: map, items: list) -> unit {
     }
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_program(st: map) -> unit {
     let items = scan_top_items(st);
     // 第一遍：收集所有 use 的模块全称与短别名，并检查模块名
@@ -2651,6 +2662,7 @@ fn resolve_native_target(name: str) -> map {
 }
 
 /// 按目标的 arch/format 分派到对应后端，返回最终映像字节。
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn compile_for_target(program: map, target: map) -> bytes {
     let arch = get(target, "arch");
     let format = get(target, "format");
@@ -3794,6 +3806,7 @@ fn record_narrowing(narrowing: map, start: int, limit: int, slot: str, kind: str
 
 // 每个控制流入口必须具有相同的栈类型。局部槽与函数参数限定为整数。
 
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn analyze_function(program: map, id: int, global_types: map, signatures: map, param_types: list) -> map {
     let f = get(get(program, "funcs"), id);
     push(analysis_chain, get(f, "name"));
@@ -4580,6 +4593,7 @@ fn declared_param_types(program: map, id: int) -> list {
     return out;
 }
 
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn infer_types(program: map, id: int, global_types: map, signatures: map, param_encoding: str) -> str {
     let param_types = split(param_encoding, "|");
     if param_encoding == "" { pop(param_types); }
@@ -4684,6 +4698,7 @@ fn emit_integer_parse(code: bytes, relocations: list) -> unit {
 }
 
 
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn emit_function(program: map, id: int, code: bytes, relocations: list, string_relocations: list, global_slots: map, signatures: map, global_types: map) -> unit {
     let f = get(get(program, "funcs"), id);
     let bytecode = get(f, "code");
@@ -10205,6 +10220,7 @@ fn generate_base64_decode(code: bytes, links: list) -> unit {
 }
 
 
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn nx_compile_program(program: map) -> bytes {
     let funcs = get(program, "funcs");
     let entry = get(program, "entry");
@@ -10600,6 +10616,7 @@ fn serialize_bytecode(st: map) -> bytes {
     return out;
 }
 
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn make_stage_state(src: str, toks: list) -> map {
     return {
         "src": src,
@@ -12352,6 +12369,7 @@ fn host_target_name() -> str {
 
 /// `ruc targets [--json]`：本编译器当前可产出的原生目标（linux-x86_64 / linux-aarch64）。
 
+#[needs(env)]
 fn cmd_targets(argv: list) -> unit {
     var want_json = false;
     var i = 1;
@@ -12565,6 +12583,7 @@ fn cmd_ar(argv: list) -> unit {
 }
 /// `ruc spec [--json]`：语言规范（与 Stage 0 `src/spec.rs` 逐字节一致）。
 
+#[needs(env, fs, mmio, net, process, rand, task, time)]
 fn spec_chunks() -> list {
     return [
         "{\n  \"language\": \"rulang\",\n  \"edition\": \"ru0.1\",\n  \"file_extension\": \".ru\",\n  \"bytecode_magic\": \"RUBC0001\",\n  \"entry\": \"main\",\n  \"keywords\": [\"fn\", \"let\", \"var\", \"if\", \"else\", \"while\", \"for\", \"in\", \"return\", \"break\", \"continue\", \"use\", \"needs\", \"true\", \"false\"],\n  \"types\": [\"int\", \"i8\", \"i16\", \"i32\", \"i64\", \"u8\", \"u16\", \"u32\", \"u64\", \"bool\", \"str\", \"bytes\", \"list\", \"map\", \"unit\", \"any\", \"option\", \"result\"],\n  \"effects\": [\"std::io\", \"std::fs\", \"std::str\", \"std::bytes\", \"std::math\", \"std::rand\", \"std::testing\", \"std::hash\", \"std::encoding\", \"std::json\", \"std::time\", \"std::env\", \"std::net\", \"std::task\", \"std::assert\", \"std::mmio\", \"std::option\", \"std::result\", \"std::atomic\", \"std::path\", \"std::process\", \"std::regex\"],\n  \"operators\": [\"::\", \"..\", \"==\", \"!=\", \"<=\", \">=\", \"&&\", \"||\", \"+\", \"-\", \"*\", \"/\", \"%\", \"<\", \">\", \"=\", \"!\", \"(\", \")\", \"{\", \"}\", \"[\", \"]\", \",\", \":\", \".\"],\n  \"diagnostic_categories\": [\"lexer\", \"parser\", \"semantic\", \"runtime\"],\n  \"builtins\": [\n",
@@ -12607,6 +12626,7 @@ fn spec_chunks() -> list {
     ];
 }
 
+#[needs(env, fs, mmio, net, process, rand, task, time)]
 fn spec_json_text() -> str {
     let chunks = spec_chunks();
     var out = "";
@@ -12630,6 +12650,7 @@ fn count_sub(text: str, sub: str) -> int {
 }
 
 
+#[needs(env, fs, mmio, net, process, rand, task, time)]
 fn cmd_spec(argv: list) -> unit {
     var want_json = false;
     var i = 1;
@@ -13079,6 +13100,7 @@ fn mf_collect_files(dir: str, out: list) -> unit {
 }
 
 /// 包内容哈希：按相对路径排序后依次哈希 `路径\0<len:u64 LE><内容>`。
+#[needs(fs)]
 fn mf_checksum(dir: str) -> str {
     return hex_of(mf_checksum_bytes(dir));
 }
@@ -13107,6 +13129,7 @@ fn mf_relpath(root: str, dir: str) -> str {
     return d;
 }
 
+#[needs(fs)]
 fn mf_resolve_deps(root_dir: str, parent_dir: str, deps: list, out: list, seen: list, depth: int) -> unit {
     if depth > 16 {
         println("error: dependency graph too deep");
@@ -13157,6 +13180,7 @@ fn mf_sort_pkgs(pkgs: list) -> list {
     return out;
 }
 
+#[needs(fs)]
 fn mf_resolve(root_dir: str, root: map) -> list {
     let out = [];
     let seen = [];
@@ -13169,6 +13193,7 @@ fn mf_resolve(root_dir: str, root: map) -> list {
 }
 
 
+#[needs(fs)]
 fn cmd_manifest(argv: list) -> unit {
     var want_json = false;
     var target = ".";
@@ -13266,6 +13291,7 @@ fn mf_sort_deps(deps: list) -> list {
 }
 
 
+#[needs(fs)]
 fn cmd_tree(argv: list) -> unit {
     var dir = ".";
     if len(argv) > 1 { dir = str(get(argv, 1)); }
@@ -13284,6 +13310,7 @@ fn cmd_tree(argv: list) -> unit {
 }
 
 
+#[needs(fs)]
 fn cmd_why(argv: list) -> unit {
     if len(argv) < 2 {
         println("usage: ruc why <package> [dir]");
@@ -13389,6 +13416,7 @@ fn mf_set_dep_line(text: str, name: str, entry: str) -> str {
     return std::str::join(lines, "\n") + "\n";
 }
 
+#[needs(fs)]
 fn mf_lock_text(root_dir: str, root: map) -> str {
     let pkgs = mf_resolve(root_dir, root);
     var out = "# Generated by ruc manifest --lock. Do not edit.\nlock_version = 1\n";
@@ -13555,7 +13583,7 @@ fn mf_copy_dir(src: str, dst: str) -> unit {
     }
 }
 
-#[needs(fs)]
+#[needs(env, fs)]
 fn cmd_fetch(argv: list) -> unit {
     var want_json = false;
     var dir = ".";
@@ -13832,6 +13860,7 @@ fn cmd_publish(argv: list) -> unit {
 }
 
 
+#[needs(fs)]
 fn cmd_yank(argv: list) -> unit {
     var spec = "";
     var registry = "";
@@ -14330,6 +14359,7 @@ fn em_expand_prefixed(entry: str, src: str, prefix: str) -> str {
     return prefix_text + "\n" + body_text;
 }
 
+#[needs(fs)]
 fn em_expand(entry: str, src: str) -> str {
     // 快速路径：没有 mod 声明与 std::collections 导入时原样返回（避免对超大源码做逐行切分）
     if find(src, "\nmod ") < 0 && !starts_with(src, "mod ") && find(src, "\nuse std::collections;") < 0 && !starts_with(src, "use std::collections;") {
@@ -14454,7 +14484,7 @@ fn usage() -> unit {
     println("       ruc yank <name>@<version> --registry <dir>");
 }
 
-#[needs(fs)]
+#[needs(env, fs, mmio, net, process, rand, task, time)]
 fn create_project(name: str) -> unit {
     if std::fs::exists(name) {
         println("error: project directory already exists: " + name);
@@ -14618,7 +14648,7 @@ fn parse_native_args(argv: list) -> map {
 
 // 编译目录下所有 .ru 文件并统计字节码大小与耗时（不递归子目录）。
 // 只做前端与字节码生成，不进入原生映像阶段，避免个别样例的后端限制中断整批基准。
-#[needs(fs, time)]
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn bench_directory(dir: str) -> unit {
     let entries = std::fs::list_dir(dir);
     let files = [];
@@ -14677,7 +14707,7 @@ fn serve_hex(data: bytes) -> str {
 }
 
 // 编译单个文件，按 "OK HIT|MISS <len> <hex>" 返回。
-#[needs(fs)]
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn serve_compile_text(path: str) -> str {
     if !std::fs::exists(path) {
         return "ERR cannot read `" + path + "`";
@@ -14702,6 +14732,7 @@ fn serve_compile_text(path: str) -> str {
 
 // 单行请求处理入口（供 tcp_serve 按函数名调用）。
 
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn serve_handler(req: str) -> str {
     if req == "PING" { return "OK PONG\n"; }
     if req == "QUIT" { return "OK BYE\n"; }
@@ -14843,7 +14874,7 @@ fn vm_slice(container: any, lo: int, hi: int) -> any {
     return container;
 }
 
-#[needs(env, fs, net, time)]
+#[needs(env, fs, mmio, net, task, time)]
 fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     if name == "print" || name == "std::io::print" || name == "println" || name == "std::io::println" {
         var i = 0;
@@ -15226,16 +15257,19 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     }
 }
 
+#[needs(env, fs, mmio, net, task, time)]
 fn vm_run(program: map, script_args: list) -> any {
     return vm_run_from(program, script_args, get(program, "entry"));
 }
 
 // 从指定函数入口启动解释器（test 子命令用它在同一份程序上逐个调用测试函数）。
+#[needs(env, fs, mmio, net, task, time)]
 fn vm_run_from(program: map, script_args: list, entry: int) -> any {
     return vm_run_from_args(program, script_args, entry, []);
 }
 
 // 带实参入口（task::spawn 用）。
+#[needs(env, fs, mmio, net, task, time)]
 fn vm_run_from_args(program: map, script_args: list, entry: int, call_args: list) -> any {
     set(vm_runtime_state, "program", program);
     let consts = get(program, "consts");
@@ -15488,7 +15522,7 @@ fn vm_run_from_args(program: map, script_args: list, entry: int, call_args: list
 }
 
 // 运行单个 .ru 文件或目录内所有 #[test] 函数（内嵌字节码解释器）。
-#[needs(fs)]
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn run_tests(path: str) -> unit {
     let files = [];
     if ends_with(path, ".ru") {
@@ -15541,7 +15575,7 @@ fn run_tests(path: str) -> unit {
     println("Tests finished: " + str(passed) + " passed / " + str(total) + " total");
 }
 
-#[needs(fs)]
+#[needs(env, fs, mmio, net, process, rand, task, time)]
 fn main() {
     let argv = args();
     if len(argv) > 0 {

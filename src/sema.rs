@@ -235,10 +235,10 @@ pub fn check_with_externs(
 
 /// 遍历 AST 检查：调用 extern 函数必须位于 `unsafe` 块内（raw 层隔离）。
 fn check_extern_calls(prog: &Program, externs: &HashSet<String>, uses: &HashSet<String>, diags: &mut Vec<Diag>) {
-    let mut user_fns: HashSet<String> = HashSet::new();
+    let mut user_fns: HashMap<String, Vec<String>> = HashMap::new();
     for &id in &prog.top {
-        if let Node::Fn { name, .. } = prog.get(id) {
-            user_fns.insert(name.clone());
+        if let Node::Fn { name, effects, .. } = prog.get(id) {
+            user_fns.insert(name.clone(), effects.clone());
         }
     }
     for &id in &prog.top {
@@ -250,13 +250,13 @@ fn check_extern_calls(prog: &Program, externs: &HashSet<String>, uses: &HashSet<
     }
 }
 
-fn walk_stmts(prog: &Program, body: &[u32], externs: &HashSet<String>, uses: &HashSet<String>, user_fns: &HashSet<String>, depth: u32, effects: &[String], diags: &mut Vec<Diag>) {
+fn walk_stmts(prog: &Program, body: &[u32], externs: &HashSet<String>, uses: &HashSet<String>, user_fns: &HashMap<String, Vec<String>>, depth: u32, effects: &[String], diags: &mut Vec<Diag>) {
     for &sid in body {
         walk_stmt(prog, sid, externs, uses, user_fns, depth, effects, diags);
     }
 }
 
-fn walk_stmt(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<String>, user_fns: &HashSet<String>, depth: u32, effects: &[String], diags: &mut Vec<Diag>) {
+fn walk_stmt(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<String>, user_fns: &HashMap<String, Vec<String>>, depth: u32, effects: &[String], diags: &mut Vec<Diag>) {
     match prog.get(id) {
         Node::Unsafe(body) => walk_stmts(prog, body, externs, uses, user_fns, depth + 1, effects, diags),
         Node::Let { init, .. } => walk_expr(prog, *init, externs, uses, user_fns, depth, effects, diags),
@@ -283,13 +283,13 @@ fn walk_stmt(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<
     }
 }
 
-fn walk_expr(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<String>, user_fns: &HashSet<String>, depth: u32, effects: &[String], diags: &mut Vec<Diag>) {
+fn walk_expr(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<String>, user_fns: &HashMap<String, Vec<String>>, depth: u32, effects: &[String], diags: &mut Vec<Diag>) {
     match prog.get(id) {
         Node::Call { callee, args } => {
             let resolved = resolve_callee(callee, uses);
             // 静态能力检查：调用了需要能力的标准库函数必须在 #[needs(...)] 中声明。
             let canon = crate::stdlib::canonical_name(&resolved);
-            if canon.starts_with("std::") && !user_fns.contains(&resolved) {
+            if canon.starts_with("std::") && !user_fns.contains_key(&resolved) {
                 let cap = canon.split("::").take(2).collect::<Vec<_>>().join("::");
                 let needs_decl = matches!(cap.as_str(),
                     "std::fs" | "std::net" | "std::rand" | "std::time" | "std::env"
@@ -300,6 +300,20 @@ fn walk_expr(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<
                         line, col,
                         message: format!("call to `{}` requires capability `{}` to be declared in `#[needs(...)]`", callee, cap),
                     });
+                }
+            }
+            if let Some(callee_effects) = user_fns.get(&resolved) {
+                for ce in callee_effects {
+                    let needed = matches!(ce.as_str(),
+                        "std::fs" | "std::net" | "std::rand" | "std::time" | "std::env"
+                        | "std::task" | "std::process" | "std::mmio");
+                    if needed && !effects.iter().any(|e| e == ce) {
+                        let (line, col) = prog.span(id);
+                        diags.push(Diag {
+                            line, col,
+                            message: format!("call to `{}` requires capability `{}` to be declared in `#[needs(...)]`", callee, ce),
+                        });
+                    }
                 }
             }
             if externs.contains(&resolved) {

@@ -1105,6 +1105,7 @@ fn ed_selftest() -> bool {
     return ok_pk && ok_sig && ok_ver;
 }
 
+#[needs(fs, rand)]
 fn main() {
     let argv = args();
     if len(argv) > 0 {

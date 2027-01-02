@@ -561,6 +561,7 @@ fn known_type(t: str) -> bool {
 }
 
 fn known_effect(e: str) -> bool {
+    if starts_with(e, "ffi:") { return true; }
     return e == "std::io" || e == "std::fs" || e == "std::str" || e == "std::bytes"
         || e == "std::math" || e == "std::rand" || e == "std::testing" || e == "std::hash" || e == "std::encoding"
         || e == "std::json" || e == "std::time" || e == "std::env" || e == "std::net"
@@ -686,6 +687,7 @@ fn tlookup(st: map, name: str) -> str {
 
 // 内置函数规格：与 src/stdlib.rs 的 BUILTIN_SPECS + ALIASES 对齐
 
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn init_builtins() -> map {
     let m = {};
     let specs = [
@@ -818,6 +820,7 @@ fn init_builtins() -> map {
 
 // 与 Stage 0 sema::infer_type 的返回类型分支严格对齐（调用方传 canon 规范名）
 
+#[needs(fs, mmio, task, time)]
 fn builtin_ret_type(name: str) -> str {
     if name == "std::fs::read_bytes" { return "bytes"; }
     if name == "std::str::split" || name == "std::str::chars" || name == "std::core::keys" {
@@ -1070,6 +1073,7 @@ fn bin_opcode(op: str) -> int {
 }
 
 // 区间 `a..b` 优先级低于 `||`，与 Stage 0 的 parse_expr 一致
+#[needs(fs, mmio, task, time)]
 fn compile_range(st: map) -> str {
     let ty = compile_expr(st, 1);
     if at_op(st, "..") {
@@ -1081,6 +1085,7 @@ fn compile_range(st: map) -> str {
     return ty;
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_expr(st: map, min_prec: int) -> str {
     var ty = compile_prefix(st);
     while prec(text(st)) >= min_prec && kind(st) >= 10 && kind(st) < 99 {
@@ -1134,6 +1139,7 @@ fn compile_var_load(st: map, name: str, at: int) -> str {
     return ty;
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_prefix(st: map) -> str {
     let at = get(st, "pos");
     let k = kind(st);
@@ -1269,6 +1275,7 @@ fn compile_prefix(st: map) -> str {
     return ty;
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_lvalue(st: map, no_final_index: bool) -> str {
     let at = get(st, "pos");
     let name = expect_ident_as(st, "variable name");
@@ -1287,6 +1294,7 @@ fn compile_lvalue(st: map, no_final_index: bool) -> str {
     return ty;
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_var_decl(st: map, mutable: bool, is_init_global: bool, at: int) -> unit {
     let name = expect_ident_as(st, "variable name");
     var ty = "";
@@ -1530,6 +1538,7 @@ fn body_isolated(st: map, start: int) -> bool {
     return false;
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_stmt(st: map) -> unit {
     let at = get(st, "pos");
     let k = kind(st);
@@ -1804,6 +1813,7 @@ fn parse_fn_name(st: map) -> str {
     return name;
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_fn(st: map, effects: list) -> unit {
     let at = get(st, "pos");
     if at_kw(st, "pub") { bump(st); }
@@ -2057,6 +2067,7 @@ fn collect_symbols(st: map, items: list) -> unit {
     }
 }
 
+#[needs(fs, mmio, task, time)]
 fn compile_program(st: map) -> unit {
     let items = scan_top_items(st);
     // 第一遍：收集所有 use 的模块全称与短别名，并检查模块名
@@ -2456,6 +2467,7 @@ fn build_interface(st: map, in_path: str, out_path: str) -> unit {
 }
 
 // 构造一次编译使用的初始状态。
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn fresh_stage1_state(src: str, toks: list) -> map {
     return {
         "src": src,
@@ -2524,7 +2536,7 @@ fn serialize_bytecode(st: map) -> bytes {
 }
 
 // 编译目录下所有 .ru 文件并统计产物字节数与耗时（不递归子目录）。
-#[needs(fs, time)]
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn bench_directory(dir: str) -> unit {
     let entries = std::fs::list_dir(dir);
     let files = [];
@@ -2658,7 +2670,7 @@ fn vm_slice(container: any, lo: int, hi: int) -> any {
     return container;
 }
 
-#[needs(env, fs, net, time)]
+#[needs(env, fs, mmio, net, task, time)]
 fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     if name == "print" || name == "std::io::print" || name == "println" || name == "std::io::println" {
         var i = 0;
@@ -3041,16 +3053,19 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     }
 }
 
+#[needs(env, fs, mmio, net, task, time)]
 fn vm_run(program: map, script_args: list) -> any {
     return vm_run_from(program, script_args, get(program, "entry"));
 }
 
 // 从指定函数入口启动解释器（test 子命令用它在同一份程序上逐个调用测试函数）。
+#[needs(env, fs, mmio, net, task, time)]
 fn vm_run_from(program: map, script_args: list, entry: int) -> any {
     return vm_run_from_args(program, script_args, entry, []);
 }
 
 // 带实参入口（task::spawn 用）。
+#[needs(env, fs, mmio, net, task, time)]
 fn vm_run_from_args(program: map, script_args: list, entry: int, call_args: list) -> any {
     set(vm_runtime_state, "program", program);
     let consts = get(program, "consts");
@@ -3374,7 +3389,7 @@ fn decode_bytecode(data: bytes) -> map {
 
 // ─────────────────────────── 程序入口 ───────────────────────────
 
-#[needs(fs)]
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn create_project(name: str) -> unit {
     if std::fs::exists(name) {
         println("error: project directory already exists: " + name);
@@ -3389,7 +3404,7 @@ fn create_project(name: str) -> unit {
 }
 
 // 运行单个 .ru 文件或目录内所有 #[test] 函数（内嵌字节码解释器）。
-#[needs(fs)]
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn run_tests(path: str) -> unit {
     let files = [];
     if ends_with(path, ".ru") {
@@ -3893,6 +3908,7 @@ fn em_expand_prefixed(entry: str, src: str, prefix: str) -> str {
     return prefix_text + "\n" + body_text;
 }
 
+#[needs(fs)]
 fn em_expand(entry: str, src: str) -> str {
     // 快速路径：没有 mod 声明与 std::collections 导入时原样返回（避免对超大源码做逐行切分）
     if find(src, "\nmod ") < 0 && !starts_with(src, "mod ") && find(src, "\nuse std::collections;") < 0 && !starts_with(src, "use std::collections;") {
@@ -3901,7 +3917,7 @@ fn em_expand(entry: str, src: str) -> str {
     return em_expand_prefixed(entry, src, "");
 }
 
-#[needs(fs)]
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn main() {
     let argv = args();
     if len(argv) == 0 {

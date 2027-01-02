@@ -1296,6 +1296,7 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
 }
 
 // 从入口沿调用关系推断单态签名。递归调用的返回类型由函数体返回路径收敛。
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn infer_types(program: map, id: int, global_types: map, signatures: map, param_encoding: str) -> str {
     let param_types = split(param_encoding, "|");
     if param_encoding == "" { pop(param_types); }
@@ -6702,7 +6703,7 @@ fn generate_base64_decode(code: bytes, links: list) -> unit {
     emit_bytes(code, [77, 137, 60, 36, 76, 137, 224, 65, 95, 65, 92, 91, 195]);
 }
 
-#[needs(env, fs, time)]
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn compile_program(program: map) -> bytes {
     let funcs = get(program, "funcs");
     let entry = get(program, "entry");
@@ -7044,7 +7045,7 @@ fn compile_program(program: map) -> bytes {
     return wrap_elf_image(code);
 }
 
-#[needs(fs)]
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn main() {
     let params = args();
     if len(params) != 2 {
