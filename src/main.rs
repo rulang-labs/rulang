@@ -477,7 +477,7 @@ fn std_source_dir(entry: &str) -> Option<PathBuf> {
     let mut dir = Path::new(entry).parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
     if dir.as_os_str().is_empty() { dir = PathBuf::from("."); }
     loop {
-        if dir.join("std").join("collections.ru").is_file() {
+        if dir.join("std").is_dir() {
             return Some(dir.join("std"));
         }
         match dir.parent() {
@@ -485,7 +485,7 @@ fn std_source_dir(entry: &str) -> Option<PathBuf> {
             _ => break,
         }
     }
-    if Path::new("std/collections.ru").is_file() {
+    if Path::new("std").is_dir() {
         return Some(PathBuf::from("std"));
     }
     None
@@ -530,7 +530,7 @@ fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<Strin
     let mut seen: Vec<String> = Vec::new();
     let mut exports: Vec<(String, Vec<String>)> = Vec::new();
     let mut aliases: Vec<(String, String)> = Vec::new();
-    let mut has_std_collections = false;
+    let mut std_mods: Vec<String> = Vec::new();
     let lines: Vec<String> = src.lines().map(|l| l.to_string()).collect();
     // 先扫一遍 mod 声明，这样 `use foo::bar;` 写在 `mod foo;` 之前也能认出来。
     let mut declared: Vec<String> = Vec::new();
@@ -573,7 +573,14 @@ fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<Strin
             continue;
         }
         let trimmed = line.trim();
-        if trimmed == "use std::collections;" { has_std_collections = true; }
+        if let Some(rest) = trimmed.strip_prefix("use std::") {
+            if let Some(name) = rest.strip_suffix(';') {
+                let name = name.trim();
+                if !name.is_empty() && !name.contains("::") && !std_mods.iter().any(|m| m == name) {
+                    std_mods.push(name.to_string());
+                }
+            }
+        }
         // use foo::bar;（只导入单个符号）→ 记录别名，之后把 bar( 改写成 foo::bar(
         if let Some(rest) = trimmed.strip_prefix("use ") {
             if let Some(path) = rest.strip_suffix(';') {
@@ -620,12 +627,18 @@ fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<Strin
             ));
         }
     }
-    if has_std_collections && !seen.iter().any(|s| s == "collections") && prefix.is_empty() {
+    // P9-3：`use std::<name>;` —— 如果 `std/<name>.ru` 存在（源码层标准库），按需合并进来。
+    if prefix.is_empty() {
         if let Some(std_dir) = std_source_dir(entry) {
-            if let Ok(text) = fs::read_to_string(std_dir.join("collections.ru")) {
-                let (mangled, _) = mangle_module_text(&text, "std::collections::");
-                prefix_text.push_str(&mangled);
-                prefix_text.push('\n');
+            for name in &std_mods {
+                if seen.iter().any(|s| s == name) { continue; }
+                let path = std_dir.join(format!("{}.ru", name));
+                if let Ok(text) = fs::read_to_string(&path) {
+                    let (mangled, _) = mangle_module_text(&text, &format!("std::{}::", name));
+                    prefix_text.push_str(&mangled);
+                    prefix_text.push('\n');
+                    seen.push(name.clone());
+                }
             }
         }
     }

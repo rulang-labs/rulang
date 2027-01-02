@@ -1014,7 +1014,7 @@ fn type_compatible(declared: &str, actual: &str) -> bool {
 fn is_std_module_name(name: &str) -> bool {
     matches!(name, "io" | "fs" | "str" | "bytes" | "math" | "rand" | "testing" | "hash"
         | "encoding" | "json" | "time" | "env" | "net" | "task" | "assert" | "mmio"
-        | "option" | "result" | "atomic" | "path" | "process" | "regex" | "collections")
+        | "option" | "result" | "atomic" | "path" | "process" | "regex" | "collections" | "iter")
 }
 
 /// 登记 `use path [as alias]`：有别名时只登记别名，并保存别名到全路径的映射标记，

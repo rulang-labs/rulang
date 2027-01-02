@@ -5554,6 +5554,26 @@ fn main() {
 }
 
 #[test]
+fn 标准库源码模块按需合并() {
+    // P9-3：`use std::iter;` → 合并 std/iter.ru（源码层标准库）
+    let src = temp_file("std_iter.ru", r#"
+use std::io;
+use std::iter;
+
+#[needs(io)]
+fn main() {
+    println(str(iter::sum([1, 2, 3])));
+    println(str(iter::doubled([1, 2])));
+    println(str(iter::map_list([1, 2, 3], fn(x: int) -> int { return x * 10; })));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "std::iter failed: {}{}", out, err);
+    let lines: Vec<&str> = out.lines().take(3).collect();
+    assert_eq!(lines, vec!["6", "[2, 4]", "[10, 20, 30]"], "{}", out);
+}
+
+#[test]
 fn 构建缓存与ruc_clean() {
     let src = temp_file("cache_demo.ru", "use std::io;\n#[needs(io)]\nfn main() { println(\"hi\"); }\n");
     let cache = root().join(".ruc").join("test").join("build_cache_dir");

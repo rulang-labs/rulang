@@ -27,7 +27,7 @@
 
 1. ✅ **P9-9 函数值 / 闭包**（已完成 2027-01-02，见 P9 节：VM + native 都支持，fn 签名静态检查也有）
 2. ✅ **P9-1 构建缓存 `target/`**（已完成 2027-01-02；LRU 上限待做）
-3. **P9-3 标准库源码拆分到 `std/`**（依赖 P9-2）
+3. 🟡 **P9-3 标准库源码拆分到 `std/`**（机制已完成：`use std::<name>` 按需合并 `std/<name>.ru`；内建源码化待做）
 4. ~~P12 剩余~~（LSP / MCP 属其他项目内容，暂时搁置；已完成的 P12-1/2/3 保留）
 5. **P5 剩余** HTTPS/TLS 拉包与 HTTP 包内容下载
 6. **P11 语言对比借鉴**（P11-1 增量缓存、P11-3 轻量契约、P11-7 受限泛型、P11-8 daemon 升级等）
@@ -456,8 +456,11 @@
   - 已完成（2027-01-02）：`src/parser.rs` 允许 `::` 函数名；`src/main.rs` 增加 `expand_modules`/`mangle_module_text`（源码级模块展开 + 名称改写）并接入 `compile_with_deps`/`cmd_check`/`cmd_test`；`collect_dependency_bundle` 给 path 依赖按包名加 `std::<包名>::` 前缀（不再扁平）；`sema` 放行 `use 用户模块;`；Stage 1 与 native_compiler 增加 `parse_fn_name`（允许 `::`）。`use std::collections;` 可用；设计见 `docs/模块系统设计.md`；测试 `mod命名空间与std_collections可用`；种子重建（native `6b41c573…`、stage1 `0f2e4935…`）。
   - 已完成（同日，模块系统补全）：`pub` 可见性（私有函数改名 `__p__<名>`）、单符号 `use foo::bar;`、内联 `mod foo { }`、`self::`/`super::`；`resolve_callee` 只对 std 模块短名加 `std::`；path 依赖函数视为导出；`std/collections.ru` 与 `std/bsp/pl011.ru` 导出函数标 `pub`；Rust/Stage1/native_compiler 解析器都接受 `pub`；测试 `mod高级特性pub_use单符号_内联块与super_self`；种子重建（native `d43a4070…`、stage1 `879561f1…`）。
   - 验收：一个 3 文件小工程可 `ruc build` 且与单文件等价。
-- [ ] **P9-3** 标准库源码拆分到 `std/`（`std/io.ru`、`std/json.ru` …，当前为单文件）：构建时按需合并；`ruc test examples std` 不变。
-  - 验收：每个 std 模块独立文件，`ruc test examples std` 通过。
+- [x] **P9-3** 标准库源码拆分到 `std/`（`std/io.ru`、`std/json.ru` …，当前为单文件）：构建时按需合并；`ruc test examples std` 不变。
+  - 已完成（2027-01-02，机制）：`use std::<name>;` 不再特判 `collections`，只要 `std/<name>.ru` 存在就按需合并并加上
+    `std::<name>::` 前缀；`std_source_dir` 改为探测 `std/` 目录本身；`is_std_module_name` 加 `iter`。
+    新增源码层标准库 `std/iter.ru`（sum / doubled / map_list）。测试 `标准库源码模块按需合并`。
+  - 待做：内建（io/json/fs… 仍在 `src/stdlib.rs`）尚未拆成 `std/*.ru` 源码实现。
 - [ ] **P9-4** 可选 LLVM 后端（开发期优化工具，不进入自举链）：把 IR 降到 LLVM IR 生成 `.o`，用于对比 CPU 优化收益；默认仍用自带后端。
   - 验收：至少一个基准在 LLVM 后端下更快，两后端输出一致。
 - [ ] **P9-5** 发布流水线增强：多平台二进制、`ruc --version` 带 git commit、CHANGELOG 自动生成。
