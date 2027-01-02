@@ -235,65 +235,61 @@ pub fn check_with_externs(
 
 /// 遍历 AST 检查：调用 extern 函数必须位于 `unsafe` 块内（raw 层隔离）。
 fn check_extern_calls(prog: &Program, externs: &HashSet<String>, uses: &HashSet<String>, diags: &mut Vec<Diag>) {
+    let mut user_fns: HashSet<String> = HashSet::new();
+    for &id in &prog.top {
+        if let Node::Fn { name, .. } = prog.get(id) {
+            user_fns.insert(name.clone());
+        }
+    }
     for &id in &prog.top {
         match prog.get(id) {
-            Node::Fn { body, effects, .. } => walk_stmts(prog, body, externs, uses, 0, effects, diags),
-            Node::Let { init, .. } => walk_expr(prog, *init, externs, uses, 0, &[], diags),
+            Node::Fn { body, effects, .. } => walk_stmts(prog, body, externs, uses, &user_fns, 0, effects, diags),
+            Node::Let { init, .. } => walk_expr(prog, *init, externs, uses, &user_fns, 0, &[], diags),
             _ => {}
         }
     }
 }
 
-fn walk_stmts(prog: &Program, body: &[u32], externs: &HashSet<String>, uses: &HashSet<String>, depth: u32, effects: &[String], diags: &mut Vec<Diag>) {
+fn walk_stmts(prog: &Program, body: &[u32], externs: &HashSet<String>, uses: &HashSet<String>, user_fns: &HashSet<String>, depth: u32, effects: &[String], diags: &mut Vec<Diag>) {
     for &sid in body {
-        walk_stmt(prog, sid, externs, uses, depth, effects, diags);
+        walk_stmt(prog, sid, externs, uses, user_fns, depth, effects, diags);
     }
 }
 
-fn walk_stmt(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<String>, depth: u32, effects: &[String], diags: &mut Vec<Diag>) {
+fn walk_stmt(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<String>, user_fns: &HashSet<String>, depth: u32, effects: &[String], diags: &mut Vec<Diag>) {
     match prog.get(id) {
-        Node::Unsafe(body) => walk_stmts(prog, body, externs, uses, depth + 1, effects, diags),
-        Node::Let { init, .. } => walk_expr(prog, *init, externs, uses, depth, effects, diags),
+        Node::Unsafe(body) => walk_stmts(prog, body, externs, uses, user_fns, depth + 1, effects, diags),
+        Node::Let { init, .. } => walk_expr(prog, *init, externs, uses, user_fns, depth, effects, diags),
         Node::Assign { target, value } => {
-            walk_expr(prog, *target, externs, uses, depth, effects, diags);
-            walk_expr(prog, *value, externs, uses, depth, effects, diags);
+            walk_expr(prog, *target, externs, uses, user_fns, depth, effects, diags);
+            walk_expr(prog, *value, externs, uses, user_fns, depth, effects, diags);
         }
         Node::If { cond, then_body, else_body } => {
-            walk_expr(prog, *cond, externs, uses, depth, effects, diags);
-            walk_stmts(prog, then_body, externs, uses, depth, effects, diags);
-            walk_stmts(prog, else_body, externs, uses, depth, effects, diags);
+            walk_expr(prog, *cond, externs, uses, user_fns, depth, effects, diags);
+            walk_stmts(prog, then_body, externs, uses, user_fns, depth, effects, diags);
+            walk_stmts(prog, else_body, externs, uses, user_fns, depth, effects, diags);
         }
         Node::While { cond, body } => {
-            walk_expr(prog, *cond, externs, uses, depth, effects, diags);
-            walk_stmts(prog, body, externs, uses, depth, effects, diags);
+            walk_expr(prog, *cond, externs, uses, user_fns, depth, effects, diags);
+            walk_stmts(prog, body, externs, uses, user_fns, depth, effects, diags);
         }
         Node::For { iter, body, .. } => {
-            walk_expr(prog, *iter, externs, uses, depth, effects, diags);
-            walk_stmts(prog, body, externs, uses, depth, effects, diags);
+            walk_expr(prog, *iter, externs, uses, user_fns, depth, effects, diags);
+            walk_stmts(prog, body, externs, uses, user_fns, depth, effects, diags);
         }
-        Node::Return(Some(v)) => walk_expr(prog, *v, externs, uses, depth, effects, diags),
-        Node::ExprStmt(e) => walk_expr(prog, *e, externs, uses, depth, effects, diags),
+        Node::Return(Some(v)) => walk_expr(prog, *v, externs, uses, user_fns, depth, effects, diags),
+        Node::ExprStmt(e) => walk_expr(prog, *e, externs, uses, user_fns, depth, effects, diags),
         _ => {}
     }
 }
 
-/// 是否存在同名用户函数（用户函数优先于内建别名，不能被当作能力调用）。
-fn is_user_fn(prog: &Program, name: &str) -> bool {
-    for &id in &prog.top {
-        if let Node::Fn { name: n, .. } = prog.get(id) {
-            if n == name { return true; }
-        }
-    }
-    false
-}
-
-fn walk_expr(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<String>, depth: u32, effects: &[String], diags: &mut Vec<Diag>) {
+fn walk_expr(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<String>, user_fns: &HashSet<String>, depth: u32, effects: &[String], diags: &mut Vec<Diag>) {
     match prog.get(id) {
         Node::Call { callee, args } => {
             let resolved = resolve_callee(callee, uses);
             // 静态能力检查：调用了需要能力的标准库函数必须在 #[needs(...)] 中声明。
             let canon = crate::stdlib::canonical_name(&resolved);
-            if canon.starts_with("std::") && !is_user_fn(prog, &resolved) {
+            if canon.starts_with("std::") && !user_fns.contains(&resolved) {
                 let cap = canon.split("::").take(2).collect::<Vec<_>>().join("::");
                 let needs_decl = matches!(cap.as_str(),
                     "std::fs" | "std::net" | "std::rand" | "std::time" | "std::env"
@@ -321,29 +317,29 @@ fn walk_expr(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<
                 }
             }
             for &a in args {
-                walk_expr(prog, a, externs, uses, depth, effects, diags);
+                walk_expr(prog, a, externs, uses, user_fns, depth, effects, diags);
             }
         }
-        Node::Unary { expr, .. } | Node::Try { expr } => walk_expr(prog, *expr, externs, uses, depth, effects, diags),
+        Node::Unary { expr, .. } | Node::Try { expr } => walk_expr(prog, *expr, externs, uses, user_fns, depth, effects, diags),
         Node::Binary { lhs, rhs, .. } => {
-            walk_expr(prog, *lhs, externs, uses, depth, effects, diags);
-            walk_expr(prog, *rhs, externs, uses, depth, effects, diags);
+            walk_expr(prog, *lhs, externs, uses, user_fns, depth, effects, diags);
+            walk_expr(prog, *rhs, externs, uses, user_fns, depth, effects, diags);
         }
         Node::Range { start, end } => {
-            walk_expr(prog, *start, externs, uses, depth, effects, diags);
-            walk_expr(prog, *end, externs, uses, depth, effects, diags);
+            walk_expr(prog, *start, externs, uses, user_fns, depth, effects, diags);
+            walk_expr(prog, *end, externs, uses, user_fns, depth, effects, diags);
         }
         Node::Index { target, index } => {
-            walk_expr(prog, *target, externs, uses, depth, effects, diags);
-            walk_expr(prog, *index, externs, uses, depth, effects, diags);
+            walk_expr(prog, *target, externs, uses, user_fns, depth, effects, diags);
+            walk_expr(prog, *index, externs, uses, user_fns, depth, effects, diags);
         }
         Node::List(items) => {
-            for &i in items { walk_expr(prog, i, externs, uses, depth, effects, diags); }
+            for &i in items { walk_expr(prog, i, externs, uses, user_fns, depth, effects, diags); }
         }
         Node::Map(pairs) => {
             for &(k, v) in pairs {
-                walk_expr(prog, k, externs, uses, depth, effects, diags);
-                walk_expr(prog, v, externs, uses, depth, effects, diags);
+                walk_expr(prog, k, externs, uses, user_fns, depth, effects, diags);
+                walk_expr(prog, v, externs, uses, user_fns, depth, effects, diags);
             }
         }
         _ => {}
