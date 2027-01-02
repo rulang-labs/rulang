@@ -238,6 +238,63 @@ impl<'a> Gen<'a> {
         None
     }
 
+    /// 收集语句/表达式里出现的变量名（用于闭包捕获预扫描，不做作用域遮蔽分析）。
+    fn collect_var_names(&self, id: NodeId, out: &mut Vec<String>) {
+        match self.prog.get(id) {
+            Node::Var(n) => out.push(n.clone()),
+            Node::Binary { lhs, rhs, .. } => {
+                self.collect_var_names(*lhs, out);
+                self.collect_var_names(*rhs, out);
+            }
+            Node::Unary { expr, .. } => self.collect_var_names(*expr, out),
+            Node::Range { start, end } => {
+                self.collect_var_names(*start, out);
+                self.collect_var_names(*end, out);
+            }
+            Node::Try { expr } => self.collect_var_names(*expr, out),
+            Node::Index { target, index } => {
+                self.collect_var_names(*target, out);
+                self.collect_var_names(*index, out);
+            }
+            Node::Call { args, .. } => {
+                for &a in args { self.collect_var_names(a, out); }
+            }
+            Node::List(items) => {
+                for &i in items { self.collect_var_names(i, out); }
+            }
+            Node::Map(pairs) => {
+                for &(k, v) in pairs {
+                    self.collect_var_names(k, out);
+                    self.collect_var_names(v, out);
+                }
+            }
+            Node::Let { init, .. } => self.collect_var_names(*init, out),
+            Node::Assign { target, value } => {
+                self.collect_var_names(*target, out);
+                self.collect_var_names(*value, out);
+            }
+            Node::If { cond, then_body, else_body } => {
+                self.collect_var_names(*cond, out);
+                for &b in then_body { self.collect_var_names(b, out); }
+                for &b in else_body { self.collect_var_names(b, out); }
+            }
+            Node::While { cond, body } => {
+                self.collect_var_names(*cond, out);
+                for &b in body { self.collect_var_names(b, out); }
+            }
+            Node::For { iter, body, .. } => {
+                self.collect_var_names(*iter, out);
+                for &b in body { self.collect_var_names(b, out); }
+            }
+            Node::Return(Some(v)) => self.collect_var_names(*v, out),
+            Node::ExprStmt(e) => self.collect_var_names(*e, out),
+            Node::Unsafe(body) => {
+                for &b in body { self.collect_var_names(b, out); }
+            }
+            _ => {}
+        }
+    }
+
     fn find_outer(&self, name: &str) -> Option<u16> {
         for s in self.outer_scopes.iter().rev() {
             if let Some(&slot) = s.get(name) {
@@ -777,6 +834,21 @@ impl<'a> Gen<'a> {
                 }
                 self.scopes.push(scope);
                 self.scope_drops.push(Vec::new());
+                // 预扫描自由变量：先分配捕获槽，保证捕获槽紧跟在参数之后
+                let mut used: Vec<String> = Vec::new();
+                for &sid in &body {
+                    self.collect_var_names(sid, &mut used);
+                }
+                let mut seen: HashSet<String> = HashSet::new();
+                for name in &used {
+                    if seen.contains(name) { continue; }
+                    seen.insert(name.clone());
+                    if params.iter().any(|(p, _)| p == name) { continue; }
+                    if let Some(outer_slot) = self.find_outer(name) {
+                        self.capture_slot(name, outer_slot);
+                    }
+                }
+                let capture_count = self.capture_outer.len();
                 let mut lcode: Vec<Instr> = Vec::new();
                 for &sid in &body {
                     self.emit_stmt(sid, &mut lcode);
@@ -789,7 +861,7 @@ impl<'a> Gen<'a> {
                 self.funcs.push(Func {
                     name: fname.clone(),
                     name_const_idx: name_idx,
-                    param_count: params.len() as u16,
+                    param_count: (params.len() + capture_count) as u16,
                     local_count,
                     code: lcode,
                     effects: Vec::new(),

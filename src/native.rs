@@ -374,6 +374,17 @@ pub fn analyze_with_externs(bc: &Bytecode, externs: &HashMap<String, Ty>) -> Res
                 }
             }
         }
+        if !changed {
+            let mut seeded = false;
+            for fi in 0..bc.funcs.len() {
+                if result[fi].is_none() {
+                    for p in param_sigs[fi].iter_mut() {
+                        if p.is_none() { *p = Some(Ty::Json); seeded = true; }
+                    }
+                }
+            }
+            if seeded { changed = true; }
+        }
         if debug {
             let ok = result.iter().filter(|r| r.is_some()).count();
             eprintln!("DBGITER {} ok={} changed={}", iter, ok, changed);
@@ -899,6 +910,25 @@ fn analyze_fn(
                     return Err("native AOT backend range bounds must be ints".to_string());
                 }
                 st.push(Ty::List);
+                push_state(next, st);
+            }
+            OP_MAKE_FUNC => {
+                for _ in 0..ins.c as usize {
+                    let _ = pop(&mut st, "MAKE_FUNC")?;
+                }
+                st.push(Ty::Json);
+                push_state(next, st);
+            }
+            OP_CALL_VALUE => {
+                let argc = ins.c as usize;
+                if st.len() < argc + 1 {
+                    return Err("CALL_VALUE stack underflow".to_string());
+                }
+                for _ in 0..argc {
+                    let _ = pop(&mut st, "CALL_VALUE")?;
+                }
+                let _callee = pop(&mut st, "CALL_VALUE")?;
+                st.push(Ty::Json);
                 push_state(next, st);
             }
             OP_CALL => {
@@ -3472,6 +3502,110 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                     a.ret();
                     let done_pos = a.pos();
                     a.patch_branch(p_done, done_pos as i64);
+                }
+                OP_MAKE_FUNC => {
+                    let n = ins.c as usize;
+                    let name_id = self.rt.const_str_ids[ins.b as usize]
+                        .ok_or_else(|| "MAKE_FUNC function name is not a string constant".to_string())?;
+                    a.mov_rr(A0, SP);
+                    a.clear_r(A1);
+                    let p = a.call();
+                    a.patch_branch(p, self.l.str_new as i64 - base as i64);
+                    a.store_base(FP, ss(sp), RET);
+                    a.mov_imm64(A0, Ty::Str.tag());
+                    a.mov_imm64(A1, name_id as u64);
+                    let p = a.call();
+                    a.patch_branch(p, self.l.json_convert as i64 - base as i64);
+                    a.mov_rr(A1, RET);
+                    a.load_base(A0, FP, ss(sp));
+                    let p = a.call();
+                    a.patch_branch(p, self.l.list_push as i64 - base as i64);
+                    for i in 0..n {
+                        let ty = st[sp - n + i];
+                        a.mov_imm64(A0, ty.tag());
+                        a.load_base(A1, FP, ss(sp - n + i));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.json_convert as i64 - base as i64);
+                        a.mov_rr(A1, RET);
+                        a.load_base(A0, FP, ss(sp));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.list_push as i64 - base as i64);
+                    }
+                    a.mov_imm32(A0, 4);
+                    a.load_base(A1, FP, ss(sp));
+                    let p = a.call();
+                    a.patch_branch(p, self.l.json_make as i64 - base as i64);
+                    a.store_base(FP, ss(sp - n), RET);
+                }
+                OP_CALL_VALUE => {
+                    let argc = ins.c as usize;
+                    let callee_slot = sp - argc - 1;
+                    // 取函数名（json 字符串）存入临时槽 ss(sp)
+                    a.load_base(A0, FP, ss(callee_slot));
+                    a.mov_imm64(A1, 0);
+                    a.clear_r(A2);
+                    let p = a.call();
+                    a.patch_branch(p, self.l.json_index as i64 - base as i64);
+                    a.store_base(FP, ss(sp), RET);
+                    let arg_regs = self.abi.arg_regs();
+                    let mut done_patches: Vec<usize> = Vec::new();
+                    for ti in 0..bc.funcs.len() {
+                        let name_id = match self.rt.const_str_ids[bc.funcs[ti].name_const_idx as usize] {
+                            Some(id) => id,
+                            None => continue,
+                        };
+                        a.mov_imm64(A0, Ty::Str.tag());
+                        a.mov_imm64(A1, name_id as u64);
+                        let p = a.call();
+                        a.patch_branch(p, self.l.json_convert as i64 - base as i64);
+                        a.mov_rr(A1, RET);
+                        a.load_base(A0, FP, ss(sp));
+                        let p = a.call();
+                        a.patch_branch(p, self.l.json_eq as i64 - base as i64);
+                        a.cmp_imm(RET, 0);
+                        let no_match = a.jcc(Cond::Eq);
+                        let wants: Vec<Ty> = self.func_param_types.get(ti).cloned().unwrap_or_default();
+                        for i in 0..argc {
+                            let ty = st[sp - argc + i];
+                            let want = wants.get(i).copied().unwrap_or(Ty::Json);
+                            if want == Ty::Json && ty != Ty::Json {
+                                a.mov_imm64(A0, ty.tag());
+                                a.load_base(A1, FP, ss(sp - argc + i));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.json_convert as i64 - base as i64);
+                                a.store_base(FP, ss(sp - argc + i), RET);
+                            }
+                        }
+                        for i in 0..argc {
+                            a.load_base(arg_regs[i], FP, ss(sp - argc + i));
+                        }
+                        let pc = bc.funcs[ti].param_count as usize;
+                        if pc > argc {
+                            for k in 0..(pc - argc) {
+                                if argc + k >= 6 { break; }
+                                a.load_base(A0, FP, ss(callee_slot));
+                                a.mov_imm64(A1, 0);
+                                a.mov_imm64(A2, (k + 1) as u64);
+                                let p = a.call();
+                                a.patch_branch(p, self.l.json_index as i64 - base as i64);
+                                a.mov_rr(arg_regs[argc + k], RET);
+                            }
+                        }
+                        let callp = a.call();
+                        self.call_fixups.push((base + callp, ti));
+                        a.store_base(FP, ss(callee_slot), RET);
+                        let j = a.jmp();
+                        done_patches.push(j);
+                        let after = a.pos();
+                        a.patch_branch(no_match, after as i64);
+                    }
+                    // 没有匹配的函数 → panic
+                    let p = a.call();
+                    a.patch_branch(p, self.l.panic_invalid as i64 - base as i64);
+                    let done = a.pos();
+                    for j in done_patches {
+                        a.patch_branch(j, done as i64);
+                    }
                 }
                 OP_RET => {
                     if st[sp - 1] != ft.ret_type {

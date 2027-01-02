@@ -9,7 +9,7 @@
 
 use crate::bc::{Const, Func};
 use crate::mc::{MachineCode, Cond, A0, A1, A2, A3, RET, SP, T0, T1, T2, T3, T4, T5, T6, T7, T8};
-use crate::opcode::{OP_PUSH_CONST, OP_MAKE_LIST};
+use crate::opcode::{OP_PUSH_CONST, OP_MAKE_LIST, OP_MAKE_FUNC};
 use crate::target::{lea_data, Image, TargetAbi};
 
 pub const MAX_STR: i64 = 65536;
@@ -506,7 +506,7 @@ impl RuntimeLayout {
         let mut const_str_ids = vec![None; consts.len()];
         for f in funcs {
             for ins in &f.code {
-                if ins.op == OP_PUSH_CONST {
+                if ins.op == OP_PUSH_CONST || ins.op == OP_MAKE_FUNC {
                     if let Some(Const::Str(s)) = consts.get(ins.b as usize) {
                         let id = strs.len() as i64;
                         const_str_ids[ins.b as usize] = Some(id);

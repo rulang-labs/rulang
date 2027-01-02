@@ -5542,6 +5542,15 @@ fn main() {
     assert!(ok, "function values failed: {}{}", out, err);
     let lines: Vec<&str> = out.lines().take(5).collect();
     assert_eq!(lines, vec!["5", "30", "8", "13", "6"], "{}", out);
+
+    // 原生后端同样支持函数值 / 闭包（传递、返回、捕获）
+    let bin = root().join(".ruc").join("test").join("fn_values.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", bin.to_str().unwrap()]);
+    assert!(ok, "native build failed: {}", err);
+    make_executable(&bin);
+    let res = Command::new(&bin).output().unwrap();
+    assert!(res.status.success(), "native function values failed: {:?}", res);
+    assert_eq!(String::from_utf8_lossy(&res.stdout), out);
 }
 
 #[test]
