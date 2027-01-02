@@ -248,6 +248,8 @@ impl MachOBuilder {
             for (name, slot) in &self.externs {
                 bind.push(0x10 | 1); // SET_DYLIB_ORDINAL_IMM, ordinal 1 = libSystem
                 bind.push(0x40); // SET_SYMBOL_TRAILING_FLAGS_IMM
+                // macOS 的 C 符号带前导下划线（`_malloc`），dyld 绑定必须按此拼写。
+                if !name.starts_with('_') { bind.push(b'_'); }
                 bind.extend_from_slice(name.as_bytes());
                 bind.push(0);
                 bind.push(0x50 | 1); // SET_TYPE_IMM = BIND_TYPE_POINTER

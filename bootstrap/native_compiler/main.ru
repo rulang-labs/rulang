@@ -14243,7 +14243,9 @@ fn em_mangle(text: str, prefix: str, force_pub: bool) -> map {
 }
 
 fn em_dirname(path: str) -> str {
-    let idx = em_rfind(path, "/");
+    var idx = em_rfind(path, "/");
+    let bidx = em_rfind(path, "\\");
+    if bidx > idx { idx = bidx; }
     if idx < 0 { return "."; }
     if idx == 0 { return "/"; }
     return slice(path, 0, idx);

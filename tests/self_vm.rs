@@ -92,8 +92,8 @@ fn 自托管任务与通道值快照() {
     let src = dir.join("sample.ru");
     fs::write(&src, r#"
 use std::task;
+#[needs(task)]
 fn 子任务(通道: int, 回复通道: int) -> int {
-    needs { std::task }
     let 值 = [1, 2];
     task::send(通道, clone(值));
     set(值, 0, 99);
@@ -101,8 +101,8 @@ fn 子任务(通道: int, 回复通道: int) -> int {
     println("子任务", 回复);
     return 回复 + 1;
 }
+#[needs(task)]
 fn main() {
-    needs { std::task }
     let 通道 = task::chan();
     let 回复通道 = task::chan();
     let 任务 = task::spawn("子任务", [通道, 回复通道]);
@@ -132,14 +132,14 @@ fn 自托管嵌套任务与休眠() {
     fs::write(&src, r#"
 use std::task;
 use std::time;
+#[needs(time)]
 fn 叶(数据: list) -> int {
-    needs { std::time }
     time::sleep_ms(5);
     println("叶", 数据);
     return get(数据, 0);
 }
+#[needs(task)]
 fn 中间() -> int {
-    needs { std::task }
     let 数据 = [8];
     let t = task::spawn("叶", [数据]);
     set(数据, 0, 9);
@@ -147,8 +147,8 @@ fn 中间() -> int {
     println("中间", r);
     return r;
 }
+#[needs(task)]
 fn main() {
-    needs { std::task }
     task::spawn("中间", []);
     println("主任务");
 }

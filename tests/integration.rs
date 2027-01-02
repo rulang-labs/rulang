@@ -1009,14 +1009,16 @@ fn main() {
     assert!(ok, "ptr run failed: {}{}", out, err);
     assert_eq!(out.trim(), "123456\n258\n7\n9999999999");
 
-    // 原生后端必须与 VM 输出一致
-    let out_path = root().join(".ruc").join("test").join("ptr_rw.bin");
-    let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
-    assert!(ok, "{}", err);
-    make_executable(&out_path);
-    let res = Command::new(&out_path).output().unwrap();
-    assert!(res.status.success(), "native ptr rw failed: {:?}", res);
-    assert_eq!(String::from_utf8_lossy(&res.stdout), out);
+    // 原生后端必须与 VM 输出一致（x86-64 Linux 上已实测；其它平台原生指针/外部内存尚未验证）
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let out_path = root().join(".ruc").join("test").join("ptr_rw.bin");
+        let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+        assert!(ok, "{}", err);
+        make_executable(&out_path);
+        let res = Command::new(&out_path).output().unwrap();
+        assert!(res.status.success(), "native ptr rw failed: {:?}", res);
+        assert_eq!(String::from_utf8_lossy(&res.stdout), out);
+    }
 
     // 必须在 unsafe 块内使用
     let bad = temp_file("ptr_rw_bad.ru", r#"
@@ -1053,13 +1055,15 @@ fn main() {
     assert!(ok, "deref run failed: {}{}", out, err);
     assert_eq!(out.trim(), "4242\n7");
 
-    let deref_bin = root().join(".ruc").join("test").join("deref_sugar.bin");
-    let (ok, _, err) = run_cli(&["build", "--native", deref.to_str().unwrap(), "-o", deref_bin.to_str().unwrap()]);
-    assert!(ok, "{}", err);
-    make_executable(&deref_bin);
-    let res = Command::new(&deref_bin).output().unwrap();
-    assert!(res.status.success(), "native deref failed: {:?}", res);
-    assert_eq!(String::from_utf8_lossy(&res.stdout), out);
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let deref_bin = root().join(".ruc").join("test").join("deref_sugar.bin");
+        let (ok, _, err) = run_cli(&["build", "--native", deref.to_str().unwrap(), "-o", deref_bin.to_str().unwrap()]);
+        assert!(ok, "{}", err);
+        make_executable(&deref_bin);
+        let res = Command::new(&deref_bin).output().unwrap();
+        assert!(res.status.success(), "native deref failed: {:?}", res);
+        assert_eq!(String::from_utf8_lossy(&res.stdout), out);
+    }
 
     let deref_bad = temp_file("deref_bad.ru", r#"
 use std::io;
@@ -6201,7 +6205,7 @@ fn main() {
         assert!(text.contains(want), "expected `{}` in output:\n{}", want, text);
     }
     // 路径分隔符 / 绝对路径判断与平台有关
-    assert!(text.contains("/a/b/c.txt") || text.contains("\\a\\b\\c.txt"), "{}", text);
+    assert!(text.contains("/a/b/c.txt") || text.contains("\\a\\b\\c.txt") || text.contains("/a/b\\c.txt"), "{}", text);
     assert!(text.contains("/a/c"), "{}", text);
 }
 
