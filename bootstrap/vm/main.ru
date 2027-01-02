@@ -128,6 +128,7 @@ fn get_argument(stack: list, count: int) -> list {
 
 // 将规范名字分派到宿主标准库原语。
 // 字节码保留短别名，调用前转换为标准库规范名。
+#[needs(env, fs, net, rand, task, time)]
 fn normalize_name(name: str) -> str {
     if name == "print" { return "std::io::print"; }
     if name == "println" { return "std::io::println"; }
@@ -211,7 +212,7 @@ fn normalize_name(name: str) -> str {
     return name;
 }
 
-#[needs(io, fs, rand, testing, time, env, net, json, encoding, hash, bytes, math, str, assert)]
+#[needs(env, fs, net, rand, time)]
 fn call_builtin(original_name: str, args: list, program_args: list) -> any {
     let name = normalize_name(original_name);
     if name == "std::io::args" { return program_args; }
@@ -345,6 +346,7 @@ fn wait_result(scheduler: map, current: int, child: int) -> any {
 }
 
 // 返回 false 表示等待消息或子任务，调用方会恢复本条指令。
+#[needs(task)]
 fn call_task(program: map, scheduler: map, current: int, name: str, args: list) -> bool {
     let tasks = get(scheduler, "tasks");
     let self_task = get(tasks, current);
@@ -420,7 +422,7 @@ fn collect_child_task(scheduler: map, current: int) -> unit {
     }
 }
 
-#[needs(time)]
+#[needs(task, time)]
 fn step_instruction(program: map, scheduler: map, id: int) -> bool {
     let tasks = get(get(scheduler, "tasks"), id);
     let stack = get(tasks, "stack");
@@ -594,7 +596,7 @@ fn run_function(program: map, id: int, globals: map, program_args: list) -> any 
     return get(get(tasks, 0), "result");
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn main() {
     let args = args();
     if len(args) == 0 { println("usage: VM <file.rubc> [program args...]"); exit(1); }

@@ -46,7 +46,7 @@ fn wrap_image(code: bytes) -> bytes {
     return out;
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn main() {
     let args = args();
     if len(args) != 2 {

@@ -277,10 +277,35 @@ fn walk_stmt(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<
     }
 }
 
+/// 是否存在同名用户函数（用户函数优先于内建别名，不能被当作能力调用）。
+fn is_user_fn(prog: &Program, name: &str) -> bool {
+    for &id in &prog.top {
+        if let Node::Fn { name: n, .. } = prog.get(id) {
+            if n == name { return true; }
+        }
+    }
+    false
+}
+
 fn walk_expr(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<String>, depth: u32, effects: &[String], diags: &mut Vec<Diag>) {
     match prog.get(id) {
         Node::Call { callee, args } => {
             let resolved = resolve_callee(callee, uses);
+            // 静态能力检查：调用了需要能力的标准库函数必须在 #[needs(...)] 中声明。
+            let canon = crate::stdlib::canonical_name(&resolved);
+            if canon.starts_with("std::") && !is_user_fn(prog, &resolved) {
+                let cap = canon.split("::").take(2).collect::<Vec<_>>().join("::");
+                let needs_decl = matches!(cap.as_str(),
+                    "std::fs" | "std::net" | "std::rand" | "std::time" | "std::env"
+                    | "std::task" | "std::process" | "std::mmio");
+                if needs_decl && !effects.iter().any(|e| e == &cap) {
+                    let (line, col) = prog.span(id);
+                    diags.push(Diag {
+                        line, col,
+                        message: format!("call to `{}` requires capability `{}` to be declared in `#[needs(...)]`", callee, cap),
+                    });
+                }
+            }
             if externs.contains(&resolved) {
                 let (line, col) = prog.span(id);
                 if depth == 0 {

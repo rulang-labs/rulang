@@ -860,6 +860,7 @@ fn str_lt(a: str, b: str) -> bool {
     return len(a) < len(b);
 }
 
+#[needs(fs)]
 fn sig_bundle_digest(paths: list) -> bytes {
     let ns = [];
     let ps = [];
@@ -906,6 +907,7 @@ fn kv_quoted(line: str, key: str) -> str {
     return out;
 }
 
+#[needs(fs)]
 fn key_seed_from_file(path: str) -> bytes {
     let text = read_file(path);
     let lines = split(text, "\n");
@@ -934,7 +936,7 @@ fn sig_field(text: str, key: str) -> str {
     return "";
 }
 
-#[needs(io, fs, rand)]
+#[needs(fs, rand)]
 fn cmd_keygen(argv: list) -> unit {
     var email = "";
     var out = "";
@@ -967,7 +969,7 @@ fn cmd_keygen(argv: list) -> unit {
     println("public_key " + hex_of(pk));
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn cmd_sign(argv: list) -> unit {
     let paths = [];
     var keypath = "";
@@ -1036,7 +1038,7 @@ fn cmd_sign(argv: list) -> unit {
     println("signed " + str(len(paths)) + " file(s) -> " + out);
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn cmd_verify(argv: list) -> unit {
     let paths = [];
     var sigpath = "";

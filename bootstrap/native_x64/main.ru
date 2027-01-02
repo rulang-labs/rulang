@@ -560,6 +560,7 @@ fn record_narrowing(narrowing: map, start: int, limit: int, slot: str, kind: str
 }
 
 // 每个控制流入口必须具有相同的栈类型。局部槽与函数参数限定为整数。
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn analyze_function(program: map, id: int, global_types: map, signatures: map, param_types: list) -> map {
     let f = get(get(program, "funcs"), id);
     push(analysis_chain, get(f, "name"));
@@ -1378,6 +1379,7 @@ fn emit_integer_parse(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 137, 208, 195]); // mov rax,rdx; ret
 }
 
+#[needs(env, fs, mmio, net, rand, task, time)]
 fn emit_function(program: map, id: int, code: bytes, relocations: list, string_relocations: list, global_slots: map, signatures: map, global_types: map) -> unit {
     let f = get(get(program, "funcs"), id);
     let bytecode = get(f, "code");
@@ -2954,6 +2956,7 @@ fn emit_args(code: bytes, relocations: list, global_count: int) -> unit {
     emit_bytes(code, [76, 137, 224, 195]);
 }
 
+#[needs(env)]
 fn emit_env_get(code: bytes, relocations: list, global_count: int) -> unit {
     emit_bytes(code, [73, 137, 193]);                                // mov r9, rax       name 对象
     emit_bytes(code, [73, 139, 151]); write_integer(code, (global_count + 1) * 8, 4); // rdx = 覆盖表头
@@ -3183,6 +3186,7 @@ fn emit_env_all(code: bytes, relocations: list, global_count: int) -> unit {
     emit_bytes(code, [88, 195]);                                     // pop rax; ret
 }
 
+#[needs(fs)]
 fn emit_file_operations(code: bytes, relocations: list) -> list {
     let entry = [];
     push(entry, len(code)); // 将字节列表复制到连续区域
@@ -3628,6 +3632,7 @@ fn emit_replace(code: bytes, relocations: list) -> unit {
 }
 
 // 使用 clock_gettime(CLOCK_REALTIME) 返回 Unix epoch 毫秒。
+#[needs(time)]
 fn emit_now_ms(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 131, 236, 16, 49, 255, 72, 137, 230, 184, 228, 0, 0, 0, 15, 5, 72, 133, 192]);
     add_relocation(relocations, emit_branch(code, [15, 136]), -2);
@@ -3637,6 +3642,7 @@ fn emit_now_ms(code: bytes, relocations: list) -> unit {
 }
 
 // 使用同一系统时钟返回完整 Unix 秒。
+#[needs(time)]
 fn emit_now_sec(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 131, 236, 16, 49, 255, 72, 137, 230, 184, 228, 0, 0, 0, 15, 5, 72, 133, 192]);
     add_relocation(relocations, emit_branch(code, [15, 136]), -2);
@@ -4943,6 +4949,7 @@ fn emit_rand_bytes(code: bytes, relocations: list) -> unit {
 }
 
 // std::fs::list_dir(path)：使用 getdents64 列举目录名，过滤 . 与 ..，并按字节序排序。
+#[needs(fs)]
 fn emit_list_dir(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [83, 65, 84, 65, 87]);                  // push rbx; push r12; push r15
     emit_bytes(code, [72, 129, 236, 64, 32, 0, 0]);          // sub rsp, 0x2040
@@ -6695,6 +6702,7 @@ fn generate_base64_decode(code: bytes, links: list) -> unit {
     emit_bytes(code, [77, 137, 60, 36, 76, 137, 224, 65, 95, 65, 92, 91, 195]);
 }
 
+#[needs(env, fs, time)]
 fn compile_program(program: map) -> bytes {
     let funcs = get(program, "funcs");
     let entry = get(program, "entry");
@@ -7036,7 +7044,7 @@ fn compile_program(program: map) -> bytes {
     return wrap_elf_image(code);
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn main() {
     let params = args();
     if len(params) != 2 {

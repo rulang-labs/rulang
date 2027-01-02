@@ -3,8 +3,8 @@
 // 构建：ruc build --native --target aarch64-unknown-none embedded/bsp_qemu/main.ru -o out.elf
 use bsp;
 
+#[needs(mmio, io)]
 fn main() {
-    needs { std::mmio, std::io }
     bsp::uart_init();
     bsp::uart_puts("rulang bare-metal BSP: PL011 UART driver ok\n");
     bsp::uart_println("1 + 2 = " + str(1 + 2));

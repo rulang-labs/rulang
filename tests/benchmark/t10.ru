@@ -2,7 +2,7 @@
 use std::io;
 use std::fs;
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn main() {
     let p = ".ruc/test/bench_t10.txt";
     fs::write_file(p, "ok");

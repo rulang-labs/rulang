@@ -7,7 +7,7 @@ fn worker(n: int) -> int {
     return n * 2;
 }
 
-#[needs(io, task)]
+#[needs(task)]
 fn main() {
     let t = task::spawn("worker", [21]);
     println(str(task::join(t)));

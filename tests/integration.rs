@@ -96,7 +96,7 @@ fn 编译器诊断使用英文消息() {
 
 #[test]
 fn 字节码确定性与定长指令() {
-    let p = temp_file("determinism.ru", "fn f(x: int) -> int { return x * 2 + 1; }\nfn main() { println(str(f(20))); }");
+    let p = temp_file("determinism.ru", "fn f(x: int) -> int { return x * 2 + 1; }\n#[needs(fs)]\nfn main() { println(str(f(20))); }");
     let a = p.with_extension("a.rubc");
     let b = p.with_extension("b.rubc");
     assert!(run_cli(&["build", p.to_str().unwrap(), "-o", a.to_str().unwrap()]).0);
@@ -152,7 +152,7 @@ fn main() {
 
     let p = temp_file("json_bad_surrogate.ru", r#"
 use std::json;
-#[needs(json)]
+#[needs(json, rand)]#[needs(json)]
 fn main() {
     json::parse("\"\\ud83dX\"");
 }
@@ -188,19 +188,21 @@ fn main() {
 #[test]
 fn 执行步数预算限制死循环与计算放大() {
     // 死循环在预算耗尽时必须报中文错误并终止
-    let p = temp_file("fuel_loop.ru", "fn main() { while true { } }");
+    let p = temp_file("fuel_loop.ru", "#[needs(task)]
+fn main() { while true { } }");
     let (ok, _, err) = run_cli(&["run", "--sandbox", "--fuel", "10000", p.to_str().unwrap()]);
     assert!(!ok);
     assert!(err.contains("execution fuel exhausted (limit 10000 steps)"), "{}", err);
 
     // 预算足够时正常完成
-    let p2 = temp_file("fuel_ok.ru", "fn main() { println(\"预算内完成\"); }");
+    let p2 = temp_file("fuel_ok.ru", "#[needs(task)]
+fn main() { println(\"预算内完成\"); }");
     let (ok, out, err) = run_cli(&["run", "--sandbox", "--fuel", "100000", p2.to_str().unwrap()]);
     assert!(ok, "{}", err);
     assert!(out.contains("预算内完成"), "{}", out);
 
     // 递归死循环同样受限
-    let p3 = temp_file("fuel_rec.ru", "fn 递归(n: int) -> int { return 递归(n + 1); }\nfn main() { 递归(0); }");
+    let p3 = temp_file("fuel_rec.ru", "fn 递归(n: int) -> int { return 递归(n + 1); }\n#[needs(task)]\nfn main() { 递归(0); }");
     let (ok, _, err) = run_cli(&["run", "--sandbox", "--fuel", "5000", p3.to_str().unwrap()]);
     assert!(!ok);
     assert!(err.contains("execution fuel exhausted"), "{}", err);
@@ -1025,7 +1027,7 @@ fn 原生编译器支持mmio() {
 fn 原生编译器支持env_cwd() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
-    let src = temp_file("nc_cwd.ru", "use std::env;\nfn main() {\n    println(env::cwd());\n}\n");
+    let src = temp_file("nc_cwd.ru", "use std::env;\n#[needs(env)]\nfn main() {\n    println(env::cwd());\n}\n");
     let elf = root().join(".ruc").join("test").join("nc_cwd.elf");
     let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1039,7 +1041,7 @@ fn 原生编译器支持env_cwd() {
 #[test]
 fn wasm最小模块可生成() {
     let src = temp_file("wasm_probe.ru",
-        "use std::io;\nuse std::time;\nfn add(a: int, b: int) -> int { return a + b; }\nfn main() {\n    println(\"wasm hello\");\n    println(\"sum = \" + str(add(2, 3)));\n    println(time::now_ms() >= 0);\n}\n");
+        "use std::io;\nuse std::time;\nfn add(a: int, b: int) -> int { return a + b; }\n#[needs(fs, time)]\nfn main() {\n    println(\"wasm hello\");\n    println(\"sum = \" + str(add(2, 3)));\n    println(time::now_ms() >= 0);\n}\n");
     let out_path = root().join(".ruc").join("test").join("hw.wasm");
     let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi", src.to_str().unwrap(),
         "-o", out_path.to_str().unwrap()]);
@@ -1143,7 +1145,7 @@ fn wasm字符串UTF8语义() {
 #[test]
 fn wasm时间与环境运行时() {
     let src = temp_file("wasm_time_env.ru",
-        "use std::io;\nuse std::time;\nuse std::env;\nfn main() {\n    println(time::format_utc(0));\n    println(time::format_utc(1700000000000));\n    println(env::get(\"WASM_TEST_VAR\"));\n    env::set(\"WASM_TEST_VAR\", \"hello\");\n    println(env::get(\"WASM_TEST_VAR\"));\n    let all = env::all();\n    println(all[\"WASM_TEST_VAR\"]);\n    println(env::cwd());\n    time::sleep_ms(5);\n    println(\"slept\");\n}\n");
+        "use std::io;\nuse std::time;\nuse std::env;\n#[needs(time, env)]\nfn main() {\n    println(time::format_utc(0));\n    println(time::format_utc(1700000000000));\n    println(env::get(\"WASM_TEST_VAR\"));\n    env::set(\"WASM_TEST_VAR\", \"hello\");\n    println(env::get(\"WASM_TEST_VAR\"));\n    let all = env::all();\n    println(all[\"WASM_TEST_VAR\"]);\n    println(env::cwd());\n    time::sleep_ms(5);\n    println(\"slept\");\n}\n");
     let out_path = root().join(".ruc").join("test").join("time_env.wasm");
     let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
         src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
@@ -1163,7 +1165,7 @@ fn wasm时间与环境运行时() {
 #[test]
 fn wasm文件系统扩展() {
     let src = temp_file("wasm_fs_ext.ru",
-        "use std::io;\nuse std::fs;\nuse std::str;\nfn main() {\n    mkdir(\"sub\");\n    write_file(\"a.txt\", \"hello\");\n    append_file(\"a.txt\", \" world\");\n    println(read_file(\"a.txt\"));\n    write_bytes(\"b.bin\", bytes_of(\"xy\"));\n    let b = fs::read_bytes(\"b.bin\");\n    println(len(b));\n    println(text_of(b));\n    let names = list_dir(\".\");\n    println(str::join(names, \",\"));\n    remove_file(\"a.txt\");\n    fs::remove(\"b.bin\");\n    fs::remove(\"sub\");\n    println(file_exists(\"a.txt\"));\n    println(file_exists(\"sub\"));\n}\n");
+        "use std::io;\nuse std::fs;\nuse std::str;\n#[needs(fs, env, process)]\nfn main() {\n    mkdir(\"sub\");\n    write_file(\"a.txt\", \"hello\");\n    append_file(\"a.txt\", \" world\");\n    println(read_file(\"a.txt\"));\n    write_bytes(\"b.bin\", bytes_of(\"xy\"));\n    let b = fs::read_bytes(\"b.bin\");\n    println(len(b));\n    println(text_of(b));\n    let names = list_dir(\".\");\n    println(str::join(names, \",\"));\n    remove_file(\"a.txt\");\n    fs::remove(\"b.bin\");\n    fs::remove(\"sub\");\n    println(file_exists(\"a.txt\"));\n    println(file_exists(\"sub\"));\n}\n");
     let out_path = root().join(".ruc").join("test").join("fs_ext.wasm");
     let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
         src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
@@ -1188,7 +1190,7 @@ fn wasm文件系统扩展() {
 #[test]
 fn wasm文件系统基础() {
     let src = temp_file("wasm_fs.ru",
-        "use std::io;\nuse std::fs;\nfn main() {\n    write_file(\"wasm_fs_test.txt\", \"hello-wasm-fs\");\n    println(file_exists(\"wasm_fs_test.txt\"));\n    println(read_file(\"wasm_fs_test.txt\"));\n}\n");
+        "use std::io;\nuse std::fs;\n#[needs(fs, env, process)]\nfn main() {\n    write_file(\"wasm_fs_test.txt\", \"hello-wasm-fs\");\n    println(file_exists(\"wasm_fs_test.txt\"));\n    println(read_file(\"wasm_fs_test.txt\"));\n}\n");
     let out_path = root().join(".ruc").join("test").join("fs.wasm");
     let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
         src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
@@ -1210,13 +1212,13 @@ fn wasm文件系统基础() {
 
 #[test]
 fn wasm拒绝网络与任务() {
-    let net = temp_file("wasm_net.ru", "use std::net;\n#[needs(net)] fn main() {\n net::http_get(\"http://x\"); }\n");
+    let net = temp_file("wasm_net.ru", "use std::net;\n#[needs(net, task)]#[needs(net)] fn main() {\n net::http_get(\"http://x\"); }\n");
     let out = root().join(".ruc").join("test").join("net_should_fail.wasm");
     let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
         net.to_str().unwrap(), "-o", out.to_str().unwrap()]);
     assert!(!ok, "wasm net should be rejected");
     assert!(err.contains("std::net") && err.contains("wasm32-wasi"), "unexpected error: {}", err);
-    let task = temp_file("wasm_task.ru", "use std::task;\nfn work() -> int { return 1; }\n#[needs(task)] fn main() {\n let t = task::spawn(\"work\", []); println(str(task::join(t))); }\n");
+    let task = temp_file("wasm_task.ru", "use std::task;\nfn work() -> int { return 1; }\n#[needs(net, task)]#[needs(task)] fn main() {\n let t = task::spawn(\"work\", []); println(str(task::join(t))); }\n");
     let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
         task.to_str().unwrap(), "-o", out.to_str().unwrap()]);
     assert!(!ok, "wasm task should be rejected");
@@ -1228,7 +1230,7 @@ fn wasm拒绝网络与任务() {
 fn 原生编译器支持env_get() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
-    let src = temp_file("nc_env_get.ru", "use std::env;\nfn main() {\n    println(env::get(\"RULANG_TEST_ENV\"));\n    println(env::get(\"RULANG_MISSING_ENV\"));\n}\n");
+    let src = temp_file("nc_env_get.ru", "use std::env;\n#[needs(env)]\nfn main() {\n    println(env::get(\"RULANG_TEST_ENV\"));\n    println(env::get(\"RULANG_MISSING_ENV\"));\n}\n");
     let elf = root().join(".ruc").join("test").join("nc_env_get.elf");
     let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1247,7 +1249,7 @@ fn 原生编译器支持env_set_all() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
     let src = temp_file("nc_env_set_all.ru",
-        "use std::env;\nfn main() {\n    env::set(\"RULANG_SET_TEST\", \"value-世界\");\n    println(env::get(\"RULANG_SET_TEST\"));\n    env::set(\"RULANG_SET_TEST\", \"updated\");\n    env::set(\"RULANG_NUM\", 42);\n    let m = env::all();\n    println(str(has(m, \"RULANG_SET_TEST\")));\n    println(m[\"RULANG_SET_TEST\"]);\n    println(str(has(m, \"RULANG_NUM\")));\n    println(m[\"RULANG_NUM\"]);\n    println(str(has(m, \"RULANG_FROM_OS\")));\n    println(m[\"RULANG_FROM_OS\"]);\n    println(str(has(m, \"RULANG_MISSING\")));\n}\n");
+        "use std::env;\n#[needs(env)]\nfn main() {\n    env::set(\"RULANG_SET_TEST\", \"value-世界\");\n    println(env::get(\"RULANG_SET_TEST\"));\n    env::set(\"RULANG_SET_TEST\", \"updated\");\n    env::set(\"RULANG_NUM\", 42);\n    let m = env::all();\n    println(str(has(m, \"RULANG_SET_TEST\")));\n    println(m[\"RULANG_SET_TEST\"]);\n    println(str(has(m, \"RULANG_NUM\")));\n    println(m[\"RULANG_NUM\"]);\n    println(str(has(m, \"RULANG_FROM_OS\")));\n    println(m[\"RULANG_FROM_OS\"]);\n    println(str(has(m, \"RULANG_MISSING\")));\n}\n");
     let elf = root().join(".ruc").join("test").join("nc_env_set_all.elf");
     let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1268,7 +1270,7 @@ fn 原生编译器支持env_set_all() {
 fn 原生编译器支持time_format_utc() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
-    let src = temp_file("nc_format_utc.ru", "use std::time;\nfn main() {\n    println(time::format_utc(0));\n    println(time::format_utc(1700000000000));\n    println(time::format_utc(-1));\n}\n");
+    let src = temp_file("nc_format_utc.ru", "use std::time;\n#[needs(time)]\nfn main() {\n    println(time::format_utc(0));\n    println(time::format_utc(1700000000000));\n    println(time::format_utc(-1));\n}\n");
     let elf = root().join(".ruc").join("test").join("nc_format_utc.elf");
     let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1378,7 +1380,7 @@ fn 原生编译器支持任务与通道() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
     let src = temp_file("nc_tasks.ru",
-        "use std::io;\nuse std::task;\nfn producer(ch: int, n: int) -> int {\n    var i = 1;\n    while i <= n { task::send(ch, i * i); i = i + 1; }\n    return n;\n}\nfn square(x: int) -> int { return x * x; }\nfn main() {\n    let ch = task::chan();\n    let t = task::spawn(\"producer\", [ch, 4]);\n    var total = 0;\n    var i = 0;\n    while i < 4 { total = total + task::recv(ch); i = i + 1; }\n    println(str(total));\n    println(str(task::join(t)));\n    let t2 = task::spawn(\"square\", [9]);\n    let t3 = task::spawn(\"square\", [5]);\n    task::wait_all();\n    println(str(task::join(t2)));\n    println(str(task::join(t3)));\n}\n");
+        "use std::io;\nuse std::task;\nfn producer(ch: int, n: int) -> int {\n    var i = 1;\n    while i <= n { task::send(ch, i * i); i = i + 1; }\n    return n;\n}\nfn square(x: int) -> int { return x * x; }\n#[needs(task)]\nfn main() {\n    let ch = task::chan();\n    let t = task::spawn(\"producer\", [ch, 4]);\n    var total = 0;\n    var i = 0;\n    while i < 4 { total = total + task::recv(ch); i = i + 1; }\n    println(str(total));\n    println(str(task::join(t)));\n    let t2 = task::spawn(\"square\", [9]);\n    let t3 = task::spawn(\"square\", [5]);\n    task::wait_all();\n    println(str(task::join(t2)));\n    println(str(task::join(t3)));\n}\n");
     let elf = root().join(".ruc").join("test").join("nc_tasks.elf");
     let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1405,7 +1407,7 @@ fn 目标平台矩阵() {
 fn 裸机编译期能力检查() {
     // 裸机没有线程：task::spawn 必须在编译期报错
     let task = temp_file("bare_task.ru",
-        "use std::io;\nuse std::task;\nfn worker() -> int { return 1; }\nfn main() { let t = task::spawn(\"worker\", []); println(str(task::join(t))); }");
+        "use std::io;\nuse std::task;\nfn worker() -> int { return 1; }\n#[needs(rand, task)]\nfn main() { let t = task::spawn(\"worker\", []); println(str(task::join(t))); }");
     let (ok, _, err) = run_cli(&["build", "--native", "--target", "aarch64-unknown-none",
         task.to_str().unwrap(), "-o", task.with_extension("elf").to_str().unwrap()]);
     assert!(!ok, "裸机 task::spawn 应编译期报错");
@@ -1413,7 +1415,7 @@ fn 裸机编译期能力检查() {
 
     // 裸机没有熵源：rand::int 必须在编译期报错
     let rand = temp_file("bare_rand.ru",
-        "use std::io;\nuse std::rand;\nfn main() { println(str(rand::int(1, 10))); }");
+        "use std::io;\nuse std::rand;\n#[needs(rand, task)]\nfn main() { println(str(rand::int(1, 10))); }");
     let (ok, _, err) = run_cli(&["build", "--native", "--target", "aarch64-unknown-none",
         rand.to_str().unwrap(), "-o", rand.with_extension("elf").to_str().unwrap()]);
     assert!(!ok, "裸机 rand::int 应编译期报错");
@@ -1428,13 +1430,13 @@ fn 裸机编译期能力检查() {
 #[test]
 fn 原生AOT静态诊断() {
     let supported = temp_file("native_map_supported.ru",
-        "use std::json;\nfn main() { let m = {\"a\": 1}; m[\"b\"] = 2; let r = 0..3; let v = json::parse(\"[1,2]\"); let s = json::stringify(v); println(str(len(m) + len(r) + len(v)) + s); println(str(has(m, \"b\"))); }");
+        "use std::json;\n#[needs(net)]\nfn main() { let m = {\"a\": 1}; m[\"b\"] = 2; let r = 0..3; let v = json::parse(\"[1,2]\"); let s = json::stringify(v); println(str(len(m) + len(r) + len(v)) + s); println(str(has(m, \"b\"))); }");
     let exe = supported.with_extension("exe");
     let (ok, _, err) = run_cli(&["build", "--native", supported.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
     assert!(ok, "maps, ranges and json should build natively: {}", err);
 
     let unsupported = temp_file("native_unsupported.ru",
-        "use std::net;\nfn main() { println(net::http_get(\"http://example.invalid\")); }");
+        "use std::net;\n#[needs(net)]\nfn main() { println(net::http_get(\"http://example.invalid\")); }");
     let exe = unsupported.with_extension("exe");
     let (ok, _, err) = run_cli(&["build", "--native", unsupported.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
     assert!(!ok);
@@ -1617,7 +1619,7 @@ fn 数字与字符() -> str {
     return "" + str(十六 + 二进 + 千) + 字 + "\u{4e2d}";
 }
 
-#[needs(io, json)]
+#[needs(fs, io, json)]#[needs(io, json)]
 fn main() {
     var 未初始化;
     let 数据 = json::parse("[3, 4, 5]");
@@ -1665,16 +1667,22 @@ fn Stage1语义诊断使用英文消息() {
     let (ok, _, err) = run_cli(&["build", "bootstrap/stage1/main.ru", "-o", stage1.to_str().unwrap()]);
     assert!(ok, "构建 Stage1 失败：{}", err);
     let cases: &[(&str, &str, &str)] = &[
-        ("stage1_bad_var.ru", "fn main() { println(未知变量); }\n", "semantic: undefined variable `未知变量`"),
-        ("stage1_bad_type.ru", "fn main() { let x: int = \"文字\"; }\n", "semantic: variable `x` is annotated as `int`"),
-        ("stage1_bad_arity.ru", "fn f(a: int) -> int { return a; }\nfn main() { f(); }\n", "semantic: call to `f` expects 1 arguments, got 0"),
-        ("stage1_bad_fn.ru", "fn main() { 不存在(); }\n", "semantic: undefined function `不存在`"),
-        ("stage1_bad_mod.ru", "use foo::bar;\nfn main() {}\n", "semantic: unknown standard library module"),
-        ("stage1_bad_ret.ru", "fn f() -> int { let x = 1; }\nfn main() {}\n", "semantic: function `f` declares return type `int` but its body has no `return` statement"),
-        ("stage1_bad_width.ru", "fn main() { let x: u8 = 300; }\n", "semantic: integer literal 300 does not fit in `u8`"),
-        ("stage1_bad_width_assign.ru", "fn main() { var x: u8 = 1; x = 300; }\n", "semantic: integer literal 300 does not fit in `u8`"),
-        ("stage1_bad_width_return.ru", "fn f() -> u8 { return 300; }\nfn main() {}\n", "semantic: integer literal 300 does not fit in `u8`"),
-        ("stage1_bad_array.ru", "fn main() { let xs: [u8; 3] = [1, 2]; }\n", "semantic: array type expects 3 elements, got 2"),
+        ("stage1_bad_var.ru", "#[needs(fs)]
+fn main() { println(未知变量); }\n", "semantic: undefined variable `未知变量`"),
+        ("stage1_bad_type.ru", "#[needs(fs)]
+fn main() { let x: int = \"文字\"; }\n", "semantic: variable `x` is annotated as `int`"),
+        ("stage1_bad_arity.ru", "fn f(a: int) -> int { return a; }\n#[needs(fs)]\nfn main() { f(); }\n", "semantic: call to `f` expects 1 arguments, got 0"),
+        ("stage1_bad_fn.ru", "#[needs(fs)]
+fn main() { 不存在(); }\n", "semantic: undefined function `不存在`"),
+        ("stage1_bad_mod.ru", "use foo::bar;\n#[needs(fs)]\nfn main() {}\n", "semantic: unknown standard library module"),
+        ("stage1_bad_ret.ru", "fn f() -> int { let x = 1; }\n#[needs(fs)]\nfn main() {}\n", "semantic: function `f` declares return type `int` but its body has no `return` statement"),
+        ("stage1_bad_width.ru", "#[needs(fs)]
+fn main() { let x: u8 = 300; }\n", "semantic: integer literal 300 does not fit in `u8`"),
+        ("stage1_bad_width_assign.ru", "#[needs(fs)]
+fn main() { var x: u8 = 1; x = 300; }\n", "semantic: integer literal 300 does not fit in `u8`"),
+        ("stage1_bad_width_return.ru", "fn f() -> u8 { return 300; }\n#[needs(fs)]\nfn main() {}\n", "semantic: integer literal 300 does not fit in `u8`"),
+        ("stage1_bad_array.ru", "#[needs(fs)]
+fn main() { let xs: [u8; 3] = [1, 2]; }\n", "semantic: array type expects 3 elements, got 2"),
     ];
     for (name, src, needle) in cases {
         let p = temp_file(name, src);
@@ -1705,7 +1713,7 @@ fn 自测() -> unit { }
 fn 带参(a: int, 文本: str) -> str {
     return 文本 + str(a);
 }
-#[needs(io)]
+#[needs(fs, io)]#[needs(io)]
 fn main() {
     println(全局 + 带参(7, "值"));
 }
@@ -1762,6 +1770,7 @@ fn 修改(全局: int) -> int {
     }
     return 全局;
 }
+#[needs(fs)]
 fn main() {
     var 基数 = 30;
     基数 = 基数 + 3;
@@ -2116,6 +2125,7 @@ fn 原生TimeNowMs() {
 use std::io;
 use std::time;
 
+#[needs(time)]
 fn main() {
     let a = time::now_ms();
     let b = time::now_ms();
@@ -2150,6 +2160,7 @@ fn 原生TimeSleepMs() {
 use std::io;
 use std::time;
 
+#[needs(time)]
 fn main() {
     let a = time::now_ms();
     time::sleep_ms(20);
@@ -2175,6 +2186,7 @@ fn 原生TimeNowSec() {
 use std::io;
 use std::time;
 
+#[needs(time)]
 fn main() {
     let a = time::now_sec();
     let b = time::now_sec();
@@ -2208,6 +2220,7 @@ fn 原生TimeFormatUtc() {
 use std::io;
 use std::time;
 
+#[needs(time)]
 fn main() {
     println(time::format_utc(0));
     println(time::format_utc(-1));
@@ -2232,6 +2245,7 @@ fn 原生EnvCwd() {
 use std::io;
 use std::env;
 
+#[needs(fs, env)]
 fn main() {
     println(env::cwd());
 }
@@ -2254,6 +2268,7 @@ fn 原生EnvGet() {
 use std::io;
 use std::env;
 
+#[needs(env)]
 fn main() {
     println(env::get("RULANG_TEST_ENV"));
     println("[" + env::get("RULANG_MISSING_ENV") + "]");
@@ -2278,6 +2293,7 @@ fn 原生EnvSet() {
 use std::io;
 use std::env;
 
+#[needs(env)]
 fn main() {
     env::set("RULANG_SET_TEST", "value-世界");
     println(env::get("RULANG_SET_TEST"));
@@ -2308,6 +2324,7 @@ fn 原生EnvAll() {
 use std::io;
 use std::env;
 
+#[needs(env)]
 fn main() {
     env::set("RULANG_ALL_TEST", "value-世界");
     let m = env::all();
@@ -2521,6 +2538,7 @@ fn 原生RandInt() {
 use std::io;
 use std::rand;
 
+#[needs(rand)]
 fn main() {
     var i = 0;
     while i < 128 {
@@ -2547,6 +2565,7 @@ fn main() {
 use std::io;
 use std::rand;
 
+#[needs(rand)]
 fn main() {
     println(str(rand::int(7, 7)));
 }
@@ -2571,6 +2590,7 @@ use std::io;
 use std::rand;
 use std::bytes;
 
+#[needs(rand)]
 fn main() {
     let a = rand::bytes(64);
     let b = rand::bytes(64);
@@ -2599,6 +2619,7 @@ fn main() {
 use std::io;
 use std::rand;
 
+#[needs(rand)]
 fn main() {
     println(str(len(rand::bytes(-1))));
 }
@@ -2620,6 +2641,7 @@ use std::rand;
 use std::testing;
 use std::bytes;
 
+#[needs(rand)]
 fn main() {
     testing::seed(12345);
     println(str(rand::int(-1000, 1000)));
@@ -2650,6 +2672,7 @@ use std::io;
 use std::rand;
 use std::testing;
 
+#[needs(rand)]
 fn main() {
     testing::seed(2026);
     let xs = [1, 2, 3, 4, 5, 6];
@@ -2740,6 +2763,7 @@ fn 原生IOInput() {
     let src = temp_file("native_io_input.ru", r#"
 use std::io;
 
+#[needs(process)]
 fn main() {
     let first = input("first>");
     let second = input();
@@ -2793,6 +2817,7 @@ fn 原生Fs存在性与目录操作() {
 use std::io;
 use std::fs;
 
+#[needs(fs)]
 fn main() {
     let p = ".ruc/test/native_fs_probe_dir";
     println(str(fs::exists(p)));
@@ -2823,6 +2848,7 @@ use std::io;
 use std::fs;
 use std::str;
 
+#[needs(fs)]
 fn main() {
     let p = ".ruc/test/native_fs_list_probe";
     fs::mkdir(p);
@@ -2947,6 +2973,7 @@ fn double(x: int) -> int {
     return x * 2;
 }
 
+#[needs(task)]
 fn main() {
     let name = "dou" + "ble";
     let t = task::spawn(name, [21]);
@@ -2966,6 +2993,7 @@ fn main() {
 use std::io;
 use std::task;
 
+#[needs(task)]
 fn main() {
     let name = "no" + "pe";
     let t = task::spawn(name, [1]);
@@ -2988,11 +3016,13 @@ use std::io;
 use std::task;
 use std::time;
 
+#[needs(time)]
 fn nap(x: int) -> int {
     sleep_ms(120);
     return x;
 }
 
+#[needs(task, time)]#[needs(task)]
 fn main() {
     let start = now_ms();
     let a = task::spawn("nap", [1]);
@@ -3025,6 +3055,7 @@ fn one() -> int {
     return 1;
 }
 
+#[needs(task)]
 fn main() {
     let t = task::spawn("one", []);
     println(str(task::join(t)));
@@ -3046,11 +3077,13 @@ fn 原生任务wait_all等待结果() {
 use std::io;
 use std::task;
 
+#[needs(task)]
 fn send_one(ch: int) -> int {
     task::send(ch, 9);
     return 1;
 }
 
+#[needs(task)]
 fn main() {
     let ch = task::chan();
     let t = task::spawn("send_one", [ch]);
@@ -3078,6 +3111,7 @@ use std::io;
 use std::fs;
 use std::bytes;
 
+#[needs(fs)]
 fn main() {
     let p = ".ruc/test/native_fs_rw_probe.txt";
     println(str(write_file(p, "hello")));
@@ -3106,7 +3140,7 @@ fn main() {
 fn 字节码加载器拒绝非法输入() {
     let src = temp_file("rubc_validate.ru", r#"
 use std::io;
-#[needs(io)]
+#[needs(fs, io)]#[needs(io)]
 fn main() {
     var a = 1;
     if a > 0 { a = a + 1; }
@@ -3746,7 +3780,7 @@ fn 构建按依赖图合并依赖源码() {
     .unwrap();
     fs::write(
         app.join("main.ru"),
-        "use std::io;\nuse lib;\n#[needs(io)]\nfn main() {\n    println(str(lib::answer()));\n}\n",
+        "use std::io;\nuse lib;\n#[needs(io)]#[needs(fs, io)]\n\nfn main() {\n    println(str(lib::answer()));\n}\n",
     )
     .unwrap();
     let out = base.join("app.rubc");
@@ -3789,7 +3823,7 @@ extern "C" {
     fn abs(x: int) -> int;
 }
 
-#[needs(io, ffi "libc")]
+#[needs(ffi "libc", fs, io)]#[needs(io, ffi "libc")]
 fn main() {
     unsafe {
         println(str(abs(-5)));
@@ -3902,7 +3936,7 @@ extern "C" {
     fn abs(x: int) -> int;
 }
 
-#[needs(io, ffi "libc")]
+#[needs(ffi "libc", fs, io)]#[needs(io, ffi "libc")]
 fn main() {
     unsafe {
         println(str(abs(-5)));
@@ -4003,7 +4037,7 @@ extern "C" {
     fn add42(x: int) -> int;
 }
 
-#[needs(io, ffi "add42")]
+#[needs(ffi "add42", fs, io)]#[needs(io, ffi "add42")]
 fn main() {
     unsafe {
         println(str(add42(8)));
@@ -4030,7 +4064,7 @@ extern "C" {
     fn no_such_symbol(x: int) -> int;
 }
 
-#[needs(io, ffi "x")]
+#[needs(ffi "x", fs, io)]#[needs(io, ffi "x")]
 fn main() {
     unsafe {
         println(str(no_such_symbol(1)));
@@ -4055,7 +4089,7 @@ extern "C" {
     fn abs(x: int) -> int;
 }
 
-#[needs(io, ffi "libc")]
+#[needs(ffi "libc", fs, io)]#[needs(io, ffi "libc")]
 fn main() {
     unsafe {
         println(str(abs(-5)));
@@ -4394,7 +4428,7 @@ fn timer_irq() {
     println("irq");
 }
 
-#[needs(io)]
+#[needs(fs, io)]#[needs(io)]
 fn main() {
     println("ok");
 }
@@ -4512,11 +4546,11 @@ fn 原生编译器aarch64后端子集() {
     let dir = root().join(".ruc").join("test").join("a64_subset");
     fs::create_dir_all(&dir).unwrap();
     let cases: Vec<(&str, &str, &str)> = vec![
-        ("arith", "use std::io;\n#[needs(io)]\nfn main() {\n    println(1 + 2 * 3);\n    println(10 - 3);\n    println(20 / 4);\n    println(17 % 5);\n    println(0 - 7);\n}\n", "7\n7\n5\n2\n-7\n"),
-        ("locals", "use std::io;\n#[needs(io)]\nfn main() {\n    var a = 5;\n    let b = a + 3;\n    a = b * 2;\n    println(a);\n    println(b);\n}\n", "16\n8\n"),
-        ("branch", "use std::io;\n#[needs(io)]\nfn main() {\n    var i = 0;\n    var hits = 0;\n    while i < 10 {\n        if i % 2 == 0 { hits = hits + 1; }\n        i = i + 1;\n    }\n    if hits == 5 { println(\"even-five\"); } else { println(\"other\"); }\n}\n", "even-five\n"),
-        ("calls", "use std::io;\nfn add(a: int, b: int) -> int { return a + b; }\nfn fib(n: int) -> int { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\n#[needs(io)]\nfn main() {\n    println(add(3, 4));\n    println(fib(10));\n}\n", "7\n55\n"),
-        ("strings", "use std::io;\n#[needs(io)]\nfn main() {\n    let a = \"hello\";\n    let b = \" aarch64\";\n    let s = a + b;\n    println(s);\n    println(len(s));\n    println(\"n=\" + str(42));\n    println(str(0 - 7));\n}\n", "hello aarch64\n13\nn=42\n-7\n"),
+        ("arith", "use std::io;\n#[needs(io)]#[needs(fs, io)]\n\nfn main() {\n    println(1 + 2 * 3);\n    println(10 - 3);\n    println(20 / 4);\n    println(17 % 5);\n    println(0 - 7);\n}\n", "7\n7\n5\n2\n-7\n"),
+        ("locals", "use std::io;\n#[needs(io)]#[needs(fs, io)]\n\nfn main() {\n    var a = 5;\n    let b = a + 3;\n    a = b * 2;\n    println(a);\n    println(b);\n}\n", "16\n8\n"),
+        ("branch", "use std::io;\n#[needs(io)]#[needs(fs, io)]\n\nfn main() {\n    var i = 0;\n    var hits = 0;\n    while i < 10 {\n        if i % 2 == 0 { hits = hits + 1; }\n        i = i + 1;\n    }\n    if hits == 5 { println(\"even-five\"); } else { println(\"other\"); }\n}\n", "even-five\n"),
+        ("calls", "use std::io;\nfn add(a: int, b: int) -> int { return a + b; }\nfn fib(n: int) -> int { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\n#[needs(io)]#[needs(fs, io)]\n\nfn main() {\n    println(add(3, 4));\n    println(fib(10));\n}\n", "7\n55\n"),
+        ("strings", "use std::io;\n#[needs(io)]#[needs(fs, io)]\n\nfn main() {\n    let a = \"hello\";\n    let b = \" aarch64\";\n    let s = a + b;\n    println(s);\n    println(len(s));\n    println(\"n=\" + str(42));\n    println(str(0 - 7));\n}\n", "hello aarch64\n13\nn=42\n-7\n"),
     ];
     let have_qemu = Command::new("qemu-aarch64").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
     for (name, src, expect) in &cases {
@@ -4541,7 +4575,7 @@ fn 原生编译器aarch64后端子集() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn elf节头表含链接段布局() {
-    let src = temp_file("elf_sections.ru", "use std::io;\n#[needs(io)]\nfn main() {\n    println(\"sections\");\n}\n");
+    let src = temp_file("elf_sections.ru", "use std::io;\n#[needs(io)]#[needs(fs, io)]\n\nfn main() {\n    println(\"sections\");\n}\n");
     let out = root().join(".ruc").join("test").join("elf_sections.bin");
     let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]);
     assert!(ok, "{}", err);
@@ -4733,7 +4767,7 @@ fn greet(name: str) -> str { return "hi " + name; }
 use binlib;
 use std::io;
 
-#[needs(io)]
+#[needs(fs, io)]#[needs(io)]
 fn main() {
     println(str(binlib::add(2, 40)));
     println(binlib::greet("rulang"));
@@ -4756,7 +4790,7 @@ fn main() {
     assert_eq!(out2, "42\nhi rulang\n", "unexpected run-bc output: {}", out2);
 
     // 3) 参数个数不对时按 .rui 签名报语义错误
-    fs::write(app.join("main.ru"), "use binlib;\nfn main() { let x = binlib::add(1); }\n").unwrap();
+    fs::write(app.join("main.ru"), "use binlib;\n#[needs(fs)]\nfn main() { let x = binlib::add(1); }\n").unwrap();
     let (ok, _, err) = run_cli(&["check", main_ru.to_str().unwrap()]);
     assert!(!ok && err.contains("expects 2 arguments"), "expected arity diagnostic, got: {}", err);
 }
@@ -4777,7 +4811,7 @@ fn 闭源库接口变更拒绝旧实现() {
     assert!(ok, "{}", err);
     fs::write(pkg.join("ru.toml"), "[package]\nname = \"binlib\"\nversion = \"0.1.0\"\nentry = \"lib.rubc\"\ninterface = \"lib.rui\"\n").unwrap();
     fs::write(app.join("ru.toml"), "[package]\nname = \"binlib_abi_app\"\nversion = \"0.1.0\"\nentry = \"main.ru\"\n\n[dependencies]\nbinlib = { path = \"../libpkg\" }\n").unwrap();
-    fs::write(app.join("main.ru"), "use binlib;\nfn main() { let x = binlib::add(1, 2); }\n").unwrap();
+    fs::write(app.join("main.ru"), "use binlib;\n#[needs(fs)]\nfn main() { let x = binlib::add(1, 2); }\n").unwrap();
     let main_ru = app.join("main.ru");
     let (ok, _, err) = run_cli(&["check", main_ru.to_str().unwrap()]);
     assert!(ok, "{}", err);
@@ -4845,7 +4879,7 @@ extern "C" {
 
 use std::io;
 
-#[needs(io, ffi "foo")]
+#[needs(ffi "foo", fs, io)]#[needs(io, ffi "foo")]
 fn main() {
     unsafe {
         println(str(add(1, 2)));
@@ -4927,7 +4961,7 @@ fn 闭源库签名与离线验签() {
     let app = base.join("app");
     fs::create_dir_all(&app).unwrap();
     fs::write(app.join("ru.toml"), "[package]\nname = \"sigapp\"\nversion = \"0.1.0\"\nentry = \"main.ru\"\n\n[dependencies]\nsiglib = { path = \"../pkg\" }\n").unwrap();
-    fs::write(app.join("main.ru"), "use siglib;\nuse std::io;\n#[needs(io)]\nfn main() {\n    println(str(siglib::add(2, 3)));\n}\n").unwrap();
+    fs::write(app.join("main.ru"), "use siglib;\nuse std::io;\n#[needs(io)]#[needs(fs, io)]\n\nfn main() {\n    println(str(siglib::add(2, 3)));\n}\n").unwrap();
     let main_ru = app.join("main.ru");
     let (ok, out, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
     assert!(ok, "signed dependency run failed: {}{}", out, err);
@@ -5300,7 +5334,7 @@ fn check与test加载path依赖() {
     fs::write(lib.join("ru.toml"), "[package]\nname = \"myutil\"\nversion = \"0.1.0\"\nentry = \"util.ru\"\n").unwrap();
     fs::write(lib.join("util.ru"), "fn add2(x: int) -> int { return x + 2; }\n").unwrap();
     fs::write(app.join("ru.toml"), "[package]\nname = \"depapp\"\nversion = \"0.1.0\"\nentry = \"main.ru\"\n\n[dependencies]\nmyutil = { path = \"../lib\" }\n").unwrap();
-    fs::write(app.join("main.ru"), "use std::assert;\nuse myutil;\n#[test]\nfn t_dep() { assert::eq(myutil::add2(3), 5); }\nfn main() { let x = myutil::add2(3); }\n").unwrap();
+    fs::write(app.join("main.ru"), "use std::assert;\nuse myutil;\n#[test]\nfn t_dep() { assert::eq(myutil::add2(3), 5); }\n#[needs(fs)]\nfn main() { let x = myutil::add2(3); }\n").unwrap();
     let main_ru = app.join("main.ru");
     let (ok, out, err) = run_cli(&["check", main_ru.to_str().unwrap()]);
     assert!(ok, "ruc check should load path deps: {}{}", out, err);
@@ -5314,7 +5348,7 @@ fn check与test加载path依赖() {
 fn 原生种子支持target选项生成不同架构可执行文件() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
-    let src = temp_file("nc_target.ru", "use std::io;\n#[needs(io)]\nfn main() {\n    println(\"target ok\");\n}\n");
+    let src = temp_file("nc_target.ru", "use std::io;\n#[needs(io)]#[needs(fs, io)]\n\nfn main() {\n    println(\"target ok\");\n}\n");
     let out_x64 = root().join(".ruc").join("test").join("nc_target_x64.elf");
     let out_arm = root().join(".ruc").join("test").join("nc_target_arm64.elf");
     let run = |args: &[&str]| {
@@ -5374,7 +5408,7 @@ extern "C" {
 
 use std::io;
 
-#[needs(io, ffi "foo")]
+#[needs(ffi "foo", fs, io)]#[needs(io, ffi "foo")]
 fn main() {
     unsafe {
         println(str(add(1, 2)));
@@ -5715,7 +5749,7 @@ fn 原生编译器模块展开() {
     fs::write(dir.join("calc.ru"), "pub fn add(a: int, b: int) -> int { return a + b; }\nfn secret() -> int { return 7; }\npub fn with_secret(x: int) -> int { return x + self::secret(); }\n").unwrap();
     fs::write(dir.join("words.ru"), "pub fn shout(s: str) -> str { return std::str::upper(s) + \"!\"; }\n").unwrap();
     let main_ru = dir.join("main.ru");
-    fs::write(&main_ru, "use std::io;\nmod calc;\nmod words;\nmod inner {\n    pub fn thrice(x: int) -> int { return x * 3; }\n}\nuse calc::add as plus;\nuse words::shout;\n#[needs(io)]\nfn main() {\n    println(str(plus(1, 2)));\n    println(str(calc::with_secret(1)));\n    println(str(inner::thrice(4)));\n    println(shout(\"hi\"));\n}\n").unwrap();
+    fs::write(&main_ru, "use std::io;\nmod calc;\nmod words;\nmod inner {\n    pub fn thrice(x: int) -> int { return x * 3; }\n}\nuse calc::add as plus;\nuse words::shout;\n#[needs(io)]#[needs(fs, io)]\n\nfn main() {\n    println(str(plus(1, 2)));\n    println(str(calc::with_secret(1)));\n    println(str(inner::thrice(4)));\n    println(shout(\"hi\"));\n}\n").unwrap();
 
     let (ok, expected, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
     assert!(ok, "stage0 run failed: {}{}", expected, err);
@@ -5827,10 +5861,12 @@ fn test里spawn任务可用() {
 use std::task;
 fn square(x: int) -> int { return x * x; }
 #[test]
+#[needs(task)]
 fn t_task() {
     let t = task::spawn("square", [7]);
     assert(task::join(t) == 49);
 }
+#[needs(task)]
 fn main() { }
 "#);
     let (ok, out, err) = run_cli(&["test", src.to_str().unwrap()]);
@@ -5843,7 +5879,7 @@ fn task_send不影响int变量() {
     let src = temp_file("task_send_int.ru", r#"
 use std::io;
 use std::task;
-#[needs(io)]
+#[needs(io, task)]#[needs(io)]
 fn main() {
     let ch = task::chan();
     let x = 1;
@@ -5861,6 +5897,7 @@ fn spawn参数个数不匹配报错() {
     let src = temp_file("task_spawn_arity.ru", r#"
 use std::task;
 fn one(x: int) -> int { return x; }
+#[needs(task)]
 fn main() {
     let a = task::spawn("one", [1, 2]);
     println(str(task::join(a)));
@@ -5877,7 +5914,7 @@ fn wait_all后join仍可取回结果() {
 use std::io;
 use std::task;
 fn square(x: int) -> int { return x * x; }
-#[needs(io)]
+#[needs(io, task)]#[needs(io)]
 fn main() {
     let t = task::spawn("square", [7]);
     task::wait_all();
@@ -6026,7 +6063,7 @@ fn main() {{
     // std::io::read_line 从 stdin 逐行读取
     let stdin_src = temp_file("read_line_stdin.ru", r#"
 use std::io;
-#[needs(io)]
+#[needs(fs, io, process, time)]#[needs(io)]
 fn main() {
     let a = read_line();
     let b = read_line();
@@ -6150,7 +6187,7 @@ fn handler(req: str) -> str {{
     return "len=" + str(len(req));
 }}
 
-#[needs(io, net)]
+#[needs(io, net, process, time)]#[needs(io, net)]
 fn main() {{
     let n = net::tcp_serve({}, "handler", 1, "0.0.0.0");
     println("served=" + str(n));
@@ -6214,7 +6251,7 @@ fn tcp_socket级listen_accept_open() {
 use std::io;
 use std::net;
 
-#[needs(io, net)]
+#[needs(io, net, process, time)]#[needs(io, net)]
 fn main() {{
     let l = net::tcp_listen("127.0.0.1", {});
     let c = net::tcp_accept(l);
@@ -6305,7 +6342,7 @@ pub fn double(x: int) -> int { return add(x, x); }
 use std::io;
 mod mathutil;
 
-#[needs(io)]
+#[needs(fs, io)]#[needs(io)]
 fn main() {
     println(str(mathutil::add(1, 2)));
     println(str(mathutil::double(5)));
@@ -6321,7 +6358,7 @@ fn main() {
 use std::io;
 use std::collections;
 
-#[needs(io)]
+#[needs(fs, io)]#[needs(io)]
 fn main() {
     println(str(collections::sort([3, 1, 2])));
     println(str(collections::unique([1, 2, 2, 3])));
@@ -6361,7 +6398,7 @@ mod inline1 {
 
 fn root_fn(x: int) -> int { return x + 100; }
 
-#[needs(io)]
+#[needs(fs, io)]#[needs(io)]
 fn main() {
     println(str(add(1, 2)));
     println(str(m_math::add(3, 4)));
@@ -6380,7 +6417,7 @@ fn main() {
 
     // 私有函数不可跨模块调用
     let priv_ru = dir.join("priv.ru");
-    fs::write(&priv_ru, "use m_math;\nfn main() { let x = m_math::helper(1); }\n").unwrap();
+    fs::write(&priv_ru, "use m_math;\n#[needs(fs)]\nfn main() { let x = m_math::helper(1); }\n").unwrap();
     let (ok, _, err) = run_cli(&["check", priv_ru.to_str().unwrap()]);
     assert!(!ok, "private module fn must not be callable outside");
     assert!(err.contains("helper"), "{}", err);
@@ -6394,14 +6431,14 @@ fn use单符号as别名() {
     fs::write(dir.join("m.ru"), "pub fn add(a: int, b: int) -> int { return a + b; }\npub fn sub(a: int, b: int) -> int { return a - b; }\n").unwrap();
     let main_ru = dir.join("main.ru");
     // use foo::bar as baz 写在 mod 之前（pending 路径）与之后都要生效
-    fs::write(&main_ru, "use std::io;\nuse m::add as plus;\nmod m;\nuse m::sub as minus;\n#[needs(io)] fn main() { println(str(plus(1, 2))); println(str(minus(5, 1))); }\n").unwrap();
+    fs::write(&main_ru, "use std::io;\nuse m::add as plus;\nmod m;\nuse m::sub as minus;\n#[needs(fs, io)]#[needs(io)] fn main() { println(str(plus(1, 2))); println(str(minus(5, 1))); }\n").unwrap();
     let (ok, out, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
     assert!(ok, "use as alias run failed: {}{}", out, err);
     assert_eq!(out.lines().filter(|l| l.trim() == "3" || l.trim() == "4").count(), 2, "{}", out);
 
     // 与本地函数同名时给出明确诊断
     let conflict = dir.join("conflict.ru");
-    fs::write(&conflict, "mod m;\nuse m::add;\nfn add(a: int, b: int) -> int { return a * b; }\nfn main() { println(str(add(2, 3))); }\n").unwrap();
+    fs::write(&conflict, "mod m;\nuse m::add;\nfn add(a: int, b: int) -> int { return a * b; }\n#[needs(fs)]\nfn main() { println(str(add(2, 3))); }\n").unwrap();
     let (ok, _, err) = run_cli(&["check", conflict.to_str().unwrap()]);
     assert!(!ok, "conflicting import must fail");
     assert!(err.contains("conflicts with the local function"), "{}", err);
@@ -6459,7 +6496,7 @@ fn mod嵌套与use顺序与ir与native兼容() {
     fs::write(dir.join("foo.ru"), "pub fn f() -> int { return 1; }\nmod bar;\npub fn g() -> int { return bar::b() + f(); }\n").unwrap();
     let main_ru = dir.join("main.ru");
     // use 写在 mod 之前也应可用
-    fs::write(&main_ru, "use std::io;\nuse foo::f;\nmod foo;\n#[needs(io)] fn main() { println(str(foo::g())); println(str(f())); }\n").unwrap();
+    fs::write(&main_ru, "use std::io;\nuse foo::f;\nmod foo;\n#[needs(fs, io)]#[needs(io)] fn main() { println(str(foo::g())); println(str(f())); }\n").unwrap();
     let (ok, out, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
     assert!(ok, "nested mod run failed: {}{}", out, err);
     assert!(out.starts_with("3\n1"), "{}", out);
@@ -6474,7 +6511,7 @@ fn mod嵌套与use顺序与ir与native兼容() {
     // 模块名与 std 模块冲突 → 明确报错
     fs::write(dir.join("io.ru"), "pub fn x() -> int { return 7; }\n").unwrap();
     let bad = dir.join("bad.ru");
-    fs::write(&bad, "use std::io;\nmod io;\nfn main() { let v = io::x(); }\n").unwrap();
+    fs::write(&bad, "use std::io;\nmod io;\n#[needs(fs)]\nfn main() { let v = io::x(); }\n").unwrap();
     let (ok, _, err) = run_cli(&["check", bad.to_str().unwrap()]);
     assert!(!ok && err.contains("conflicts with the standard library module"), "{}", err);
 }

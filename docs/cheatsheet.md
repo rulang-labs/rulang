@@ -8,8 +8,8 @@
 ```ru
 use std::io;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println("Hello, rulang!");
 }
 ```
@@ -111,8 +111,8 @@ fn main() {
 ```ru
 use std::io;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println("副作用必须在 needs 里声明");
 }
 ```
@@ -125,13 +125,13 @@ fn main() {
 use std::io;
 use std::task;
 
+#[needs(task)]
 fn worker(n: int) -> int {
-    needs { std::task }
     return n * 2;
 }
 
+#[needs(io, task)]
 fn main() {
-    needs { std::io, std::task }
     let t = task::spawn("worker", [21]);
     println(str(task::join(t)));
 }

@@ -663,7 +663,7 @@ fn expand_modules_prefixed(entry: &str, src: &str, prefix: &str) -> Result<Strin
     Ok(format!("{}\n{}", prefix_text, body_text))
 }
 
-fn expand_modules(entry: &str, src: &str) -> Result<String, String> {
+pub fn expand_modules(entry: &str, src: &str) -> Result<String, String> {
     let out = expand_modules_prefixed(entry, src, "")?;
     if std::env::var("RUC_DUMP").is_ok() { let _ = fs::write("/tmp/expanded.ru", &out); }
     Ok(out)

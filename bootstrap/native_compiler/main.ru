@@ -569,7 +569,7 @@ fn known_effect(e: str) -> bool {
         || e == "std::math" || e == "std::rand" || e == "std::testing" || e == "std::hash" || e == "std::encoding"
         || e == "std::json" || e == "std::time" || e == "std::env" || e == "std::net"
         || e == "std::task" || e == "std::assert" || e == "std::mmio"
-        || e == "std::option" || e == "std::result";
+        || e == "std::option" || e == "std::result" || e == "std::atomic" || e == "std::path" || e == "std::process" || e == "std::regex";
 }
 
 fn is_integer_type(t: str) -> bool {
@@ -689,6 +689,7 @@ fn tlookup(st: map, name: str) -> str {
 }
 
 // 内置函数规格：与 src/stdlib.rs 的 BUILTIN_SPECS + ALIASES 对齐
+
 fn init_builtins() -> map {
     let m = {};
     let specs = [
@@ -821,6 +822,7 @@ fn init_builtins() -> map {
 }
 
 // 与 Stage 0 sema::infer_type 的返回类型分支严格对齐（仅规范名命中，短别名回落 any）
+
 fn builtin_ret_type(name: str) -> str {
     if name == "std::fs::read_bytes" { return "bytes"; }
     if name == "std::str::join" || name == "std::encoding::hex_encode"
@@ -3791,6 +3793,7 @@ fn record_narrowing(narrowing: map, start: int, limit: int, slot: str, kind: str
 }
 
 // 每个控制流入口必须具有相同的栈类型。局部槽与函数参数限定为整数。
+
 fn analyze_function(program: map, id: int, global_types: map, signatures: map, param_types: list) -> map {
     let f = get(get(program, "funcs"), id);
     push(analysis_chain, get(f, "name"));
@@ -4679,6 +4682,7 @@ fn emit_integer_parse(code: bytes, relocations: list) -> unit {
     patch_branch(code, done, len(code));
     emit_bytes(code, [72, 137, 208, 195]); // mov rax,rdx; ret
 }
+
 
 fn emit_function(program: map, id: int, code: bytes, relocations: list, string_relocations: list, global_slots: map, signatures: map, global_types: map) -> unit {
     let f = get(get(program, "funcs"), id);
@@ -6312,6 +6316,7 @@ fn emit_args(code: bytes, relocations: list, global_count: int) -> unit {
 }
 
 // env::get(name)：先查覆盖表，再扫描初始栈 envp；未找到返回空串。
+
 fn emit_env_get(code: bytes, relocations: list, global_count: int) -> unit {
     emit_bytes(code, [73, 137, 193]);                                // mov r9, rax       name 对象
     emit_bytes(code, [73, 139, 151]); write_integer(code, (global_count + 1) * 8, 4); // rdx = 覆盖表头
@@ -6540,6 +6545,7 @@ fn emit_env_all(code: bytes, relocations: list, global_count: int) -> unit {
     patch_branch(code, done, len(code));
     emit_bytes(code, [88, 195]);                                     // pop rax; ret
 }
+
 
 fn emit_file_operations(code: bytes, relocations: list) -> list {
     let entry = [];
@@ -7033,6 +7039,7 @@ fn emit_replace(code: bytes, relocations: list) -> unit {
 }
 
 // 使用 clock_gettime(CLOCK_REALTIME) 返回 Unix epoch 毫秒。
+
 fn emit_now_ms(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 131, 236, 16, 49, 255, 72, 137, 230, 184, 228, 0, 0, 0, 15, 5, 72, 133, 192]);
     add_relocation(relocations, emit_branch(code, [15, 136]), -2);
@@ -7042,6 +7049,7 @@ fn emit_now_ms(code: bytes, relocations: list) -> unit {
 }
 
 // 使用同一系统时钟返回完整 Unix 秒。
+
 fn emit_now_sec(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [72, 131, 236, 16, 49, 255, 72, 137, 230, 184, 228, 0, 0, 0, 15, 5, 72, 133, 192]);
     add_relocation(relocations, emit_branch(code, [15, 136]), -2);
@@ -9029,6 +9037,7 @@ fn emit_rand_bytes(code: bytes, relocations: list) -> unit {
 }
 
 // std::fs::list_dir(path)：使用 getdents64 列举目录名，过滤 . 与 ..，并按字节序排序。
+
 fn emit_list_dir(code: bytes, relocations: list) -> unit {
     emit_bytes(code, [83, 65, 84, 65, 87]);                  // push rbx; push r12; push r15
     emit_bytes(code, [72, 129, 236, 64, 32, 0, 0]);          // sub rsp, 0x2040
@@ -10195,6 +10204,7 @@ fn generate_base64_decode(code: bytes, links: list) -> unit {
     emit_bytes(code, [77, 137, 60, 36, 76, 137, 224, 65, 95, 65, 92, 91, 195]);
 }
 
+
 fn nx_compile_program(program: map) -> bytes {
     let funcs = get(program, "funcs");
     let entry = get(program, "entry");
@@ -10926,7 +10936,7 @@ fn lib_ar_archive(member: str, data: bytes) -> bytes {
     return out;
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn build_static_lib(st: map, out_path: str) -> unit {
     let items = scan_top_items(st);
     let exports = [];
@@ -11865,6 +11875,7 @@ fn str_lt(a: str, b: str) -> bool {
     return len(a) < len(b);
 }
 
+#[needs(fs)]
 fn sig_bundle_digest(paths: list) -> bytes {
     let ns = [];
     let ps = [];
@@ -11911,6 +11922,7 @@ fn kv_quoted(line: str, key: str) -> str {
     return out;
 }
 
+#[needs(fs)]
 fn key_seed_from_file(path: str) -> bytes {
     let text = read_file(path);
     let lines = split(text, "\n");
@@ -11939,7 +11951,7 @@ fn sig_field(text: str, key: str) -> str {
     return "";
 }
 
-#[needs(io, fs, rand)]
+#[needs(fs, rand)]
 fn cmd_keygen(argv: list) -> unit {
     var email = "";
     var out = "";
@@ -11972,7 +11984,7 @@ fn cmd_keygen(argv: list) -> unit {
     println("public_key " + hex_of(pk));
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn cmd_sign(argv: list) -> unit {
     let paths = [];
     var keypath = "";
@@ -12041,7 +12053,7 @@ fn cmd_sign(argv: list) -> unit {
     println("signed " + str(len(paths)) + " file(s) -> " + out);
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn cmd_verify(argv: list) -> unit {
     let paths = [];
     var sigpath = "";
@@ -12130,7 +12142,7 @@ fn doc_decl_name(sig: str, kind: str) -> str {
     return trim(slice(rest, 0, end));
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn cmd_doc(argv: list) -> unit {
     var want_json = false;
     var path = "";
@@ -12299,7 +12311,7 @@ fn diag_table() -> list {
     ];
 }
 
-#[needs(io)]
+
 fn cmd_explain(argv: list) -> unit {
     if len(argv) < 2 {
         println("usage: ruc explain <code>");
@@ -12331,6 +12343,7 @@ fn pad_to(s: str, width: int) -> str {
 }
 
 /// 运行本编译器的宿主机目标名（`targets` 展示用；目前只产出 linux 种子）。
+#[needs(env)]
 fn host_target_name() -> str {
     let c = std::env::cwd();
     if len(c) > 1 && slice(c, 1, 2) == ":" { return "windows-x86_64"; }
@@ -12338,7 +12351,7 @@ fn host_target_name() -> str {
 }
 
 /// `ruc targets [--json]`：本编译器当前可产出的原生目标（linux-x86_64 / linux-aarch64）。
-#[needs(io, env)]
+
 fn cmd_targets(argv: list) -> unit {
     var want_json = false;
     var i = 1;
@@ -12486,7 +12499,7 @@ fn ar_json_esc(s: str) -> str {
 }
 
 /// `ruc ar <file.a> [--json]`：列出静态归档的成员与符号（与 Stage 0 对齐）。
-#[needs(io, fs)]
+#[needs(fs)]
 fn cmd_ar(argv: list) -> unit {
     var want_json = false;
     var file = "";
@@ -12551,6 +12564,7 @@ fn cmd_ar(argv: list) -> unit {
     println("symbols: " + str(defined_count) + " defined / " + str(undefined_count) + " undefined");
 }
 /// `ruc spec [--json]`：语言规范（与 Stage 0 `src/spec.rs` 逐字节一致）。
+
 fn spec_chunks() -> list {
     return [
         "{\n  \"language\": \"rulang\",\n  \"edition\": \"ru0.1\",\n  \"file_extension\": \".ru\",\n  \"bytecode_magic\": \"RUBC0001\",\n  \"entry\": \"main\",\n  \"keywords\": [\"fn\", \"let\", \"var\", \"if\", \"else\", \"while\", \"for\", \"in\", \"return\", \"break\", \"continue\", \"use\", \"needs\", \"true\", \"false\"],\n  \"types\": [\"int\", \"i8\", \"i16\", \"i32\", \"i64\", \"u8\", \"u16\", \"u32\", \"u64\", \"bool\", \"str\", \"bytes\", \"list\", \"map\", \"unit\", \"any\", \"option\", \"result\"],\n  \"effects\": [\"std::io\", \"std::fs\", \"std::str\", \"std::bytes\", \"std::math\", \"std::rand\", \"std::testing\", \"std::hash\", \"std::encoding\", \"std::json\", \"std::time\", \"std::env\", \"std::net\", \"std::task\", \"std::assert\", \"std::mmio\", \"std::option\", \"std::result\", \"std::atomic\", \"std::path\", \"std::process\", \"std::regex\"],\n  \"operators\": [\"::\", \"..\", \"==\", \"!=\", \"<=\", \">=\", \"&&\", \"||\", \"+\", \"-\", \"*\", \"/\", \"%\", \"<\", \">\", \"=\", \"!\", \"(\", \")\", \"{\", \"}\", \"[\", \"]\", \",\", \":\", \".\"],\n  \"diagnostic_categories\": [\"lexer\", \"parser\", \"semantic\", \"runtime\"],\n  \"builtins\": [\n",
@@ -12615,7 +12629,7 @@ fn count_sub(text: str, sub: str) -> int {
     return n;
 }
 
-#[needs(io)]
+
 fn cmd_spec(argv: list) -> unit {
     var want_json = false;
     var i = 1;
@@ -12899,7 +12913,7 @@ fn bg_json(header: str) -> str {
     return out;
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn cmd_bindgen(argv: list) -> unit {
     var header = "";
     var out_path = "";
@@ -12980,6 +12994,7 @@ fn mf_parse_dep(name: str, val: str) -> map {
     return dep;
 }
 
+#[needs(fs)]
 fn mf_load(path: str) -> map {
     let text = read_file(path);
     let lines = split(text, "\n");
@@ -13046,6 +13061,7 @@ fn mf_dep_names(deps: list) -> list {
     return mf_sort_strs(names);
 }
 
+#[needs(fs)]
 fn mf_collect_files(dir: str, out: list) -> unit {
     let entries = std::fs::list_dir(dir);
     var i = 0;
@@ -13074,6 +13090,7 @@ fn mf_dirname(path: str) -> str {
     return slice(path, 0, idx);
 }
 
+#[needs(fs)]
 fn mf_manifest_path(target: str) -> str {
     if std::fs::is_dir(target) { return target + "/ru.toml"; }
     return target;
@@ -13151,7 +13168,7 @@ fn mf_resolve(root_dir: str, root: map) -> list {
     return mf_sort_pkgs(out);
 }
 
-#[needs(io, fs)]
+
 fn cmd_manifest(argv: list) -> unit {
     var want_json = false;
     var target = ".";
@@ -13248,7 +13265,7 @@ fn mf_sort_deps(deps: list) -> list {
     return out;
 }
 
-#[needs(io, fs)]
+
 fn cmd_tree(argv: list) -> unit {
     var dir = ".";
     if len(argv) > 1 { dir = str(get(argv, 1)); }
@@ -13266,7 +13283,7 @@ fn cmd_tree(argv: list) -> unit {
     }
 }
 
-#[needs(io, fs)]
+
 fn cmd_why(argv: list) -> unit {
     if len(argv) < 2 {
         println("usage: ruc why <package> [dir]");
@@ -13398,7 +13415,7 @@ fn mf_lock_text(root_dir: str, root: map) -> str {
     return out;
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn cmd_add(argv: list) -> unit {
     var name = "";
     var version = "";
@@ -13458,7 +13475,7 @@ fn cmd_add(argv: list) -> unit {
     write_file(dir + "/ru.lock", mf_lock_text(dir, root));
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn cmd_remove(argv: list) -> unit {
     var want_json = false;
     var name = "";
@@ -13491,6 +13508,7 @@ fn cmd_remove(argv: list) -> unit {
 
 // ── `ruc fetch` / `update` / `vendor` ──
 
+#[needs(env)]
 fn mf_home_dir() -> str {
     let home: str = std::env::get("RUC_HOME");
     if home != "" { return home; }
@@ -13501,6 +13519,7 @@ fn mf_home_dir() -> str {
     return "./.ruc";
 }
 
+#[needs(fs)]
 fn mf_dir_size(dir: str) -> int {
     var total = 0;
     let entries = std::fs::list_dir(dir);
@@ -13518,6 +13537,7 @@ fn mf_dir_size(dir: str) -> int {
     return total;
 }
 
+#[needs(fs)]
 fn mf_copy_dir(src: str, dst: str) -> unit {
     if !std::fs::exists(dst) { std::fs::mkdir(dst); }
     let entries = std::fs::list_dir(src);
@@ -13535,7 +13555,7 @@ fn mf_copy_dir(src: str, dst: str) -> unit {
     }
 }
 
-#[needs(io, fs, env)]
+#[needs(fs)]
 fn cmd_fetch(argv: list) -> unit {
     var want_json = false;
     var dir = ".";
@@ -13558,7 +13578,7 @@ fn cmd_fetch(argv: list) -> unit {
     }
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn cmd_update(argv: list) -> unit {
     var want_json = false;
     var dir = ".";
@@ -13580,7 +13600,7 @@ fn cmd_update(argv: list) -> unit {
     }
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn cmd_vendor(argv: list) -> unit {
     var want_json = false;
     var dir = ".";
@@ -13620,6 +13640,7 @@ fn cmd_vendor(argv: list) -> unit {
 
 // ── `ruc publish` / `ruc yank`：本地注册表 index 读写与签名 ──
 
+#[needs(fs)]
 fn mf_checksum_bytes(dir: str) -> bytes {
     let files = [];
     mf_collect_files(dir, files);
@@ -13644,6 +13665,7 @@ fn mf_index_path(reg: str, name: str) -> str {
     return reg + "/index/" + name + ".idx";
 }
 
+#[needs(fs)]
 fn mf_read_index(reg: str, name: str) -> list {
     let path = mf_index_path(reg, name);
     let out = [];
@@ -13682,6 +13704,7 @@ fn mf_ver_cmp(a: str, b: str) -> int {
     return 0;
 }
 
+#[needs(fs)]
 fn mf_write_index(reg: str, name: str, entries: list) -> unit {
     // 按版本号排序（主/次/修订）
     let out = [];
@@ -13712,6 +13735,7 @@ fn mf_write_index(reg: str, name: str, entries: list) -> unit {
     write_file(mf_index_path(reg, name), text);
 }
 
+#[needs(fs)]
 fn mf_copy_pkg(src: str, dst: str) -> unit {
     let entries = std::fs::list_dir(src);
     var i = 0;
@@ -13730,6 +13754,7 @@ fn mf_copy_pkg(src: str, dst: str) -> unit {
     }
 }
 
+#[needs(fs)]
 fn mf_key_email(path: str) -> str {
     let text = read_file(path);
     let lines = split(text, "\n");
@@ -13743,7 +13768,7 @@ fn mf_key_email(path: str) -> str {
     return "";
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn cmd_publish(argv: list) -> unit {
     var dir = ".";
     var registry = "";
@@ -13806,7 +13831,7 @@ fn cmd_publish(argv: list) -> unit {
     println("published " + name + " " + version + " sha256:" + ck_hex);
 }
 
-#[needs(io, fs)]
+
 fn cmd_yank(argv: list) -> unit {
     var spec = "";
     var registry = "";
@@ -14110,6 +14135,7 @@ fn em_take_inline_block(lines: list, start_idx: int) -> list {
     return [content, e];
 }
 
+#[needs(fs)]
 fn em_std_source_dir(entry: str) -> str {
     var dir = em_dirname(entry);
     while true {
@@ -14124,6 +14150,7 @@ fn em_std_source_dir(entry: str) -> str {
     return "";
 }
 
+#[needs(fs)]
 fn em_expand_prefixed(entry: str, src: str, prefix: str) -> str {
     let base = em_dirname(entry);
     var prefix_text = "";
@@ -14339,7 +14366,7 @@ fn file_stem_of(path: str) -> str {
     return base;
 }
 
-#[needs(io, fs, hash)]
+#[needs(fs)]
 fn build_interface(st: map, in_path: str, out_path: str) -> unit {
     let items = scan_top_items(st);
     let funcs = get(st, "sema_funcs");
@@ -14427,7 +14454,7 @@ fn usage() -> unit {
     println("       ruc yank <name>@<version> --registry <dir>");
 }
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn create_project(name: str) -> unit {
     if std::fs::exists(name) {
         println("error: project directory already exists: " + name);
@@ -14591,7 +14618,7 @@ fn parse_native_args(argv: list) -> map {
 
 // 编译目录下所有 .ru 文件并统计字节码大小与耗时（不递归子目录）。
 // 只做前端与字节码生成，不进入原生映像阶段，避免个别样例的后端限制中断整批基准。
-#[needs(io, fs, time)]
+#[needs(fs, time)]
 fn bench_directory(dir: str) -> unit {
     let entries = std::fs::list_dir(dir);
     let files = [];
@@ -14650,7 +14677,7 @@ fn serve_hex(data: bytes) -> str {
 }
 
 // 编译单个文件，按 "OK HIT|MISS <len> <hex>" 返回。
-#[needs(io, fs)]
+#[needs(fs)]
 fn serve_compile_text(path: str) -> str {
     if !std::fs::exists(path) {
         return "ERR cannot read `" + path + "`";
@@ -14674,7 +14701,7 @@ fn serve_compile_text(path: str) -> str {
 }
 
 // 单行请求处理入口（供 tcp_serve 按函数名调用）。
-#[needs(io, fs)]
+
 fn serve_handler(req: str) -> str {
     if req == "PING" { return "OK PONG\n"; }
     if req == "QUIT" { return "OK BYE\n"; }
@@ -14691,14 +14718,14 @@ fn serve_handler(req: str) -> str {
 }
 
 // serve [--port N]：启动常驻编译服务（仅监听 127.0.0.1，max_requests=0 表示常驻）。
-#[needs(io, net)]
+#[needs(net)]
 fn serve_forever(port: int) -> unit {
     println("ruc serve started on 127.0.0.1:" + str(port) + " (in-memory VFS + content-addressed cache)");
     std::net::tcp_serve(port, "serve_handler", 0);
 }
 
 // remote <file.ru> [--port 7878]：向常驻编译服务请求编译（COMPILEHEX 文本协议）。
-#[needs(io, net)]
+#[needs(net)]
 fn remote_compile(path: str, port: int) -> unit {
     let resp = std::net::tcp_connect("127.0.0.1", port, "COMPILEHEX " + path + "\n");
     let line = trim(resp);
@@ -14816,6 +14843,7 @@ fn vm_slice(container: any, lo: int, hi: int) -> any {
     return container;
 }
 
+#[needs(env, fs, net, time)]
 fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     if name == "print" || name == "std::io::print" || name == "println" || name == "std::io::println" {
         var i = 0;
@@ -15460,7 +15488,7 @@ fn vm_run_from_args(program: map, script_args: list, entry: int, call_args: list
 }
 
 // 运行单个 .ru 文件或目录内所有 #[test] 函数（内嵌字节码解释器）。
-#[needs(io, fs)]
+#[needs(fs)]
 fn run_tests(path: str) -> unit {
     let files = [];
     if ends_with(path, ".ru") {
@@ -15513,7 +15541,7 @@ fn run_tests(path: str) -> unit {
     println("Tests finished: " + str(passed) + " passed / " + str(total) + " total");
 }
 
-#[needs(io, fs, time, rand)]
+#[needs(fs)]
 fn main() {
     let argv = args();
     if len(argv) > 0 {

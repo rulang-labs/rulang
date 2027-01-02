@@ -565,7 +565,7 @@ fn known_effect(e: str) -> bool {
         || e == "std::math" || e == "std::rand" || e == "std::testing" || e == "std::hash" || e == "std::encoding"
         || e == "std::json" || e == "std::time" || e == "std::env" || e == "std::net"
         || e == "std::task" || e == "std::assert" || e == "std::mmio"
-        || e == "std::option" || e == "std::result";
+        || e == "std::option" || e == "std::result" || e == "std::atomic" || e == "std::path" || e == "std::process" || e == "std::regex";
 }
 
 fn is_integer_type(t: str) -> bool {
@@ -685,6 +685,7 @@ fn tlookup(st: map, name: str) -> str {
 }
 
 // 内置函数规格：与 src/stdlib.rs 的 BUILTIN_SPECS + ALIASES 对齐
+
 fn init_builtins() -> map {
     let m = {};
     let specs = [
@@ -693,7 +694,7 @@ fn init_builtins() -> map {
         ["std::fs::read_file", 1, 1], ["std::fs::write_file", 2, 2],
         ["std::fs::read_bytes", 1, 1],
         ["std::fs::write_bytes", 2, 2], ["std::fs::append_file", 2, 2],
-        ["std::fs::exists", 1, 1], ["std::fs::list_dir", 1, 1],
+        ["std::fs::exists", 1, 1], ["std::fs::is_dir", 1, 1], ["std::fs::list_dir", 1, 1],
         ["std::fs::mkdir", 1, 1], ["std::fs::remove", 1, 1],
         ["std::str::len", 1, 1], ["std::str::split", 2, 2], ["std::str::join", 2, 2],
         ["std::str::trim", 1, 1], ["std::str::contains", 2, 2], ["std::str::find", 2, 2],
@@ -759,7 +760,7 @@ fn init_builtins() -> map {
         ["input", "std::io::input"], ["args", "std::io::args"], ["exit", "std::io::exit"],
         ["read_file", "std::fs::read_file"], ["write_file", "std::fs::write_file"],
         ["write_bytes", "std::fs::write_bytes"], ["append_file", "std::fs::append_file"],
-        ["file_exists", "std::fs::exists"], ["list_dir", "std::fs::list_dir"],
+        ["file_exists", "std::fs::exists"], ["list_dir", "std::fs::list_dir"], ["is_dir", "std::fs::is_dir"],
         ["mkdir", "std::fs::mkdir"], ["remove_file", "std::fs::remove"],
         ["len", "std::str::len"], ["split", "std::str::split"], ["join", "std::str::join"],
         ["trim", "std::str::trim"], ["contains", "std::str::contains"],
@@ -816,6 +817,7 @@ fn init_builtins() -> map {
 }
 
 // 与 Stage 0 sema::infer_type 的返回类型分支严格对齐（调用方传 canon 规范名）
+
 fn builtin_ret_type(name: str) -> str {
     if name == "std::fs::read_bytes" { return "bytes"; }
     if name == "std::str::split" || name == "std::str::chars" || name == "std::core::keys" {
@@ -838,7 +840,7 @@ fn builtin_ret_type(name: str) -> str {
         return "int";
     }
     if name == "std::core::to_bool" || name == "std::str::contains"
-        || name == "std::fs::exists" {
+        || name == "std::fs::exists" || name == "std::fs::is_dir" {
         return "bool";
     }
     if name == "std::core::to_i8" { return "i8"; }
@@ -2397,7 +2399,7 @@ fn file_stem_of(path: str) -> str {
     return base;
 }
 
-#[needs(io, fs, hash)]
+#[needs(fs)]
 fn build_interface(st: map, in_path: str, out_path: str) -> unit {
     let items = scan_top_items(st);
     let funcs = get(st, "sema_funcs");
@@ -2522,7 +2524,7 @@ fn serialize_bytecode(st: map) -> bytes {
 }
 
 // 编译目录下所有 .ru 文件并统计产物字节数与耗时（不递归子目录）。
-#[needs(io, fs, time)]
+#[needs(fs, time)]
 fn bench_directory(dir: str) -> unit {
     let entries = std::fs::list_dir(dir);
     let files = [];
@@ -2656,6 +2658,7 @@ fn vm_slice(container: any, lo: int, hi: int) -> any {
     return container;
 }
 
+#[needs(env, fs, net, time)]
 fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
     if name == "print" || name == "std::io::print" || name == "println" || name == "std::io::println" {
         var i = 0;
@@ -2895,6 +2898,8 @@ fn vm_builtin(name: str, argc: int, stack: list, script_args: list) -> unit {
         push(stack, 0);
     } else if name == "file_exists" || name == "std::fs::exists" {
         push(stack, std::fs::exists(str(pop(stack))));
+    } else if name == "is_dir" || name == "std::fs::is_dir" {
+        push(stack, std::fs::is_dir(str(pop(stack))));
     } else if name == "list_dir" || name == "std::fs::list_dir" {
         push(stack, std::fs::list_dir(str(pop(stack))));
     } else if name == "mkdir" || name == "std::fs::mkdir" {
@@ -3369,7 +3374,7 @@ fn decode_bytecode(data: bytes) -> map {
 
 // ─────────────────────────── 程序入口 ───────────────────────────
 
-#[needs(io, fs)]
+#[needs(fs)]
 fn create_project(name: str) -> unit {
     if std::fs::exists(name) {
         println("error: project directory already exists: " + name);
@@ -3384,7 +3389,7 @@ fn create_project(name: str) -> unit {
 }
 
 // 运行单个 .ru 文件或目录内所有 #[test] 函数（内嵌字节码解释器）。
-#[needs(io, fs)]
+#[needs(fs)]
 fn run_tests(path: str) -> unit {
     let files = [];
     if ends_with(path, ".ru") {
@@ -3693,6 +3698,7 @@ fn em_take_inline_block(lines: list, start_idx: int) -> list {
     return [content, e];
 }
 
+#[needs(fs)]
 fn em_std_source_dir(entry: str) -> str {
     var dir = em_dirname(entry);
     while true {
@@ -3707,6 +3713,7 @@ fn em_std_source_dir(entry: str) -> str {
     return "";
 }
 
+#[needs(fs)]
 fn em_expand_prefixed(entry: str, src: str, prefix: str) -> str {
     let base = em_dirname(entry);
     var prefix_text = "";
@@ -3894,7 +3901,7 @@ fn em_expand(entry: str, src: str) -> str {
     return em_expand_prefixed(entry, src, "");
 }
 
-#[needs(io, fs, time)]
+#[needs(fs)]
 fn main() {
     let argv = args();
     if len(argv) == 0 {

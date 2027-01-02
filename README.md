@@ -1,7 +1,7 @@
 # rulang
 
 rulang 是一门面向 AI 时代、从零设计的系统级编程语言：语法正交、无宏、无隐式行为、默认内存安全，
-带显式副作用声明（`needs { … }`），并拥有**纯 rulang 编写的自编译编译器**。
+带显式副作用声明（`#[needs(...)]`），并拥有**纯 rulang 编写的自编译编译器**。
 
 ## 安装
 
@@ -58,8 +58,8 @@ cp target/debug/ruc ~/.local/bin/ruc     # 或 sudo cp target/release/ruc /usr/l
 // hello.ru —— 第一个 rulang 程序
 use std::io;          // 名字导入：让下面的 println 可以被解析
 
+#[needs(io)]          // 副作用声明：声明 main 会用到 std::io 能力
 fn main() {
-    needs { std::io } // 副作用声明：声明 main 会用到 std::io 能力
     println("Hello, rulang!");
 }
 ```
@@ -92,14 +92,14 @@ fn sum_to(n: int) -> int {
     return total;
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println("1..=10 = " + str(sum_to(10)));
 }
 
 #[test]
+#[needs(io)]
 fn test_sum() {
-    needs { std::io }
     assert(sum_to(4) == 10);
 }
 ```

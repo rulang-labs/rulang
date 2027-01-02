@@ -197,7 +197,7 @@ impl Daemon {
         let start = Instant::now();
         let mut items: Vec<(PathBuf, usize, String)> = Vec::new();
         for p in paths {
-            let src = self.load(p)?;
+            let src = crate::expand_modules(&p.to_string_lossy(), &self.load(p)?)?;
             items.push((p.clone(), src.len(), src));
         }
         // 大文件先调度，消除长尾
