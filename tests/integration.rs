@@ -5554,6 +5554,46 @@ fn main() {
 }
 
 #[test]
+fn 函数值签名检查() {
+    let good = temp_file("fn_sig_ok.ru", r#"
+use std::io;
+
+fn add(a: int, b: int) -> int {
+    return a + b;
+}
+
+fn main() {
+    let f = add;
+    println(str(f(2, 3)));
+    let g = fn(x: int) -> int { return x * 2; };
+    println(str(g(4)));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", good.to_str().unwrap()]);
+    assert!(ok, "fn signature ok case failed: {}{}", out, err);
+    let lines: Vec<&str> = out.lines().take(2).collect();
+    assert_eq!(lines, vec!["5", "8"], "{}", out);
+
+    let bad = temp_file("fn_sig_bad.ru", r#"
+use std::io;
+
+fn add(a: int, b: int) -> int {
+    return a + b;
+}
+
+fn main() {
+    let f = add;
+    println(str(f(1)));
+    println(str(f(1, "x")));
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", bad.to_str().unwrap()]);
+    assert!(!ok, "wrong-arity fn value call must be rejected");
+    assert!(err.contains("call to `f` expects 2 arguments, got 1"), "{}", err);
+    assert!(err.contains("argument 2 of call to `f` has type `str`"), "{}", err);
+}
+
+#[test]
 fn for可以遍历any容器() {
     // P12-3：json::parse 返回 any，`for x in arr` / `for k in obj` 直接用
     let src = temp_file("for_any.ru", r#"

@@ -702,7 +702,10 @@ fn infer_type(
             }
             Some("any".to_string())
         }
-        Node::Lambda { .. } => Some("fn".to_string()),
+        Node::Lambda { params, ret, .. } => {
+            let ps: Vec<String> = params.iter().map(|(_, t)| t.clone()).collect();
+            Some(fn_sig_type(&ps, ret.as_deref().unwrap_or("any")))
+        }
         Node::Bool(_) => Some("bool".to_string()),
         Node::Str(_) => Some("str".to_string()),
         Node::List(_) => Some("list".to_string()),
@@ -717,8 +720,11 @@ fn infer_type(
             match scope.get(name) {
                 Some((t, _)) => Some(t.clone()),
                 None => {
-                    // P9-9：函数名在表达式位置出现时是函数值。
-                    if funcs.contains_key(name) { return Some("fn".to_string()); }
+                    // P9-9：函数名在表达式位置出现时是函数值（带签名）。
+                    if let Some((_, params, ret)) = funcs.get(name) {
+                        let ps: Vec<String> = params.iter().map(|(_, t)| t.clone()).collect();
+                        return Some(fn_sig_type(&ps, ret.as_deref().unwrap_or("any")));
+                    }
                     diags.push(Diag { line, col, message: format!("undefined variable `{}`", name) });
                     None
                 }
@@ -760,11 +766,36 @@ fn infer_type(
             }
         }
         Node::Call { callee, args } => {
+            let mut arg_types: Vec<Option<String>> = Vec::new();
             for a in args {
-                infer_type(prog, *a, scope, builtins, funcs, uses, flow, diags);
+                arg_types.push(infer_type(prog, *a, scope, builtins, funcs, uses, flow, diags));
             }
-            // P9-9：通过变量调用函数值（`f(1, 2)`，f 的类型是 fn）。
+            // P9-9：通过变量调用函数值（`f(1, 2)`，f 的类型是 fn / fn(int,int)->int）。
             if let Some((t, _)) = scope.get(callee) {
+                if let Some((params, ret)) = fn_sig_parts(t) {
+                    if args.len() != params.len() {
+                        diags.push(Diag {
+                            line, col,
+                            message: format!(
+                                "call to `{}` expects {} arguments, got {} (function value has type `{}`)",
+                                callee, params.len(), args.len(), t),
+                        });
+                    } else {
+                        for (i, (want, at)) in params.iter().zip(arg_types.iter()).enumerate() {
+                            if let Some(at) = at {
+                                if !type_compatible(want, at) {
+                                    diags.push(Diag {
+                                        line, col,
+                                        message: format!(
+                                            "argument {} of call to `{}` has type `{}`, but the function value expects `{}`",
+                                            i + 1, callee, at, want),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    return Some(ret.to_string());
+                }
                 if t == "fn" {
                     return Some("any".to_string());
                 }
@@ -951,7 +982,28 @@ fn check_array_literal(
     }
 }
 
+/// 函数值类型编码：`fn(p1,p2)->ret`；裸 `fn` 表示未知签名。
+fn fn_sig_type(params: &[String], ret: &str) -> String {
+    format!("fn({})->{}", params.join(","), ret)
+}
+
+/// 解析 `fn(p1,p2)->ret`，裸 `fn` 返回 None。
+fn fn_sig_parts(t: &str) -> Option<(Vec<String>, String)> {
+    let rest = t.strip_prefix("fn(")?;
+    let close = rest.find(')')?;
+    let inner = &rest[..close];
+    let params: Vec<String> = if inner.trim().is_empty() {
+        Vec::new()
+    } else {
+        inner.split(',').map(|s| s.trim().to_string()).collect()
+    };
+    let ret = rest[close + 1..].strip_prefix("->")?.to_string();
+    Some((params, ret))
+}
+
 fn type_compatible(declared: &str, actual: &str) -> bool {
+    if declared == "fn" && actual.starts_with("fn(") { return true; }
+    if actual == "fn" && declared.starts_with("fn(") { return true; }
     declared == "any" || actual == "any" || declared == actual
         || (is_array_type(declared) && actual == "list")
         || (is_integer_type(declared) && is_integer_type(actual))

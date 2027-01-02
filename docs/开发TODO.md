@@ -440,7 +440,11 @@
   - 原生后端（`--native`）：`OP_MAKE_FUNC` 构造 json 列表 `[函数名, 捕获值...]`，`OP_CALL_VALUE` 按名字
     在函数表里逐个比较（`json_eq`）后转成直接调用；参数按被调函数声明类型决定是否 `json_convert` 装箱；
     捕获值作为额外参数寄存器传入（`param_count` 含捕获槽，最大 6 个寄存器）；测试 `函数值与闭包` 已覆盖 VM + 原生。
-  - 待做：`fn` 类型的参数个数/签名静态检查尚未做（按 any 处理）。
+  - 静态检查：函数值类型带签名 `fn(int,int)->int`（`fn_sig_type` / `fn_sig_parts`）；`Var`（函数名）与
+    `Lambda` 推断出带签名的 fn 类型；`f(...)` 调用时校验参数个数与每个实参类型，报
+    `call to \`f\` expects N arguments, got M (function value has type ...)` /
+    `argument k of call to \`f\` has type \`T\`, but the function value expects \`U\``。
+    裸 `fn` 注解仍按未知签名（不做检查）。测试 `函数值签名检查`（正例 + 错参数个数 + 错类型）。
 
 - [ ] **P9-1** 构建缓存 `target/`：按源文件内容哈希 + 编译器版本哈希缓存 `.rubc` 与原生对象，命中直接复用；`ruc build --cache-dir` 可指定，`ruc clean` 清空。
   - 验收：二次构建不重编未变文件；改一个文件只重编它；缓存目录有上限（默认 256 MiB，LRU 淘汰）。
