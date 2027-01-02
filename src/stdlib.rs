@@ -23,6 +23,7 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::io::eprint", 1, 1), ("std::io::eprintln", 0, usize::MAX),
     ("std::io::input", 0, 1), ("std::io::args", 0, 0), ("std::io::exit", 0, 1),
     ("std::io::read_line", 0, 0),
+    ("std::io::flush", 0, 0), ("std::io::read_exact", 1, 1),
     // std::fs
     ("std::fs::read_file", 1, 1), ("std::fs::write_file", 2, 2),
     ("std::fs::read_bytes", 1, 1),
@@ -153,6 +154,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("print", "std::io::print"), ("println", "std::io::println"),
     ("eprint", "std::io::eprint"), ("eprintln", "std::io::eprintln"),
     ("read_line", "std::io::read_line"),
+    ("flush", "std::io::flush"), ("read_exact", "std::io::read_exact"),
     ("format", "std::core::format"),
     ("index_of", "std::core::index_of"), ("insert", "std::core::insert"),
     ("remove_at", "std::core::remove_at"), ("sum", "std::core::sum"),
@@ -393,6 +395,22 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
             let n = io::stdin().read_line(&mut s).map_err(|e| format!("failed to read stdin: {}", e))?;
             if n == 0 { return Ok(Value::str(String::new())); }
             Ok(Value::str(s.trim_end_matches(['\r', '\n']).to_string()))
+        }
+        // P12-1：显式刷新 stdout / stderr（`print` 不换行时内容可能还在缓冲区里）。
+        "std::io::flush" => {
+            io::stdout().flush().ok();
+            io::stderr().flush().ok();
+            Ok(Value::Unit)
+        }
+        // P12-2：按字节数从 stdin 读满 n 字节（LSP 的 Content-Length 帧体就是定长字节）。
+        "std::io::read_exact" => {
+            let n = a[0].as_int()?;
+            if n < 0 { return Err("read_exact size must be non-negative".to_string()); }
+            let mut buf = vec![0u8; n as usize];
+            io::stdin().read_exact(&mut buf).map_err(|e| format!("failed to read stdin: {}", e))?;
+            String::from_utf8(buf)
+                .map(Value::str)
+                .map_err(|_| "read_exact: input is not valid UTF-8".to_string())
         }
 
         // ── std::fs ──

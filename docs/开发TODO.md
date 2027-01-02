@@ -408,9 +408,16 @@
 > LSP 给人用、MCP 给 AI 用、CLI+JSON 兜底；三者共用同一份 `--json` 输出。
 > 用 rulang 写的极简 LSP 原型见 `study/projects/rulang-lsp/main.ru`（initialize / didOpen / didChange → publishDiagnostics）。
 
-- [ ] **P12-1 `io::flush`**：`print` 是缓冲的，不换行发不出去；LSP 回写必须能立即 flush。
-- [ ] **P12-2 `io::read_exact(n)`**（或原始字节 stdin 读取）：LSP 的 `Content-Length` 帧后面紧跟下一帧，
-  按行读会把下一帧头读进来（`json::parse: JSON has trailing content`）。
+- [x] **P12-1 `io::flush`**：`print` 是缓冲的，不换行发不出去；LSP 回写必须能立即 flush。
+  - 已完成（2027-01-02）：`std::io::flush`（短别名 `flush`）内建；VM 刷 stdout/stderr，原生后端直接写
+    syscall（无缓冲）故为 no-op。
+- [x] **P12-2 `io::read_exact(n)`**（或原始字节 stdin 读取）：LSP 的 `Content-Length` 帧后面紧跟下一帧，
+  - 已完成（2027-01-02）：`std::io::read_exact(n) -> str`（短别名 `read_exact`），按 n 字节从 stdin 精确读满；
+    VM 走 `stdin().read_exact`，原生后端新增运行时 helper `rt_io_read_exact`（.bss 64KB 缓冲 + 逐字节 `OsRead`）。
+  - 顺带修复：AArch64 `emit_read_stdin` 里 `clear(SYSV_ARG0)` 会把 `A0`（同一物理寄存器 x0）清掉，导致
+    arm64 原生 `input()`/`read_exact` 读不到 stdin（现在先暂存 len 再搬运）。
+  - `study/projects/rulang-lsp/main.ru` 改用标准 LSP 分帧（`read_line` 读头 + `read_exact` 读体 + `flush` 回写），
+    测试 `lsp原型用flush与read_exact做标准分帧`；native_compiler 的 `spec` JSON 已同步（种子 `449eabd6…`）。
 - [ ] **P12-3 `for` 遍历 `any`**：`let arr = json::parse(...); for d in arr {}` 报
   `for can only iterate over list/str/bytes/map, got any`，需要 `let arr: list = ...` 绕开。
 - [ ] **P12-4 LSP 补全**：`hover`（`ruc doc`）、`definition`（`ir --symbols`）、`completion`（`spec --json`）。

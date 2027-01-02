@@ -904,9 +904,12 @@ impl TargetAbi for SysVLinuxAbi {
     }
 
     fn emit_read_stdin<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
-        a.clear_r(SYSV_ARG0);
+        // 注意：AArch64 上 A0/A1 与 SYSV_ARG0/1 是同一组物理寄存器（x0/x1），
+        // 先 clear(SYSV_ARG0) 会把 `ptr`（A0）清掉；用 T0 暂存 len 后再倒腾。
+        a.mov_rr(T0, A1);
         a.mov_rr(SYSV_ARG1, A0);
-        a.mov_rr(SYSV_ARG2, A1);
+        a.mov_rr(SYSV_ARG2, T0);
+        a.clear_r(SYSV_ARG0);
         a.mov_imm32(SYSCALL_NUM, M::LINUX_SYS_READ);
         a.syscall();
         a.syscall_return();
@@ -1665,9 +1668,11 @@ impl TargetAbi for DarwinAbi {
     }
 
     fn emit_read_stdin<I: Image, M: MachineCode>(&self, a: &mut M, _base: usize, _img: &I, _rt: &RuntimeLayout) {
-        a.clear_r(SYSV_ARG0);
+        // 同 SysV Linux：AArch64 的 A0/A1 与 SYSV_ARG0/1 重合，先暂存再搬。
+        a.mov_rr(T0, A1);
         a.mov_rr(SYSV_ARG1, A0);
-        a.mov_rr(SYSV_ARG2, A1);
+        a.mov_rr(SYSV_ARG2, T0);
+        a.clear_r(SYSV_ARG0);
         a.mov_imm32(DARWIN_SYSCALL_NUM, 3);
         a.syscall();
         a.syscall_return();

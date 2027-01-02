@@ -806,7 +806,8 @@ fn infer_type(
                     | "std::process::start" | "std::process::wait" => Some("int".to_string()),
                     "std::fs::metadata" | "std::process::run" | "std::core::merge" => Some("map".to_string()),
                     "std::path::is_absolute" => Some("bool".to_string()),
-                    "std::io::read_line" | "std::fs::read_line" => Some("str".to_string()),
+                    "std::io::read_line" | "std::fs::read_line" | "std::io::read_exact" => Some("str".to_string()),
+                    "std::io::flush" => Some("unit".to_string()),
                     "std::fs::read_all" | "std::encoding::utf16_encode" => Some("bytes".to_string()),
                     "std::fs::open" | "std::time::parse_utc" | "std::core::sum"
                     | "std::net::tcp_listen" | "std::net::tcp_accept" | "std::net::tcp_open"

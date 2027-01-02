@@ -289,6 +289,8 @@ pub struct RuntimeLayout {    pub globals_off: usize,
     pub rand_testing_off: usize,
     pub input_buf_off: usize,
     pub input_len_off: usize,
+    /// P12-2：`io::read_exact(n)` 的定长读取缓冲区（.bss，64 KB）。
+    pub io_exact_buf_off: usize,
     pub fs_path_off: usize,
     pub file_buf_off: usize,
     pub dir_buf_off: usize,
@@ -451,6 +453,7 @@ pub struct RuntimeLabels {
     pub rand_shuffle: usize,
     pub rand_pick: usize,
     pub io_input: usize,
+    pub io_read_exact: usize,
     pub io_args: usize,
     pub str_len: usize,
     pub print: usize,
@@ -603,6 +606,7 @@ impl RuntimeLayout {
         let json_str_cache_off = img.add_bss(str_table * 8);
         let rand_state_off = img.add_bss(32);
         let input_buf_off = img.add_bss(4096);
+        let io_exact_buf_off = img.add_bss(65536);
         let fs_path_off = img.add_bss(4096);
         let file_buf_off = img.add_bss(32768);
         let dir_buf_off = img.add_bss(4096);
@@ -629,6 +633,7 @@ impl RuntimeLayout {
             rand_testing_off,
             input_buf_off,
             input_len_off,
+            io_exact_buf_off,
             fs_path_off,
             file_buf_off,
             dir_buf_off,
@@ -7451,6 +7456,46 @@ pub fn emit_runtime<I: Image, A: TargetAbi, M: MachineCode>(
     lea_data(&mut a, base, img, T0, rt.input_len_off);
     a.load_base(A1, T0, 0);
     rcall!(RtLabel::StrNew);
+    a.ret();
+
+    // ---- rt_io_read_exact(A0=count) -> RET 定长读取的字符串 id ----
+    l.io_read_exact = base + a.pos();
+    a.sub_sp(32);
+    a.store_sp(0, A0); // count
+    // count 必须落在 0..=65536（缓冲区大小）
+    a.test_rr(A0, A0);
+    let re_neg = a.jcc(Cond::Lt);
+    a.patch_branch(re_neg, l.panic_invalid as i64 - base as i64);
+    a.mov_imm64(T0, 65536);
+    a.cmp_rr(A0, T0);
+    let re_big = a.jcc(Cond::Gt);
+    a.patch_branch(re_big, l.panic_invalid as i64 - base as i64);
+    a.mov_imm32(T1, 0);
+    a.store_sp(8, T1); // 已读字节数
+    let re_loop = a.pos();
+    a.load_sp(T1, 8);
+    a.load_sp(T2, 0);
+    a.cmp_rr(T1, T2);
+    let re_done = a.jcc(Cond::Uge);
+    lea_data(&mut a, base, img, T0, rt.io_exact_buf_off);
+    a.add_rr(T0, T1);
+    a.mov_rr(A0, T0);
+    a.mov_imm32(A1, 1);
+    rcall!(RtLabel::OsRead);
+    a.cmp_imm(RET, 0);
+    let re_eof = a.jcc(Cond::Le);
+    a.load_sp(T1, 8);
+    a.inc_r(T1);
+    a.store_sp(8, T1);
+    let re_back = a.jmp();
+    a.patch_branch(re_back, re_loop as i64);
+    let re_after = a.pos();
+    a.patch_branch(re_done, re_after as i64);
+    a.patch_branch(re_eof, re_after as i64);
+    lea_data(&mut a, base, img, A0, rt.io_exact_buf_off);
+    a.load_sp(A1, 8);
+    rcall!(RtLabel::StrNew);
+    a.add_sp(32);
     a.ret();
 
     // ---- rt_io_args() -> RET 字符串列表 id ----

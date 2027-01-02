@@ -81,7 +81,7 @@ fn key_tag(ty: Ty) -> Result<u64, String> {
 enum Builtin {
     Print { newline: bool }, ToStr, ToBool, ToInt, StrLen, StrStartsWith, StrEndsWith, StrContains, StrFind, StrTrim, StrOrd, StrChr, StrSlice, StrCase { upper: bool }, StrJoin, StrSplit, StrReplace, StrChars,
     BytesFromStr, BytesToStr, BytesGet, BytesSet, BytesPush, BytesSlice, BytesConcat,
-    ListPush, ListPop, Has, Get, Set, Keys, Del, JsonParse, JsonStringify, NowMs, NowSec, SleepMs, FormatUtc, Cwd, EnvGet, EnvSet, EnvAll, FnV1a, Sha256, HexEncode, HexDecode, Base64Encode, Base64Decode, RandInt, RandBytes, RandShuffle, RandPick, TestingSeed, TestingArenaUsed, IoExit, IoInput, IoArgs, FsExists, FsMkdir, FsRemove, FsReadFile, FsReadBytes, FsWriteFile, FsWriteBytes, FsAppendFile, FsListDir, TaskSpawn, TaskJoin, TaskWaitAll, TaskChan, TaskSend, TaskRecv, CorePanic,
+    ListPush, ListPop, Has, Get, Set, Keys, Del, JsonParse, JsonStringify, NowMs, NowSec, SleepMs, FormatUtc, Cwd, EnvGet, EnvSet, EnvAll, FnV1a, Sha256, HexEncode, HexDecode, Base64Encode, Base64Decode, RandInt, RandBytes, RandShuffle, RandPick, TestingSeed, TestingArenaUsed, IoExit, IoInput, IoArgs, IoFlush, IoReadExact, FsExists, FsMkdir, FsRemove, FsReadFile, FsReadBytes, FsWriteFile, FsWriteBytes, FsAppendFile, FsListDir, TaskSpawn, TaskJoin, TaskWaitAll, TaskChan, TaskSend, TaskRecv, CorePanic,
     OptionSome, OptionNone, OptionIsSome, OptionIsNone, OptionUnwrap, OptionUnwrapOr,
     ResultOk, ResultErr, ResultIsOk, ResultIsErr, ResultUnwrap, ResultUnwrapOr, ResultUnwrapErr,
     MmioRead8, MmioWrite8, MmioRead16, MmioWrite16, MmioRead32, MmioWrite32,
@@ -99,6 +99,8 @@ fn builtin(name: &str) -> Option<Builtin> {
         "std::io::print" => Some(Builtin::Print { newline: false }),
         "std::io::println" => Some(Builtin::Print { newline: true }),
         "std::io::input" => Some(Builtin::IoInput),
+        "std::io::flush" => Some(Builtin::IoFlush),
+        "std::io::read_exact" => Some(Builtin::IoReadExact),
         "std::io::args" => Some(Builtin::IoArgs),
         "std::io::exit" => Some(Builtin::IoExit),
         "std::fs::exists" => Some(Builtin::FsExists),
@@ -937,6 +939,18 @@ fn analyze_fn(
                                 return Err("args takes no arguments".to_string());
                             }
                             st.push(Ty::StrList);
+                        }
+                        Builtin::IoFlush => {
+                            if argc != 0 {
+                                return Err("io::flush takes no arguments".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::IoReadExact => {
+                            if argc != 1 || args[0] != Ty::I64 {
+                                return Err("io::read_exact expects one int byte count".to_string());
+                            }
+                            st.push(Ty::Str);
                         }
                         Builtin::FsExists => {
                             if argc != 1 || args[0] != Ty::Str {
@@ -2182,6 +2196,19 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 let p = a.call();
                                 a.patch_branch(p, self.l.io_args as i64 - base as i64);
                                 a.store_base(FP, ss(sp), RET);
+                            }
+                            Builtin::IoFlush => {
+                                if argc != 0 { return Err("io::flush takes no arguments".to_string()); }
+                                // 原生后端的 print 直接走 write 系统调用（无缓冲），flush 是空操作。
+                                a.mov_imm32(RET, 0);
+                                a.store_base(FP, ss(sp), RET);
+                            }
+                            Builtin::IoReadExact => {
+                                if argc != 1 { return Err("io::read_exact expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                let p = a.call();
+                                a.patch_branch(p, self.l.io_read_exact as i64 - base as i64);
+                                a.store_base(FP, ss(sp - 1), RET);
                             }
                             Builtin::FsExists => {
                                 if argc != 1 { return Err("fs::exists expects 1 argument".to_string()); }
