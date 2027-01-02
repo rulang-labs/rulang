@@ -472,25 +472,30 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                 col += 1;
             }
             let word: String = chars[start..i].iter().map(|(_, c)| *c).collect();
-            let kind = match word.as_str() {
-                "fn" => TokKind::Fn,
-                "let" => TokKind::Let,
-                "var" => TokKind::Var,
-                "if" => TokKind::If,
-                "else" => TokKind::Else,
-                "while" => TokKind::While,
-                "for" => TokKind::For,
-                "in" => TokKind::In,
-                "return" => TokKind::Return,
-                "break" => TokKind::Break,
-                "continue" => TokKind::Continue,
-                "use" => TokKind::Use,
-                "needs" => TokKind::Needs,
-                "true" => TokKind::True,
-                "false" => TokKind::False,
-                _ => TokKind::Ident,
+            let (kind, canon) = match word.as_str() {
+                "fn" | "函数" => (TokKind::Fn, "fn"),
+                "let" | "常量" => (TokKind::Let, "let"),
+                "var" | "变量" => (TokKind::Var, "var"),
+                "if" | "如果" => (TokKind::If, "if"),
+                "else" | "否则" => (TokKind::Else, "else"),
+                "while" | "只要" => (TokKind::While, "while"),
+                "for" | "遍历" => (TokKind::For, "for"),
+                "in" | "于" => (TokKind::In, "in"),
+                "return" | "返回" => (TokKind::Return, "return"),
+                "break" | "跳出" => (TokKind::Break, "break"),
+                "continue" | "继续" => (TokKind::Continue, "continue"),
+                "use" | "使用" => (TokKind::Use, "use"),
+                "needs" | "需要" => (TokKind::Needs, "needs"),
+                "true" => (TokKind::True, "true"),
+                "false" => (TokKind::False, "false"),
+                "mod" | "模块" => (TokKind::Ident, "mod"),
+                "pub" | "公开" => (TokKind::Ident, "pub"),
+                "as" | "作为" => (TokKind::Ident, "as"),
+                "extern" | "外部" => (TokKind::Ident, "extern"),
+                "unsafe" | "不安全" => (TokKind::Ident, "unsafe"),
+                _ => (TokKind::Ident, word.as_str()),
             };
-            out.push(Token { kind, lexeme: word, line: tok_line, col: tok_col });
+            out.push(Token { kind, lexeme: canon.to_string(), line: tok_line, col: tok_col });
             continue;
         }
         // 双字符运算符（最长匹配）

@@ -76,7 +76,8 @@ impl<'a> Parser<'a> {
             let mut effects: Vec<String> = Vec::new();
             while self.at(TokKind::Attr) {
                 let attr = self.bump().lexeme.clone();
-                if let Some(rest) = attr.strip_prefix("needs") {
+                let needs_rest = attr.strip_prefix("needs").or_else(|| attr.strip_prefix("需要"));
+                if let Some(rest) = needs_rest {
                     let rest = rest.trim();
                     if !rest.starts_with('(') || !rest.ends_with(')') {
                         return Err(self.err(format!(

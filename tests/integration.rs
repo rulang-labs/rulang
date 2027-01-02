@@ -6408,6 +6408,38 @@ fn use单符号as别名() {
 }
 
 #[test]
+fn 中文关键字可用() {
+    let src = temp_file("zh_keywords.ru", r#"使用 std::io;
+
+函数 add(a: int, b: int) -> int {
+    返回 a + b;
+}
+
+#[需要(io)]
+函数 main() {
+    常量 x = add(1, 2);
+    变量 总和 = 0;
+    变量 i = 0;
+    只要 i < 3 {
+        总和 = 总和 + x;
+        i = i + 1;
+    }
+    遍历 j 于 0..3 {
+        总和 = 总和 + j;
+    }
+    如果 总和 == 12 {
+        println("zh: " + str(总和));
+    } 否则 {
+        println("fail");
+    }
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "Chinese keywords failed: {}{}", out, err);
+    assert!(out.contains("zh: 12"), "{}", out);
+}
+
+#[test]
 fn mod示例工程可运行() {
     let (ok, out, err) = run_cli(&["run", "examples/mod_demo/main.ru"]);
     assert!(ok, "mod_demo run failed: {}{}", out, err);

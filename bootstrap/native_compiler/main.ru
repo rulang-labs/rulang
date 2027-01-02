@@ -289,6 +289,28 @@ fn read_number(src: str, cs: list, i: int) -> map {
     return {"t": str(val), "next": j};
 }
 
+fn kw_canon(s: str) -> str {
+    if s == "函数" { return "fn"; }
+    if s == "常量" { return "let"; }
+    if s == "变量" { return "var"; }
+    if s == "如果" { return "if"; }
+    if s == "否则" { return "else"; }
+    if s == "只要" { return "while"; }
+    if s == "遍历" { return "for"; }
+    if s == "于" { return "in"; }
+    if s == "返回" { return "return"; }
+    if s == "跳出" { return "break"; }
+    if s == "继续" { return "continue"; }
+    if s == "使用" { return "use"; }
+    if s == "需要" { return "needs"; }
+    if s == "模块" { return "mod"; }
+    if s == "公开" { return "pub"; }
+    if s == "作为" { return "as"; }
+    if s == "外部" { return "extern"; }
+    if s == "不安全" { return "unsafe"; }
+    return s;
+}
+
 fn read_ident(cs: list, i: int) -> map {
     let n = len(cs);
     var j = i;
@@ -297,7 +319,7 @@ fn read_ident(cs: list, i: int) -> map {
         out = out + at(cs, j);
         j = j + 1;
     }
-    return {"t": out, "next": j};
+    return {"t": kw_canon(out), "next": j};
 }
 
 // 按字符顺序一次性给所有 Token 标上行列，复杂度 O(n)
@@ -1872,7 +1894,7 @@ fn scan_top_items(st: map) -> list {
         } else if k == 32 {
             q = q + 1;
         } else if k == 4 {
-            if starts_with(t, "needs(") {
+            if starts_with(t, "needs(") || starts_with(t, "需要(") {
                 let ne = parse_needs_attr(t);
                 var ni = 0;
                 while ni < len(ne) { push(pending_effects, get(ne, ni)); ni = ni + 1; }
