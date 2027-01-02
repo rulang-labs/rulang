@@ -359,8 +359,11 @@
     VM 用一段线性字节区模拟 malloc 出来的原始内存（`Vm::raw_mem`，地址 = `RAW_BASE + 偏移`），原生后端起
     `#[repr(C)]` 无关的裸读写指令（`load_u8/u16/u32/base`、`store_u8/u16/u32/base`）；越界/空指针报错误。
     测试 `指针读写内建与unsafe限制`（VM 与原生输出逐字节一致 + 非 unsafe 报错）。
-  - 待做：`*p` 解引用语法糖；native_compiler 自带的 VM 模拟器（`ruc run` 由 rulang 编译器执行时）尚未实现该内建
-    （原生代码生成已支持）。
+  - 已完成（2027-01-02）：`*p` 解引用语法糖 —— 一元 `*` 解析为 `UnOp::Deref`，类型检查要求必须在 `unsafe` 块内
+    （否则 `dereference \`*p\` must be inside an \`unsafe\` block`），代码生成把读降低为 `ptr_read_u64(p)`、
+    把赋值目标 `*p = v` 降低为 `ptr_write_u64(p, v)`（机器字宽 8 字节）。测试并入 `指针读写内建与unsafe限制`。
+  - 待做：native_compiler 自带的 VM 模拟器（`ruc run` 由 rulang 编译器执行时）尚未实现该内建
+    （原生代码生成已支持）；stage1 / native_compiler 的前端尚未支持 `*p` 语法糖。
 - [ ] **G-4 结构体布局**：`#[repr(C)] struct` 的字段布局 + 字段访问（`#[repr(C)]` 目前只被接受，不生成布局）。
 - [ ] **G-5 函数指针/回调**：取函数地址（与 P9-9 函数值一起设计；WNDPROC 类回调依赖它）。
 - [ ] **G-6 UTF-16 编解码**：`std::encoding::utf16_encode/utf16_decode`（Win32 `W` 系列 API 用）。

@@ -11,6 +11,8 @@ pub enum UnOp {
     Not,
     Ref,
     RefMut,
+    /// G-3：`*p` 解引用（读 `p` 指向的 8 字节机器字；作为赋值目标时写回）。
+    Deref,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

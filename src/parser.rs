@@ -371,10 +371,11 @@ impl<'a> Parser<'a> {
                     self.bump();
                     match self.prog.get(lhs) {
                         Node::Var(_) | Node::Index { .. } => {}
+                        Node::Unary { op: UnOp::Deref, .. } => {}
                         _ => {
                             return Err(ParseError {
                                 line, col,
-                                message: "left side of assignment must be a variable or index expression, such as `x = 1` or `a[i] = 2`".to_string(),
+                                message: "left side of assignment must be a variable, index or dereference expression, such as `x = 1`, `a[i] = 2` or `*p = 3`".to_string(),
                             });
                         }
                     }
@@ -492,6 +493,11 @@ impl<'a> Parser<'a> {
             let expr = self.parse_unary()?;
             let op = if mutable { UnOp::RefMut } else { UnOp::Ref };
             return Ok(self.node(Node::Unary { op, expr }, t.line, t.col));
+        }
+        if self.at(TokKind::Star) {
+            let t = self.bump();
+            let expr = self.parse_unary()?;
+            return Ok(self.node(Node::Unary { op: UnOp::Deref, expr }, t.line, t.col));
         }
         if self.at(TokKind::Minus) || self.at(TokKind::Bang) {
             let t = self.bump();

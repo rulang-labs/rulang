@@ -561,6 +561,13 @@ impl<'a> Gen<'a> {
                 self.emit_expr(value, code);
                 code.push(Instr::new(OP_INDEX_SET, 0, 0, 0));
             }
+            // G-3：`*p = v` 写 → 调用 ptr_write_u64
+            Node::Unary { op: UnOp::Deref, expr } => {
+                self.emit_expr(expr, code);
+                self.emit_expr(value, code);
+                let ni = self.intern_str("std::core::ptr_write_u64");
+                code.push(Instr::new(OP_CALL, 0, ni, 2));
+            }
             _ => {}
         }
     }
@@ -619,6 +626,12 @@ impl<'a> Gen<'a> {
                 match op {
                     UnOp::Ref | UnOp::RefMut => {
                         self.emit_expr(expr, code);
+                    }
+                    // G-3：`*p` 读 → 调用 ptr_read_u64
+                    UnOp::Deref => {
+                        self.emit_expr(expr, code);
+                        let ni = self.intern_str("std::core::ptr_read_u64");
+                        code.push(Instr::new(OP_CALL, 0, ni, 1));
                     }
                     _ => {
                         self.emit_expr(expr, code);

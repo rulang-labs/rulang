@@ -1031,6 +1031,49 @@ fn main() {
     let (ok, _, err) = run_cli(&["check", bad.to_str().unwrap()]);
     assert!(!ok, "pointer write outside unsafe must be rejected");
     assert!(err.contains("must be inside an `unsafe` block"), "{}", err);
+
+    // G-3：`*p` 解引用语法糖（读 → ptr_read_u64，写 → ptr_write_u64）
+    let deref = temp_file("deref_sugar.ru", r#"
+use std::io;
+
+#[needs(io)]
+fn main() {
+    let p = malloc(16);
+    unsafe {
+        *p = 4242;
+        println(str(*p));
+        let q = p + 8;
+        *q = 7;
+        println(str(*q));
+    }
+    free(p);
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", deref.to_str().unwrap()]);
+    assert!(ok, "deref run failed: {}{}", out, err);
+    assert_eq!(out.trim(), "4242\n7");
+
+    let deref_bin = root().join(".ruc").join("test").join("deref_sugar.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", deref.to_str().unwrap(), "-o", deref_bin.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    make_executable(&deref_bin);
+    let res = Command::new(&deref_bin).output().unwrap();
+    assert!(res.status.success(), "native deref failed: {:?}", res);
+    assert_eq!(String::from_utf8_lossy(&res.stdout), out);
+
+    let deref_bad = temp_file("deref_bad.ru", r#"
+use std::io;
+
+#[needs(io)]
+fn main() {
+    let p = malloc(8);
+    let x = *p;
+    println(str(x));
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", deref_bad.to_str().unwrap()]);
+    assert!(!ok, "deref outside unsafe must be rejected");
+    assert!(err.contains("dereference `*p` must be inside an `unsafe` block"), "{}", err);
 }
 
 #[test]

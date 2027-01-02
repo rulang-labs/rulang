@@ -344,7 +344,18 @@ fn walk_expr(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<
                 walk_expr(prog, a, externs, uses, user_fns, depth, effects, diags);
             }
         }
-        Node::Unary { expr, .. } | Node::Try { expr } => walk_expr(prog, *expr, externs, uses, user_fns, depth, effects, diags),
+        Node::Unary { op, expr } => {
+            // G-3：`*p` 解引用属于 raw 层，只能在 `unsafe { ... }` 内使用。
+            if matches!(op, crate::ast::UnOp::Deref) && depth == 0 {
+                let (line, col) = prog.span(id);
+                diags.push(Diag {
+                    line, col,
+                    message: "dereference `*p` must be inside an `unsafe` block".to_string(),
+                });
+            }
+            walk_expr(prog, *expr, externs, uses, user_fns, depth, effects, diags);
+        }
+        Node::Try { expr } => walk_expr(prog, *expr, externs, uses, user_fns, depth, effects, diags),
         Node::Binary { lhs, rhs, .. } => {
             walk_expr(prog, *lhs, externs, uses, user_fns, depth, effects, diags);
             walk_expr(prog, *rhs, externs, uses, user_fns, depth, effects, diags);
@@ -729,6 +740,8 @@ fn infer_type(
                 crate::ast::UnOp::Neg => Some("int".to_string()),
                 crate::ast::UnOp::Not => Some("bool".to_string()),
                 crate::ast::UnOp::Ref | crate::ast::UnOp::RefMut => t,
+                // G-3：`*p` 读出指针指向的 8 字节机器字
+                crate::ast::UnOp::Deref => Some("int".to_string()),
             }
         }
         Node::Binary { op, lhs, rhs } => {
