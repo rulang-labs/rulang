@@ -6477,6 +6477,24 @@ fn 中文关键字可用() {
 }
 
 #[test]
+fn 标准库模块别名() {
+    let src = temp_file("use_as_alias.ru", r#"使用 std::json 作为 j;
+
+#[needs(io)]
+函数 main() {
+    常量 v = j::parse("[1, 2, 3]");
+    println(str(len(v)));
+    println(j::stringify(v));
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", src.to_str().unwrap()]);
+    assert!(ok, "alias check failed: {}", err);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "alias run failed: {}{}", out, err);
+    assert!(out.starts_with("3\n[1,2,3]"), "{}", out);
+}
+
+#[test]
 fn mod示例工程可运行() {
     let (ok, out, err) = run_cli(&["run", "examples/mod_demo/main.ru"]);
     assert!(ok, "mod_demo run failed: {}{}", out, err);

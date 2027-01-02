@@ -98,7 +98,7 @@ pub fn check_with_externs(
     for &id in &prog.top {
         let (line, col) = prog.span(id);
         match prog.get(id) {
-            Node::Use { path } => {
+            Node::Use { path, alias } => {
                 // P9-2：用户模块（`mod foo;` 展开后函数名为 `std::foo::*`）也允许 `use foo;`。
                 let user_module = funcs.keys().any(|k| {
                     k.starts_with(&format!("{}::", path)) || k.starts_with(&format!("std::{}::", path))
@@ -106,10 +106,7 @@ pub fn check_with_externs(
                 if !KNOWN_EFFECTS.contains(&path.as_str()) && !path.starts_with("std::") && !ext_modules.contains(path) && !user_module {
                     diags.push(Diag { line, col, message: format!("unknown standard library module `{}`", path) });
                 }
-                uses.insert(path.clone());
-                if let Some(short) = path.rsplit("::").next() {
-                    uses.insert(short.to_string());
-                }
+                register_use(&mut uses, path, alias.as_deref());
             }
             Node::Let { name, ty, mutable, .. } => {
                 if globals.contains_key(name) {
@@ -932,11 +929,36 @@ fn is_std_module_name(name: &str) -> bool {
         | "option" | "result" | "atomic" | "path" | "process" | "regex" | "collections")
 }
 
+/// 登记 `use path [as alias]`：有别名时只登记别名，并保存别名到全路径的映射标记，
+/// 供 `resolve_callee` 把 `alias::f` 还原成 `path::f`。
+pub fn register_use(uses: &mut HashSet<String>, path: &str, alias: Option<&str>) {
+    uses.insert(path.to_string());
+    match alias {
+        Some(a) => {
+            uses.insert(a.to_string());
+            uses.insert(format!("@alias:{}={}", a, path));
+        }
+        None => {
+            if let Some(short) = path.rsplit("::").next() {
+                uses.insert(short.to_string());
+            }
+        }
+    }
+}
+
 pub fn resolve_callee(callee: &str, uses: &HashSet<String>) -> String {
     if callee.starts_with("std::") || !callee.contains("::") {
         return callee.to_string();
     }
-    let first = callee.split("::").next().unwrap_or("");
+    let (first, rest) = match callee.split_once("::") {
+        Some(parts) => parts,
+        None => return callee.to_string(),
+    };
+    let marker = format!("@alias:{}=", first);
+    if let Some(found) = uses.iter().find(|u| u.starts_with(&marker)) {
+        let target = &found[marker.len()..];
+        return format!("{}::{}", target, rest);
+    }
     if uses.contains(first) && is_std_module_name(first) {
         format!("std::{}", callee)
     } else {

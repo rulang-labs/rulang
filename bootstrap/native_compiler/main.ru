@@ -2109,6 +2109,8 @@ fn collect_symbols(st: map, items: list) -> unit {
 fn compile_program(st: map) -> unit {
     let items = scan_top_items(st);
     // 第一遍：收集所有 use 的模块全称与短别名，并检查模块名
+    var alias_names = [];
+    var alias_paths = [];
     var i = 0;
     while i < len(items) {
         let it = get(items, i);
@@ -2116,6 +2118,11 @@ fn compile_program(st: map) -> unit {
             set(st, "pos", get(it, "pos"));
             expect_kw(st, "use");
             let path = parse_path_name(st);
+            var alias = "";
+            if at_kw(st, "as") {
+                bump(st);
+                alias = expect_ident_as(st, "alias name");
+            }
             expect_op(st, ";");
             let at = get(st, "pos");
             if !known_effect(path) && !starts_with(path, "std::") {
@@ -2123,9 +2130,32 @@ fn compile_program(st: map) -> unit {
             }
             let uses = get(st, "uses");
             set(uses, path, true);
-            set(uses, last_segment(path), true);
+            if alias != "" {
+                push(alias_names, alias);
+                push(alias_paths, path);
+            } else {
+                set(uses, last_segment(path), true);
+            }
         }
         i = i + 1;
+    }
+    // `use X as alias;`：把 `alias::f` 的 alias token 改写成全路径（编译期解析，运行期不用查表）
+    if len(alias_names) > 0 {
+        let toks = get(st, "toks");
+        var ti = 0;
+        while ti < len(toks) {
+            let tk2 = get(toks, ti);
+            if get(tk2, "k") == 1 && ti + 1 < len(toks) && get(get(toks, ti + 1), "t") == "::" {
+                var ai = 0;
+                while ai < len(alias_names) {
+                    if get(tk2, "t") == get(alias_names, ai) {
+                        set(tk2, "t", get(alias_paths, ai));
+                    }
+                    ai = ai + 1;
+                }
+            }
+            ti = ti + 1;
+        }
     }
     // 第二遍：收集全局量与函数签名
     collect_symbols(st, items);

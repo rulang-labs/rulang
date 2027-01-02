@@ -128,9 +128,14 @@ impl<'a> Parser<'a> {
                 TokKind::Use => {
                     self.bump();
                     let path = self.parse_path_name()?;
+                    let mut alias: Option<String> = None;
+                    if self.at(TokKind::Ident) && self.peek().lexeme == "as" {
+                        self.bump();
+                        alias = Some(self.expect(TokKind::Ident, "alias name")?.lexeme.clone());
+                    }
                     self.expect(TokKind::Semi, "`;`")?;
                     let (line, col) = (self.peek().line, self.peek().col);
-                    let id = self.node(Node::Use { path }, line, col);
+                    let id = self.node(Node::Use { path, alias }, line, col);
                     self.prog.top.push(id);
                 }
                 TokKind::Fn => {

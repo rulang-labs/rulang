@@ -344,6 +344,21 @@
   - 已完成：集成测试 `闭源库端到端验收` 覆盖完整链路——`ruc build --interface` 生成 `.rui`（含 `needs { std::fs }`）→ `ruc build` 生成 `.rubc` → `ruc keygen`/`ruc sign` 签名 → `ruc verify` 通过 → 打包目录只留 `.rui`/`.rubc`/`.sig`/`ru.toml`（断言无 `.ru`）→ 消费方工程 `ruc check`/`ruc run`/`ruc build`/`ruc run-bc` 输出 `42`/`720`/`true` → `--sandbox` 未授权时 `capability denied`、`--allow std::fs` 后恢复。
   - 说明：至此 P6 闭源库链路（P6-4 ~ P6-9）完成：契约、二进制依赖、ABI 哈希、C ABI 静态库、签名验签、端到端验收。
 
+### GUI 技术储备（2027-01-02 调研，只做储备，不绑定具体平台 API）
+
+> 通过 Win32 GUI 这条线反推出「语言/FFI 还缺什么」，按能力拆成独立条目，
+> 不承诺具体 GUI 方案（老式 Win32 绑定只是其中一种，见 `docs/GUI技术储备.md`）。
+> 原则：先把能力做成通用 FFI 能力，GUI 绑定/框架留给生态层。
+
+- [ ] **G-1 多库导入**：`extern "C"` 按库分组（`#[link("user32")]` 或 `needs { ffi "user32" }`），
+  PE 生成多个 `IMAGE_IMPORT_DESCRIPTOR`（目前 `src/pe.rs` 写死单个 `msvcrt.dll`）。
+- [ ] **G-2 extern 栈传参**：Win64 超过 4 个寄存器参数按 ABI 放到 `[rsp+40...]`（shadow space 已有）。
+- [ ] **G-3 指针读写**：`unsafe` 内的 `ptr_read_u32/ptr_write_u32`（或 `*p` 解引用），现在只有 `malloc/free/cstr`。
+- [ ] **G-4 结构体布局**：`#[repr(C)] struct` 的字段布局 + 字段访问（`#[repr(C)]` 目前只被接受，不生成布局）。
+- [ ] **G-5 函数指针/回调**：取函数地址（与 P9-9 函数值一起设计；WNDPROC 类回调依赖它）。
+- [ ] **G-6 UTF-16 编解码**：`std::encoding::utf16_encode/utf16_decode`（Win32 `W` 系列 API 用）。
+- [ ] **G-7 Windows/macOS 静态库链接**：`--static-lib` 目前只有 Linux ELF 实现。
+
 ---
 
 ## P7 AI 可学习性

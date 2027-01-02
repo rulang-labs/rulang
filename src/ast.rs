@@ -72,7 +72,7 @@ pub enum Node {
         abi: String,
         fns: Vec<(String, Vec<(String, String)>, Option<String>)>,
     },
-    Use { path: String },
+    Use { path: String, alias: Option<String> },
 }
 
 #[derive(Clone, Debug, Default)]

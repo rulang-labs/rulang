@@ -20,11 +20,8 @@ pub fn generate(prog: &Program) -> Bytecode {
 
     for &id in &prog.top {
         match prog.get(id) {
-            Node::Use { path } => {
-                uses.insert(path.clone());
-                if let Some(short) = path.rsplit("::").next() {
-                    uses.insert(short.to_string());
-                }
+            Node::Use { path, alias } => {
+                crate::sema::register_use(&mut uses, path, alias.as_deref());
             }
             Node::Fn { .. } => fn_nodes.push(id),
             Node::Let { .. } => global_nodes.push(id),
