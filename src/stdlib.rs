@@ -129,6 +129,11 @@ const BUILTIN_SPECS: &[(&str, usize, usize)] = &[
     ("std::core::cstr", 1, 1),
     ("std::core::malloc", 1, 1),
     ("std::core::free", 1, 1),
+    // G-3：原始指针读写（必须在 unsafe 块内使用）
+    ("std::core::ptr_read_u8", 1, 1), ("std::core::ptr_read_u16", 1, 1),
+    ("std::core::ptr_read_u32", 1, 1), ("std::core::ptr_read_u64", 1, 1),
+    ("std::core::ptr_write_u8", 2, 2), ("std::core::ptr_write_u16", 2, 2),
+    ("std::core::ptr_write_u32", 2, 2), ("std::core::ptr_write_u64", 2, 2),
     // 固定宽度整数显式转换（带范围检查）
     ("std::core::to_i8", 1, 1), ("std::core::to_i16", 1, 1), ("std::core::to_i32", 1, 1),
     ("std::core::to_u8", 1, 1), ("std::core::to_u16", 1, 1), ("std::core::to_u32", 1, 1),
@@ -203,6 +208,10 @@ const ALIASES: &[(&str, &str)] = &[
     ("cstr", "std::core::cstr"),
     ("malloc", "std::core::malloc"),
     ("free", "std::core::free"),
+    ("ptr_read_u8", "std::core::ptr_read_u8"), ("ptr_read_u16", "std::core::ptr_read_u16"),
+    ("ptr_read_u32", "std::core::ptr_read_u32"), ("ptr_read_u64", "std::core::ptr_read_u64"),
+    ("ptr_write_u8", "std::core::ptr_write_u8"), ("ptr_write_u16", "std::core::ptr_write_u16"),
+    ("ptr_write_u32", "std::core::ptr_write_u32"), ("ptr_write_u64", "std::core::ptr_write_u64"),
     ("mmio_read32", "std::mmio::read32"), ("mmio_write32", "std::mmio::write32"),
     ("mmio_read64", "std::mmio::read64"), ("mmio_write64", "std::mmio::write64"),
     ("mmio_barrier", "std::mmio::barrier"),
@@ -239,9 +248,44 @@ pub fn canonical_name(name: &str) -> &str {
     map.get(name).copied().unwrap_or(name)
 }
 
+/// G-3：把指针值换算成 VM 原始内存下标（空指针 / 越界都报错）。
+fn raw_offset(vm: &Vm, addr: &Value, width: usize) -> Result<usize, String> {
+    let addr = match addr {
+        Value::Int(n) => *n,
+        other => return Err(format!("pointer must be an int address, got `{}`", other.type_name())),
+    };
+    if addr <= 0 { return Err("null pointer dereference".to_string()); }
+    let base = crate::vm::RAW_BASE;
+    if (addr as u64) < base { return Err(format!("invalid pointer 0x{:x}", addr)); }
+    let off = (addr as u64 - base) as usize;
+    if off.saturating_add(width) > vm.raw_mem.len() {
+        return Err(format!("pointer out of bounds at 0x{:x}", addr));
+    }
+    Ok(off)
+}
+
+fn raw_read(vm: &Vm, addr: &Value, width: usize) -> Result<Value, String> {
+    let off = raw_offset(vm, addr, width)?;
+    let mut v: u64 = 0;
+    for i in 0..width {
+        v |= (vm.raw_mem[off + i] as u64) << (8 * i);
+    }
+    Ok(Value::Int(v as i64))
+}
+
+fn raw_write(vm: &mut Vm, addr: &Value, val: &Value, width: usize) -> Result<Value, String> {
+    let v = match val {
+        Value::Int(n) => *n,
+        other => return Err(format!("pointer write expects an int value, got `{}`", other.type_name())),
+    };
+    let off = raw_offset(vm, addr, width)?;
+    let bytes = v.to_le_bytes();
+    vm.raw_mem[off..off + width].copy_from_slice(&bytes[..width]);
+    Ok(Value::Unit)
+}
+
 fn width_checked_int(v: &Value, lo: i64, hi: i64) -> Result<Value, String> {
-    let n = v.as_int()?;
-    if n < lo || n > hi {
+    let n = v.as_int()?;    if n < lo || n > hi {
         return Err(format!("integer {} is outside range {}..={}", n, lo, hi));
     }
     Ok(Value::Int(n))
@@ -1496,9 +1540,27 @@ pub fn call_builtin(vm: &mut Vm, name: &str, args: Vec<Value>) -> Result<Value, 
         "std::core::null_ptr" => Ok(Value::Int(0)),
         // VM 没有 C 内存/指针：cstr 直接返回原字符串值（原生后端返回 NUL 结尾 C 串指针）。
         "std::core::cstr" => Ok(a[0].clone()),
-        // VM 没有 C 堆：malloc 返回 null（0），free 为 no-op。
-        "std::core::malloc" => Ok(Value::Int(0)),
+        // G-3：VM 用一段线性字节区模拟 malloc 出来的原始内存。
+        "std::core::malloc" => {
+            let size = match &a[0] {
+                Value::Int(n) => *n,
+                other => return Err(format!("malloc expects an int size, got `{}`", other.type_name())),
+            };
+            if size <= 0 { return Err("malloc size must be positive".to_string()); }
+            let off = vm.raw_bump;
+            vm.raw_bump += size as usize;
+            if vm.raw_mem.len() < vm.raw_bump { vm.raw_mem.resize(vm.raw_bump, 0); }
+            Ok(Value::Int((crate::vm::RAW_BASE + off as u64) as i64))
+        }
         "std::core::free" => Ok(Value::Unit),
+        "std::core::ptr_read_u8" => raw_read(vm, &a[0], 1),
+        "std::core::ptr_read_u16" => raw_read(vm, &a[0], 2),
+        "std::core::ptr_read_u32" => raw_read(vm, &a[0], 4),
+        "std::core::ptr_read_u64" => raw_read(vm, &a[0], 8),
+        "std::core::ptr_write_u8" => raw_write(vm, &a[0], &a[1], 1),
+        "std::core::ptr_write_u16" => raw_write(vm, &a[0], &a[1], 2),
+        "std::core::ptr_write_u32" => raw_write(vm, &a[0], &a[1], 4),
+        "std::core::ptr_write_u64" => raw_write(vm, &a[0], &a[1], 8),
         "std::core::to_i8" => width_checked_int(&a[0], -128, 127),
         "std::core::to_i16" => width_checked_int(&a[0], -32768, 32767),
         "std::core::to_i32" => width_checked_int(&a[0], -2_147_483_648, 2_147_483_647),

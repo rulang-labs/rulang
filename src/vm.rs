@@ -63,7 +63,14 @@ pub struct Vm {
     pub arena_marks: Vec<crate::arena::Mark>,
     /// 函数名 → 函数表下标缓存，避免每次 CALL 线性扫描函数表。
     func_index: HashMap<String, usize>,
+    /// G-3：C 风格原始内存（VM 模拟），地址 = RAW_BASE + 下标。
+    pub raw_mem: Vec<u8>,
+    /// 原始内存 bump 分配游标（字节）。
+    pub raw_bump: usize,
 }
+
+/// VM 模拟的原始内存基址；0 表示 null。
+pub const RAW_BASE: u64 = 0x1000_0000;
 
 impl Vm {
     pub fn new(args: Vec<String>) -> Self {
@@ -85,6 +92,8 @@ impl Vm {
             region_stack: Vec::new(),
             arena_marks: Vec::new(),
             func_index: HashMap::new(),
+            raw_mem: Vec::new(),
+            raw_bump: 0,
         }
     }
 

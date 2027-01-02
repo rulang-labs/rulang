@@ -84,6 +84,8 @@ enum Builtin {
     ResultOk, ResultErr, ResultIsOk, ResultIsErr, ResultUnwrap, ResultUnwrapOr, ResultUnwrapErr,
     MmioRead8, MmioWrite8, MmioRead16, MmioWrite16, MmioRead32, MmioWrite32,
     MmioRead64, MmioWrite64, MmioBarrier,
+    PtrRead8, PtrWrite8, PtrRead16, PtrWrite16, PtrRead32, PtrWrite32,
+    PtrRead64, PtrWrite64,
     Abs, Min, Max, Clamp, Gcd, Pow, Sqrt,
     AssertThat, AssertEq, AssertFail, TypeOf, Clone, NullPtr, CStr, Malloc, Free,
     ToIntWidth { lo: i64, hi: i64 },
@@ -190,6 +192,14 @@ fn builtin(name: &str) -> Option<Builtin> {
         "std::mmio::read64" => Some(Builtin::MmioRead64),
         "std::mmio::write64" => Some(Builtin::MmioWrite64),
         "std::mmio::barrier" => Some(Builtin::MmioBarrier),
+        "std::core::ptr_read_u8" => Some(Builtin::PtrRead8),
+        "std::core::ptr_write_u8" => Some(Builtin::PtrWrite8),
+        "std::core::ptr_read_u16" => Some(Builtin::PtrRead16),
+        "std::core::ptr_write_u16" => Some(Builtin::PtrWrite16),
+        "std::core::ptr_read_u32" => Some(Builtin::PtrRead32),
+        "std::core::ptr_write_u32" => Some(Builtin::PtrWrite32),
+        "std::core::ptr_read_u64" => Some(Builtin::PtrRead64),
+        "std::core::ptr_write_u64" => Some(Builtin::PtrWrite64),
         "std::math::abs" => Some(Builtin::Abs),
         "std::math::min" => Some(Builtin::Min),
         "std::math::max" => Some(Builtin::Max),
@@ -1592,6 +1602,18 @@ fn analyze_fn(
                         Builtin::MmioWrite32 | Builtin::MmioWrite16 | Builtin::MmioWrite8 | Builtin::MmioWrite64 => {
                             if argc != 2 || args[0] != Ty::I64 || args[1] != Ty::I64 {
                                 return Err("mmio write expects an int address and an int value".to_string());
+                            }
+                            st.push(Ty::Unit);
+                        }
+                        Builtin::PtrRead8 | Builtin::PtrRead16 | Builtin::PtrRead32 | Builtin::PtrRead64 => {
+                            if argc != 1 || args[0] != Ty::I64 {
+                                return Err("ptr read expects one int pointer".to_string());
+                            }
+                            st.push(Ty::I64);
+                        }
+                        Builtin::PtrWrite8 | Builtin::PtrWrite16 | Builtin::PtrWrite32 | Builtin::PtrWrite64 => {
+                            if argc != 2 || args[0] != Ty::I64 || args[1] != Ty::I64 {
+                                return Err("ptr write expects an int pointer and an int value".to_string());
                             }
                             st.push(Ty::Unit);
                         }
@@ -3035,9 +3057,64 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 a.mov_imm32(RET, 0);
                                 a.store_base(FP, ss(sp - 2), RET);
                             }
+                            Builtin::PtrRead32 => {
+                                if argc != 1 { return Err("ptr_read_u32 expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.load_u32(RET, A0, 0);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::PtrRead16 => {
+                                if argc != 1 { return Err("ptr_read_u16 expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.load_u16(RET, A0, 0);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::PtrRead8 => {
+                                if argc != 1 { return Err("ptr_read_u8 expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.load_u8(RET, A0, 0);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::PtrRead64 => {
+                                if argc != 1 { return Err("ptr_read_u64 expects 1 argument".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 1));
+                                a.load_base(RET, A0, 0);
+                                a.store_base(FP, ss(sp - 1), RET);
+                            }
+                            Builtin::PtrWrite32 => {
+                                if argc != 2 { return Err("ptr_write_u32 expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.store_u32(A0, 0, A1);
+                                a.mov_imm32(RET, 0);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::PtrWrite16 => {
+                                if argc != 2 { return Err("ptr_write_u16 expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.store_u16(A0, 0, A1);
+                                a.mov_imm32(RET, 0);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::PtrWrite8 => {
+                                if argc != 2 { return Err("ptr_write_u8 expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.store_u8(A0, 0, A1);
+                                a.mov_imm32(RET, 0);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
+                            Builtin::PtrWrite64 => {
+                                if argc != 2 { return Err("ptr_write_u64 expects 2 arguments".to_string()); }
+                                a.load_base(A0, FP, ss(sp - 2));
+                                a.load_base(A1, FP, ss(sp - 1));
+                                a.store_base(A0, 0, A1);
+                                a.mov_imm32(RET, 0);
+                                a.store_base(FP, ss(sp - 2), RET);
+                            }
                             Builtin::MmioBarrier => {
-                                if argc != 0 { return Err("mmio::barrier takes no arguments".to_string()); }
-                                a.memory_barrier();
+                                if argc != 0 { return Err("mmio::barrier takes no arguments".to_string()); }                                a.memory_barrier();
                                 a.mov_imm32(RET, 0);
                                 a.store_base(FP, ss(sp), RET);
                             }

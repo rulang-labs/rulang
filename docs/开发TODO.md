@@ -353,7 +353,14 @@
 - [ ] **G-1 多库导入**：`extern "C"` 按库分组（`#[link("user32")]` 或 `needs { ffi "user32" }`），
   PE 生成多个 `IMAGE_IMPORT_DESCRIPTOR`（目前 `src/pe.rs` 写死单个 `msvcrt.dll`）。
 - [ ] **G-2 extern 栈传参**：Win64 超过 4 个寄存器参数按 ABI 放到 `[rsp+40...]`（shadow space 已有）。
-- [ ] **G-3 指针读写**：`unsafe` 内的 `ptr_read_u32/ptr_write_u32`（或 `*p` 解引用），现在只有 `malloc/free/cstr`。
+- [x] **G-3 指针读写**：`unsafe` 内的 `ptr_read_u32/ptr_write_u32`（或 `*p` 解引用），现在只有 `malloc/free/cstr`。
+  - 已完成（2027-01-02）：`std::core::ptr_read_u8/u16/u32/u64`、`std::core::ptr_write_u8/u16/u32/u64`（短别名同名）；
+    `sema` 要求它们必须在 `unsafe { ... }` 内调用（否则 `call to ... must be inside an \`unsafe\` block`）。
+    VM 用一段线性字节区模拟 malloc 出来的原始内存（`Vm::raw_mem`，地址 = `RAW_BASE + 偏移`），原生后端起
+    `#[repr(C)]` 无关的裸读写指令（`load_u8/u16/u32/base`、`store_u8/u16/u32/base`）；越界/空指针报错误。
+    测试 `指针读写内建与unsafe限制`（VM 与原生输出逐字节一致 + 非 unsafe 报错）。
+  - 待做：`*p` 解引用语法糖；native_compiler 自带的 VM 模拟器（`ruc run` 由 rulang 编译器执行时）尚未实现该内建
+    （原生代码生成已支持）。
 - [ ] **G-4 结构体布局**：`#[repr(C)] struct` 的字段布局 + 字段访问（`#[repr(C)]` 目前只被接受，不生成布局）。
 - [ ] **G-5 函数指针/回调**：取函数地址（与 P9-9 函数值一起设计；WNDPROC 类回调依赖它）。
 - [ ] **G-6 UTF-16 编解码**：`std::encoding::utf16_encode/utf16_decode`（Win32 `W` 系列 API 用）。

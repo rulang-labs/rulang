@@ -757,7 +757,11 @@ fn init_builtins() -> map {
         ["std::result::unwrap", 1, 1], ["std::result::unwrap_or", 2, 2],
         ["std::result::unwrap_err", 1, 1],
         ["std::core::null_ptr", 0, 0], ["std::core::cstr", 1, 1],
-        ["std::core::malloc", 1, 1], ["std::core::free", 1, 1]
+        ["std::core::malloc", 1, 1], ["std::core::free", 1, 1],
+        ["std::core::ptr_read_u8", 1, 1], ["std::core::ptr_read_u16", 1, 1],
+        ["std::core::ptr_read_u32", 1, 1], ["std::core::ptr_read_u64", 1, 1],
+        ["std::core::ptr_write_u8", 2, 2], ["std::core::ptr_write_u16", 2, 2],
+        ["std::core::ptr_write_u32", 2, 2], ["std::core::ptr_write_u64", 2, 2]
     ];
     for sp in specs {
         set(m, get(sp, 0), {"min": get(sp, 1), "max": get(sp, 2)});
@@ -811,7 +815,11 @@ fn init_builtins() -> map {
         ["u8", "std::core::to_u8"], ["u16", "std::core::to_u16"], ["u32", "std::core::to_u32"],
         ["i64", "std::core::to_i64"], ["u64", "std::core::to_u64"],
         ["null_ptr", "std::core::null_ptr"], ["cstr", "std::core::cstr"],
-        ["malloc", "std::core::malloc"], ["free", "std::core::free"]
+        ["malloc", "std::core::malloc"], ["free", "std::core::free"],
+        ["ptr_read_u8", "std::core::ptr_read_u8"], ["ptr_read_u16", "std::core::ptr_read_u16"],
+        ["ptr_read_u32", "std::core::ptr_read_u32"], ["ptr_read_u64", "std::core::ptr_read_u64"],
+        ["ptr_write_u8", "std::core::ptr_write_u8"], ["ptr_write_u16", "std::core::ptr_write_u16"],
+        ["ptr_write_u32", "std::core::ptr_write_u32"], ["ptr_write_u64", "std::core::ptr_write_u64"]
     ];
     for al in aliases {
         let full = get(al, 1);
@@ -824,6 +832,17 @@ fn init_builtins() -> map {
 }
 
 // 与 Stage 0 sema::infer_type 的返回类型分支严格对齐（仅规范名命中，短别名回落 any）
+
+fn is_ptr_builtin(name: str) -> bool {
+    return name == "ptr_read_u8" || name == "std::core::ptr_read_u8"
+        || name == "ptr_read_u16" || name == "std::core::ptr_read_u16"
+        || name == "ptr_read_u32" || name == "std::core::ptr_read_u32"
+        || name == "ptr_read_u64" || name == "std::core::ptr_read_u64"
+        || name == "ptr_write_u8" || name == "std::core::ptr_write_u8"
+        || name == "ptr_write_u16" || name == "std::core::ptr_write_u16"
+        || name == "ptr_write_u32" || name == "std::core::ptr_write_u32"
+        || name == "ptr_write_u64" || name == "std::core::ptr_write_u64";
+}
 
 #[needs(fs, mmio, task, time)]
 fn builtin_ret_type(name: str) -> str {
@@ -857,6 +876,14 @@ fn builtin_ret_type(name: str) -> str {
     if name == "std::core::to_i64" { return "i64"; }
     if name == "std::core::to_u64" { return "u64"; }
     if name == "std::mmio::barrier" { return "unit"; }
+    if name == "std::core::ptr_read_u8" || name == "std::core::ptr_read_u16"
+        || name == "std::core::ptr_read_u32" || name == "std::core::ptr_read_u64" {
+        return "int";
+    }
+    if name == "std::core::ptr_write_u8" || name == "std::core::ptr_write_u16"
+        || name == "std::core::ptr_write_u32" || name == "std::core::ptr_write_u64" {
+        return "unit";
+    }
     if name == "std::option::some" || name == "std::option::none" { return "option"; }
     if name == "std::result::ok" || name == "std::result::err" { return "result"; }
     if name == "std::option::is_some" || name == "std::option::is_none"
@@ -1207,6 +1234,9 @@ fn compile_prefix(st: map) -> str {
             let resolved = resolve_callee(st, name);
             if has(get(st, "extern_funcs"), resolved) && get(st, "unsafe_depth") == 0 {
                 add_diag(st, at, "call to extern function `" + name + "` must be inside an `unsafe` block");
+            }
+            if is_ptr_builtin(resolved) && get(st, "unsafe_depth") == 0 {
+                add_diag(st, at, "call to `" + name + "` must be inside an `unsafe` block");
             }
             let funcs = get(st, "sema_funcs");
             if has(funcs, resolved) {
@@ -4441,6 +4471,15 @@ fn analyze_function(program: map, id: int, global_types: map, signatures: map, p
                 take_type(stack, "int");
                 take_type(stack, "int");
                 push(stack, "unit");
+            } else if is_ptr_builtin(name) && contains(name, "ptr_read_") {
+                if c != 1 { panic("ptr read expects one argument"); }
+                take_type(stack, "int");
+                push(stack, "int");
+            } else if is_ptr_builtin(name) {
+                if c != 2 { panic("ptr write expects two arguments"); }
+                take_type(stack, "int");
+                take_type(stack, "int");
+                push(stack, "unit");
             } else if name == "mmio_barrier" || name == "std::mmio::barrier" {
                 if c != 0 { panic("mmio barrier takes no arguments"); }
                 push(stack, "unit");
@@ -5618,6 +5657,22 @@ fn emit_function(program: map, id: int, code: bytes, relocations: list, string_r
                     emit_bytes(code, [89, 88, 72, 137, 8, 49, 192, 80]); // mov [rax], rcx
                 } else if name == "mmio_barrier" || name == "std::mmio::barrier" {
                     emit_bytes(code, [15, 174, 240, 49, 192, 80]); // mfence; push 0
+                } else if name == "ptr_read_u8" || name == "std::core::ptr_read_u8" {
+                    emit_bytes(code, [88, 15, 182, 0, 80]);      // pop rax; movzx eax, byte [rax]; push
+                } else if name == "ptr_read_u16" || name == "std::core::ptr_read_u16" {
+                    emit_bytes(code, [88, 15, 183, 0, 80]);      // pop rax; movzx eax, word [rax]; push
+                } else if name == "ptr_read_u32" || name == "std::core::ptr_read_u32" {
+                    emit_bytes(code, [88, 139, 0, 80]);          // pop rax; mov eax, [rax]; push
+                } else if name == "ptr_read_u64" || name == "std::core::ptr_read_u64" {
+                    emit_bytes(code, [88, 72, 139, 0, 80]);      // pop rax; mov rax, [rax]; push
+                } else if name == "ptr_write_u8" || name == "std::core::ptr_write_u8" {
+                    emit_bytes(code, [89, 88, 136, 8, 49, 192, 80]); // pop rcx; pop rax; mov [rax], cl; push 0
+                } else if name == "ptr_write_u16" || name == "std::core::ptr_write_u16" {
+                    emit_bytes(code, [89, 88, 102, 137, 8, 49, 192, 80]); // mov [rax], cx
+                } else if name == "ptr_write_u32" || name == "std::core::ptr_write_u32" {
+                    emit_bytes(code, [89, 88, 137, 8, 49, 192, 80]); // mov [rax], ecx
+                } else if name == "ptr_write_u64" || name == "std::core::ptr_write_u64" {
+                    emit_bytes(code, [89, 88, 72, 137, 8, 49, 192, 80]); // mov [rax], rcx
                 } else if name == "std::testing::seed" {
                     push(code, 88);                    // pop rax（no-op 种子）
                     emit_bytes(code, [49, 192, 80]);   // xor eax,eax; push 0

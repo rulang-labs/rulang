@@ -985,6 +985,55 @@ fn main() {
 }
 
 #[test]
+fn 指针读写内建与unsafe限制() {
+    let src = temp_file("ptr_rw.ru", r#"
+use std::io;
+
+#[needs(io)]
+fn main() {
+    let p = malloc(8);
+    unsafe {
+        ptr_write_u32(p, 123456);
+        println(str(ptr_read_u32(p)));
+        ptr_write_u16(p, 258);
+        println(str(ptr_read_u16(p)));
+        ptr_write_u8(p, 7);
+        println(str(ptr_read_u8(p)));
+        ptr_write_u64(p, 9999999999);
+        println(str(ptr_read_u64(p)));
+    }
+    free(p);
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "ptr run failed: {}{}", out, err);
+    assert_eq!(out.trim(), "123456\n258\n7\n9999999999");
+
+    // 原生后端必须与 VM 输出一致
+    let out_path = root().join(".ruc").join("test").join("ptr_rw.bin");
+    let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    make_executable(&out_path);
+    let res = Command::new(&out_path).output().unwrap();
+    assert!(res.status.success(), "native ptr rw failed: {:?}", res);
+    assert_eq!(String::from_utf8_lossy(&res.stdout), out);
+
+    // 必须在 unsafe 块内使用
+    let bad = temp_file("ptr_rw_bad.ru", r#"
+use std::io;
+
+#[needs(io)]
+fn main() {
+    let p = malloc(8);
+    ptr_write_u32(p, 1);
+}
+"#);
+    let (ok, _, err) = run_cli(&["check", bad.to_str().unwrap()]);
+    assert!(!ok, "pointer write outside unsafe must be rejected");
+    assert!(err.contains("must be inside an `unsafe` block"), "{}", err);
+}
+
+#[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生编译器所有权与FFI前端() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");

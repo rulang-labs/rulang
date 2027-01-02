@@ -743,6 +743,10 @@ fn init_builtins() -> map {
         ["std::core::clone", 1, 1],
         ["std::core::null_ptr", 0, 0], ["std::core::cstr", 1, 1],
         ["std::core::malloc", 1, 1], ["std::core::free", 1, 1],
+        ["std::core::ptr_read_u8", 1, 1], ["std::core::ptr_read_u16", 1, 1],
+        ["std::core::ptr_read_u32", 1, 1], ["std::core::ptr_read_u64", 1, 1],
+        ["std::core::ptr_write_u8", 2, 2], ["std::core::ptr_write_u16", 2, 2],
+        ["std::core::ptr_write_u32", 2, 2], ["std::core::ptr_write_u64", 2, 2],
         ["std::core::to_i8", 1, 1], ["std::core::to_i16", 1, 1], ["std::core::to_i32", 1, 1],
         ["std::core::to_u8", 1, 1], ["std::core::to_u16", 1, 1], ["std::core::to_u32", 1, 1],
         ["std::core::to_i64", 1, 1], ["std::core::to_u64", 1, 1],
@@ -792,6 +796,10 @@ fn init_builtins() -> map {
         ["assert", "std::assert::that"], ["panic", "std::core::panic"],
         ["null_ptr", "std::core::null_ptr"], ["cstr", "std::core::cstr"],
         ["malloc", "std::core::malloc"], ["free", "std::core::free"],
+        ["ptr_read_u8", "std::core::ptr_read_u8"], ["ptr_read_u16", "std::core::ptr_read_u16"],
+        ["ptr_read_u32", "std::core::ptr_read_u32"], ["ptr_read_u64", "std::core::ptr_read_u64"],
+        ["ptr_write_u8", "std::core::ptr_write_u8"], ["ptr_write_u16", "std::core::ptr_write_u16"],
+        ["ptr_write_u32", "std::core::ptr_write_u32"], ["ptr_write_u64", "std::core::ptr_write_u64"],
         ["seed", "std::testing::seed"],
         ["type_of", "std::core::type_of"], ["str", "std::core::to_str"],
         ["int", "std::core::to_int"], ["bool", "std::core::to_bool"],
@@ -839,7 +847,9 @@ fn builtin_ret_type(name: str) -> str {
         || name == "std::time::now_sec" || name == "std::math::sqrt"
         || name == "std::task::chan" || name == "std::mmio::read8"
         || name == "std::mmio::read16" || name == "std::mmio::read32"
-        || name == "std::mmio::read64" {
+        || name == "std::mmio::read64"
+        || name == "std::core::ptr_read_u8" || name == "std::core::ptr_read_u16"
+        || name == "std::core::ptr_read_u32" || name == "std::core::ptr_read_u64" {
         return "int";
     }
     if name == "std::core::to_bool" || name == "std::str::contains"

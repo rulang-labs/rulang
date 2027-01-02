@@ -230,6 +230,11 @@ pub fn check_with_externs(
     diags
 }
 
+/// G-3：原始指针读写内建（必须在 `unsafe` 内使用）。
+fn is_pointer_builtin(name: &str) -> bool {
+    name.starts_with("std::core::ptr_read_") || name.starts_with("std::core::ptr_write_")
+}
+
 /// 遍历 AST 检查：调用 extern 函数必须位于 `unsafe` 块内（raw 层隔离）。
 fn check_extern_calls(prog: &Program, externs: &HashSet<String>, uses: &HashSet<String>, diags: &mut Vec<Diag>) {
     let mut user_fns: HashMap<String, Vec<String>> = HashMap::new();
@@ -326,6 +331,14 @@ fn walk_expr(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<
                         message: format!("FFI call `{}` requires a `#[needs(ffi \"lib\")]` capability", callee),
                     });
                 }
+            }
+            // G-3：原始指针读写属于 raw 层，同样只能在 `unsafe { ... }` 内调用。
+            if is_pointer_builtin(canon) && depth == 0 {
+                let (line, col) = prog.span(id);
+                diags.push(Diag {
+                    line, col,
+                    message: format!("call to `{}` must be inside an `unsafe` block", callee),
+                });
             }
             for &a in args {
                 walk_expr(prog, a, externs, uses, user_fns, depth, effects, diags);
