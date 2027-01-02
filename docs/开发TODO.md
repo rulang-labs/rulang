@@ -17,12 +17,11 @@
 
 ### 第一档：去 Rust 主线（P10）
 
-1. **P10-1 剩余**：native_compiler 的 `self-update`（其余 CLI 已对齐）
-2. **P10-2** 新语义对齐：`.rui` 闭源依赖、接口 ABI 哈希、ed25519 在 rulang 编译器里重做
-3. **P10-3** 六平台原生种子（windows/macos/linux × x86_64/aarch64）
-4. **P10-4** 测试搬移 + rulang-only CI job（无 cargo/rustc）
-5. **P10-5** 引导链收敛（Python seed 与原生种子二选一）
-6. **P10-6** Stage 0 退休（`src/*.rs` 归档/删除）
+1. **P10-2** 新语义对齐：`.rui` 闭源依赖、接口 ABI 哈希、ed25519 在 rulang 编译器里重做
+2. **P10-3** 六平台原生种子（windows/macos/linux × x86_64/aarch64）
+3. **P10-4** 测试搬移 + rulang-only CI job（无 cargo/rustc）
+4. **P10-5** 引导链收敛（Python seed 与原生种子二选一）
+5. **P10-6** Stage 0 退休（`src/*.rs` 归档/删除）
 
 ### 第二档：语言能力与工程化（用户可见收益最大）
 
@@ -498,7 +497,7 @@
 > 冷门平台不靠 Rust 兜底，而是靠 **由 rulang 编译器自己产出的原生种子二进制**（种子是产物，不是第二种源码）。
 > 判定标准见 `docs/何时可以移除Rust.md`（B 级：不装 Rust 也能构建/运行/发布；C 级：从公开非 Rust 种子冷启动重建）。
 
-- [ ] **P10-1** Stage 1 / native_compiler CLI 对齐：补齐 Stage 0 现有子命令——`serve`、`remote`、`spec`、`explain`、`doc`、`targets`、`bindgen`、`ar`、`manifest`、`add/remove/tree/why/fetch/update/vendor`、`publish/yank`、`keygen`、`sign`、`verify`、`self-update`、`build --interface/--lib/--native --target`。
+- [x] **P10-1** Stage 1 / native_compiler CLI 对齐：补齐 Stage 0 现有子命令——`serve`、`remote`、`spec`、`explain`、`doc`、`targets`、`bindgen`、`ar`、`manifest`、`add/remove/tree/why/fetch/update/vendor`、`publish/yank`、`keygen`、`sign`、`verify`、`self-update`、`build --interface/--lib/--native --target`。
   - 已完成（部分）：`bootstrap/stage1/main.ru` 与 `bootstrap/native_compiler/main.ru` 支持 `#[export]` 属性与 `build <file> --interface [-o out.rui]`（签名 + `needs` 效果，abi = 签名文本 SHA-256 前 16 位，与 Stage 0 `src/interface.rs` 输出逐字节一致）；`native_compiler` 已有 `--target`（linux-x86-64 / linux-aarch64），新增测试 `原生种子支持target选项生成不同架构可执行文件` 校验 e_machine（62 / 183）。测试 `原生种子与Stage1支持接口生成`；两处种子已重建（native seed `5db4a38c…`、stage1 seed `1ab2e1a9…`）。
   - 已完成（部分）：`bootstrap/native_compiler/main.ru` 支持 `build <file> --lib [-o libfoo.a]`（rulang 版静态库）：独立于 `emit_function` 的 C ABI 子集代码生成（SysV x86-64：rdi/rsi/rdx/rcx/r8/r9 传参、rax 返回，机器栈求值）、ELF64 `ET_REL` 对象（`.text`/`.symtab` 局部+全局符号/`.strtab`/`.shstrtab`）与 `ar` 归档写出；与 Stage 0 `src/library.rs` 语义对齐（非逐字节相同）。测试 `原生种子支持build_lib静态库`（native 种子产出 `.a` → `ruc build --native --static-lib` 链接 → 输出 `3` / `55`）；native 种子重建 `3452601c…`。
   - 已完成：native_compiler 实现 `keygen` / `sign` / `verify`（rulang 版 ed25519：SHA-512、SHA-256、16 位 limb 域算术 mod 2^255-19、扩展坐标点乘、scalar mod L；与 Stage 0 `src/signature.rs` 的 `rusig1` 文本格式、bundle digest 互操作）。顺带修复两个 native_compiler 编译器 bug：① 参数类型为裸 `list`/`map`（未标元素类型）时 `list_element_type` 直接 panic（`expected list, got list`），现按 `any` 处理；② `$init` 中引用先前全局量时解析到已删除的局部槽位（`local slot is not initialized`），`find_local` 现跳过 `-1` 哨兵。测试 `原生种子支持keygen_sign_verify`（keygen/sign/verify、与 `ruc verify` 互操作、篡改报 digest mismatch）；native 种子重建 `66433cc2…`；`bootstrap/ed25519.ru` 保留为独立 RFC 8032 selftest 版本。
@@ -511,8 +510,11 @@
   - 已完成：native_compiler 实现 `add` / `remove`（改 `[dependencies]` 依赖行并重写 `ru.lock`），Stage 0 同步新增 `--json`（`add --json` 输出 `{"name":…, "entry":…}`，`remove --json` 输出 `{"name":…}`）；输出、`ru.toml` 与 `ru.lock` 均与 Stage 0 逐字节一致。测试 `原生种子支持add_remove`；native 种子重建 `45a9db99…`。
   - 已完成：native_compiler 实现 `fetch` / `update` / `vendor`（含 `--json`）；Stage 0 同步新增 `--json`（`fetch` → `{"fetched":N,"cache_bytes":X}`、`update` → `{"updated":…}`、`vendor` → `{"vendored":N,"dir":…}`）；`vendor` 用 rulang 递归复制（原生种子 mkdir 不建父目录，先补 vendor 目录）。测试 `原生种子支持fetch_update_vendor`；native 种子重建 `f0ed48df…`。
   - 已完成：native_compiler 实现 `publish` / `yank`（本地注册表）：`mf_checksum_bytes` 复用内容校验和、`key_seed_from_file`/`ed_sign`/`ed_public_key` 生成签名、`mf_index_path`/`mf_read_index`/`mf_write_index`（版本号排序）读写 `index/<name>.idx`、`mf_copy_pkg` 复制到 `store/<sha256>/`；输出、index 与 store 与 Stage 0 逐字节一致。测试 `原生种子支持publish_yank`；native 种子重建 `5bdae5b2…`。
-  - 待做：其余 CLI 子命令（`self-update`）。
-  - 验收：同一组命令在 `ruc`（Rust）与 `bootstrap/native_compiler`（rulang）下参数、退出码、输出一致；用 `tests/self_elf.rs` 风格差分测试逐条覆盖。
+  - 已完成：native_compiler 实现 `self-update`（`--check` / `--base` / `--install-to`）：用 libc `system()` 调
+    `curl` 下载 latest.json / 归档 / `.sha256`，`sha256sum` 校验（失败不改二进制），`tar -xf` 解包后 `cp`+`chmod`+`mv`
+    原子替换；输出文案与 Stage 0 对齐（`current …` / `latest …` / `already up to date (…)` / `updated to … -> …`）。
+    测试 `原生种子支持self_update子命令`；native 种子重建 `c557e2be…`。
+  - 验收：同一组命令在 `ruc`（Rust）与 `bootstrap/native_compiler`（rulang）下参数、退出码、输出一致；测试逐条覆盖。
 - [ ] **P10-2** 新语义对齐：`#[export]`、`.rui` 接口契约、闭源库依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希、ed25519 签名/验签全部在 rulang 编译器里实现。
   - 验收：闭源库端到端用例在 rulang 编译器下同样通过（`closure_e2e` 差分）。
 - [ ] **P10-3** 六平台种子：windows/macos/linux × x86_64/aarch64 的原生种子由 rulang 编译器生成并随发布提供（`bootstrap/native_seed/<platform>/ruc` + `SHA256SUMS`），替代 Rust 版兜底。

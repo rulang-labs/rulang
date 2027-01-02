@@ -14606,6 +14606,7 @@ fn usage() -> unit {
     println("       ruc vendor [--json] [dir]");
     println("       ruc publish [dir] --registry <dir> --key <keyfile>");
     println("       ruc yank <name>@<version> --registry <dir>");
+    println("       ruc self-update [--check] [--base <url>] [--install-to <path>]");
 }
 
 #[needs(env, fs, mmio, net, process, rand, task, time)]
@@ -15699,7 +15700,205 @@ fn run_tests(path: str) -> unit {
     println("Tests finished: " + str(passed) + " passed / " + str(total) + " total");
 }
 
-#[needs(env, fs, mmio, net, process, rand, task, time)]
+// ── `ruc self-update`（P10-1 收尾）：与 Stage 0 对齐的下载/校验/替换流程 ──
+// native 种子是原生二进制，不能用 `std::net`（原生后端未实现），这里用 libc 的 `system()`
+// 调 curl / tar / sha256sum（Windows 用 curl.exe / tar.exe 也应可用，校验仍走 sha256sum）。
+
+extern "C" {
+    fn system(cmd: str) -> int;
+}
+
+fn su_version() -> str {
+    return "0.0.1";
+}
+
+fn su_quote(s: str) -> str {
+    return "\"" + s + "\"";
+}
+
+#[needs(ffi "libc")]
+fn su_run(cmd: str) -> int {
+    var rc = 0;
+    unsafe { rc = system(cmd); }
+    return rc;
+}
+
+#[needs(env, fs)]
+fn su_temp(name: str) -> str {
+    let t = std::env::get("TMPDIR");
+    if t != "" { return "" + t + "/" + name; }
+    let t2 = std::env::get("TEMP");
+    if t2 != "" { return "" + t2 + "/" + name; }
+    if std::fs::exists("/tmp") { return "/tmp/" + name; }
+    return name;
+}
+
+fn su_json_field(text: str, key: str) -> str {
+    let needle = "\"" + key + "\"";
+    let idx = find(text, needle);
+    if idx < 0 { return ""; }
+    var i = idx + len(needle);
+    while i < len(text) {
+        let c = slice(text, i, i + 1);
+        if c == " " || c == "\t" || c == "\n" || c == "\r" || c == ":" {
+            i = i + 1;
+        } else {
+            break;
+        }
+    }
+    if slice(text, i, i + 1) != "\"" { return ""; }
+    i = i + 1;
+    var out = "";
+    while i < len(text) {
+        let c = slice(text, i, i + 1);
+        if c == "\\" {
+            i = i + 1;
+            let e = slice(text, i, i + 1);
+            if e == "n" { out = out + "\n"; }
+            else { out = out + e; }
+            i = i + 1;
+            continue;
+        }
+        if c == "\"" { break; }
+        out = out + c;
+        i = i + 1;
+    }
+    return out;
+}
+
+fn su_asset_url(text: str, asset: str) -> str {
+    let idx = find(text, asset);
+    if idx < 0 { return ""; }
+    return su_json_field(slice(text, idx, len(text)), "browser_download_url");
+}
+
+#[needs(env)]
+fn su_asset_name() -> str {
+    if host_target_name() == "windows-x86_64" { return "ruc-windows-x86_64.zip"; }
+    return "ruc-linux-x86_64.tar.gz";
+}
+
+fn su_first_hex(text: str) -> str {
+    var out = "";
+    var i = 0;
+    while i < len(text) {
+        let c = slice(text, i, i + 1);
+        if c == " " || c == "\t" || c == "\n" || c == "\r" { break; }
+        out = out + c;
+        i = i + 1;
+    }
+    if len(out) != 64 { return ""; }
+    return lower(out);
+}
+
+#[needs(env, fs, io, ffi "libc")]
+fn cmd_self_update(argv: list) -> unit {
+    var check = false;
+    var base = "";
+    var install_to = "";
+    var i = 1;
+    while i < len(argv) {
+        let a = str(get(argv, i));
+        if a == "--check" { check = true; }
+        else if a == "--base" { i = i + 1; base = str(get(argv, i)); }
+        else if a == "--install-to" { i = i + 1; install_to = str(get(argv, i)); }
+        else {
+            println("error: unknown self-update option `" + a + "`");
+            exit(1);
+        }
+        i = i + 1;
+    }
+    var latest_url = "https://api.github.com/repos/rulang-labs/rulang/releases/latest";
+    if base != "" {
+        var b = base;
+        while ends_with(b, "/") { b = slice(b, 0, len(b) - 1); }
+        latest_url = b + "/latest.json";
+    }
+    let meta_file = su_temp("ruc-self-update-latest.json");
+    if su_run("curl -fsSL -o " + su_quote(meta_file) + " " + su_quote(latest_url)) != 0 {
+        println("error: download failed for `" + latest_url + "`");
+        exit(1);
+    }
+    let meta = read_file(meta_file);
+    let tag = su_json_field(meta, "tag_name");
+    if tag == "" {
+        println("error: release metadata has no `tag_name`");
+        exit(1);
+    }
+    var version = tag;
+    if starts_with(version, "v") { version = slice(version, 1, len(version)); }
+    if check {
+        println("current " + su_version());
+        println("latest " + version);
+        return;
+    }
+    if version == su_version() {
+        println("already up to date (" + version + ")");
+        return;
+    }
+    let asset = su_asset_name();
+    let url = su_asset_url(meta, asset);
+    if url == "" {
+        println("error: release " + tag + " has no asset `" + asset + "` for this platform");
+        exit(1);
+    }
+    let archive = su_temp(asset);
+    if su_run("curl -fsSL -o " + su_quote(archive) + " " + su_quote(url)) != 0 {
+        println("error: download failed for `" + url + "`");
+        exit(1);
+    }
+    let sha_file = su_temp(asset + ".sha256");
+    if su_run("curl -fsSL -o " + su_quote(sha_file) + " " + su_quote(url + ".sha256")) != 0 {
+        println("error: download failed for `" + url + ".sha256`");
+        exit(1);
+    }
+    let expected = su_first_hex(read_file(sha_file));
+    if expected == "" {
+        println("error: release checksum file has no sha256 digest");
+        exit(1);
+    }
+    let sum_file = su_temp("ruc-self-update-sha.txt");
+    su_run("sha256sum " + su_quote(archive) + " > " + su_quote(sum_file));
+    let actual = su_first_hex(read_file(sum_file));
+    if actual != expected {
+        println("error: checksum mismatch for `" + asset + "`: expected " + expected + " but got " + actual + " (binary left untouched)");
+        exit(1);
+    }
+    let dir = su_temp("ruc-self-update-extract");
+    su_run("rm -rf " + su_quote(dir));
+    if su_run("mkdir -p " + su_quote(dir)) != 0 {
+        println("error: failed to create `" + dir + "`");
+        exit(1);
+    }
+    if su_run("tar -xf " + su_quote(archive) + " -C " + su_quote(dir)) != 0 {
+        println("error: failed to extract `" + asset + "`");
+        exit(1);
+    }
+    var inner = asset;
+    if ends_with(inner, ".tar.gz") { inner = slice(inner, 0, len(inner) - 7); }
+    if ends_with(inner, ".zip") { inner = slice(inner, 0, len(inner) - 4); }
+    if host_target_name() == "windows-x86_64" { inner = inner + ".exe"; }
+    let inner_path = dir + "/" + inner;
+    if !std::fs::exists(inner_path) {
+        println("error: archive `" + asset + "` does not contain `" + inner + "`");
+        exit(1);
+    }
+    var target = install_to;
+    if target == "" { target = "ruc"; }
+    let staged = target + ".new";
+    if su_run("cp " + su_quote(inner_path) + " " + su_quote(staged)) != 0 {
+        println("error: failed to write `" + staged + "`");
+        exit(1);
+    }
+    su_run("chmod +x " + su_quote(staged));
+    if su_run("mv " + su_quote(staged) + " " + su_quote(target)) != 0 {
+        println("error: failed to replace `" + target + "`");
+        exit(1);
+    }
+    println("updated to " + version + " -> " + target);
+}
+
+#[needs(env, fs, mmio, net, process, rand, task, time, ffi "libc")]
 fn main() {
     let argv = args();
     if len(argv) > 0 {
@@ -15723,6 +15922,7 @@ fn main() {
         if cmd0 == "vendor" { cmd_vendor(argv); return; }
         if cmd0 == "publish" { cmd_publish(argv); return; }
         if cmd0 == "yank" { cmd_yank(argv); return; }
+        if cmd0 == "self-update" { cmd_self_update(argv); return; }
     }
     let opts = parse_native_args(argv);
     let mode: str = get(opts, "mode");

@@ -5350,6 +5350,73 @@ fn 自升级检查与校验失败不改二进制() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn 原生种子支持self_update子命令() {
+    use std::io::{Read, Write};
+    let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
+    make_executable(&seed);
+    let base = root().join(".ruc").join("test").join("native_self_update");
+    let _ = fs::remove_dir_all(&base);
+    let stage = base.join("stage");
+    fs::create_dir_all(&stage).unwrap();
+    fs::write(stage.join("ruc-linux-x86_64"), b"NEWBIN").unwrap();
+    let archive_path = base.join("ruc-linux-x86_64.tar.gz");
+    let ok = Command::new("tar")
+        .args(["-czf", archive_path.to_str().unwrap(), "-C", stage.to_str().unwrap(), "ruc-linux-x86_64"])
+        .status().unwrap().success();
+    assert!(ok, "tar failed");
+    let archive = fs::read(&archive_path).unwrap();
+    let sha_out = Command::new("sha256sum").arg(&archive_path).output().unwrap();
+    let good_sum = String::from_utf8_lossy(&sha_out.stdout).split_whitespace().next().unwrap().to_string();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let serve = {
+        let archive = archive.clone();
+        let good_sum = good_sum.clone();
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                let Ok((mut stream, _)) = listener.accept() else { continue };
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (status, body): (&str, Vec<u8>) = match path.as_str() {
+                    "/latest.json" => ("200 OK", format!(
+                        "{{\"tag_name\": \"v9.9.9\", \"assets\": [{{\"name\": \"ruc-linux-x86_64.tar.gz\", \"browser_download_url\": \"http://127.0.0.1:{port}/ruc-linux-x86_64.tar.gz\"}}]}}"
+                    ).into_bytes()),
+                    "/ruc-linux-x86_64.tar.gz" => ("200 OK", archive.clone()),
+                    "/ruc-linux-x86_64.tar.gz.sha256" => ("200 OK", format!("{}  ruc-linux-x86_64.tar.gz\n", good_sum).into_bytes()),
+                    _ => ("404 Not Found", b"not found".to_vec()),
+                };
+                let head = format!("HTTP/1.0 {}\r\nContent-Length: {}\r\n\r\n", status, body.len());
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        })
+    };
+    let _ = &serve;
+    let base_url = format!("http://127.0.0.1:{}", port);
+
+    let out = Command::new(&seed).current_dir(root())
+        .args(["self-update", "--check", "--base", &base_url]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "seed self-update --check failed: {}{}", text, String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("current 0.0.1"), "{}", text);
+    assert!(text.contains("latest 9.9.9"), "{}", text);
+
+    let target = base.join("ruc");
+    fs::write(&target, b"OLD").unwrap();
+    let out = Command::new(&seed).current_dir(root())
+        .args(["self-update", "--base", &base_url, "--install-to", target.to_str().unwrap()]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "seed self-update failed: {}{}", text, String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("updated to 9.9.9"), "{}", text);
+    assert_eq!(fs::read(&target).unwrap(), b"NEWBIN");
+}
+
+#[test]
 fn 域名站点与默认注册表() {
     let cname = fs::read_to_string(root().join("site").join("CNAME")).unwrap();
     assert_eq!(cname.trim(), "rulanglabs.com");
