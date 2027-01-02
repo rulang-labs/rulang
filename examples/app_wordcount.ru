@@ -19,8 +19,8 @@ fn wordcount_basic() {
     assert(get(c, "b") == 1);
 }
 
+#[needs(io, json)]
 fn main() {
-    needs { std::io, std::json }
     let c = word_counts("to be or not to be");
     println(json::stringify(c));
 }

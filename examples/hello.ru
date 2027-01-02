@@ -20,8 +20,8 @@ fn fib(n: int) -> int {
     return b;
 }
 
+#[needs(io, rand)]
 fn main() {
-    needs { std::io, std::rand }
     let lucky_number = rand::int(1, 100);
     println("Hello, rulang!");
     println("Fibonacci(20) = " + str(fib(20)) + ", lucky number = " + str(lucky_number));

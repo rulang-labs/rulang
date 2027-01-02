@@ -24,8 +24,8 @@ fn quicksort(arr: list, lo: int, hi: int) -> unit {
     quicksort(arr, i + 1, hi);
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     var array = [9, 3, 7, 1, 8, 2, 5, 4, 6];
     quicksort(array, 0, len(array) - 1);
     println("sorted = " + str(array));

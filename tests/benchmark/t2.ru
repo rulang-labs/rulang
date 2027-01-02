@@ -14,7 +14,7 @@ fn fib(n: int) -> int {
     return a;
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str(fib(10)));
 }

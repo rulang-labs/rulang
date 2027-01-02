@@ -1,6 +1,6 @@
 // Linux 原生哈希与编码示例。
+#[needs(hash, encoding)]
 fn main() {
-    needs { std::hash, std::encoding }
     println(fnv1a("rulang"));
     println(sha256("abc"));
     println(sha256("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));

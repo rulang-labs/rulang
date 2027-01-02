@@ -149,8 +149,8 @@ fn mmu_translate(root: list, addr: int) -> int {
 // ---- 测试 ----
 
 #[test]
+#[needs(io)]
 fn mmu_maps_4k_pages() {
-    needs { std::io }
     let root = mmu_table_new();
     assert(len(root) == 512);
     assert(mmu_lookup(root, 0x40000000) == 0);
@@ -178,8 +178,8 @@ fn mmu_maps_4k_pages() {
 }
 
 #[test]
+#[needs(io)]
 fn mmu_maps_blocks_and_giant_pages() {
-    needs { std::io }
     let root = mmu_table_new();
     // 2 MiB 块：块内任意地址都可翻译，且只需一次查找。
     assert(mmu_map(root, 0x00000000, 0x40000000, 2097152));
@@ -202,7 +202,7 @@ fn mmu_maps_blocks_and_giant_pages() {
     assert(!mmu_map(root, 0x50000000, 0x50000000, 1073741824));
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println("std::kernel::mmu: run `ruc test std/kernel/mmu.ru`");
 }

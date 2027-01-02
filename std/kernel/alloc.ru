@@ -124,8 +124,8 @@ fn heap_reset(state: list) -> bool {
 // ---- 测试 ----
 
 #[test]
+#[needs(io)]
 fn frame_allocator_bitmap() {
-    needs { std::io }
     let bm = frame_init(130);
     assert(len(bm) == 5);
     var i = 0;
@@ -145,8 +145,8 @@ fn frame_allocator_bitmap() {
 }
 
 #[test]
+#[needs(io)]
 fn bump_heap_aligned_alloc() {
-    needs { std::io }
     let state = heap_init(1024);
     assert(heap_used(state) == 0);
     assert(heap_alloc(state, 3) == 0);
@@ -161,7 +161,7 @@ fn bump_heap_aligned_alloc() {
     assert(heap_alloc(state, 1) == -1);
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println("std::kernel::alloc: run `ruc test std/kernel/alloc.ru`");
 }

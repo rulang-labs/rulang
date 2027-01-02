@@ -1,5 +1,5 @@
 // Linux 原生标准输入示例。
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println("received: " + input("enter text: "));
 }

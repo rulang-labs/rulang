@@ -7,13 +7,13 @@ use std::mmio;
 var ticks: int = 0;
 
 #[interrupt]
+#[needs(io, mmio)]
 fn timer_tick() {
-    needs { std::io, std::mmio }
     ticks = ticks + 1;
 }
 
+#[needs(io, mmio)]
 fn main() {
-    needs { std::io, std::mmio }
     println("rulang bare-metal IRQ: waiting for timer interrupts");
     var guard = 0;
     while ticks < 3 && guard < 100000000 {

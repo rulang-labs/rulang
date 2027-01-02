@@ -72,8 +72,8 @@ fn 自托管原生文件与参数() {
     let bc = dir.join("input.rubc");
     let image = dir.join("program.elf");
     fs::write(&source, r#"
+#[needs(io, fs)]
 fn main() {
-    needs { std::io, std::fs }
     let 参数 = args();
     if len(参数) != 2 { return; }
     let 内容 = read_file(参数[0]);
@@ -123,7 +123,7 @@ fn 自托管整数后端支持to_bool() {
     let src = dir.join("input.ru");
     let bc = dir.join("input.rubc");
     let elf = dir.join("out.elf");
-    fs::write(&src, "use std::io;\nfn main() {\n    needs { std::io }\n    println(str(bool(5)));\n    println(str(bool(0)));\n    println(str(bool(true)));\n    println(str(bool(\"\")));\n    println(str(bool(\"x\")));\n}\n").unwrap();
+    fs::write(&src, "use std::io;\n#[needs(io)]\nfn main() {\n    println(str(bool(5)));\n    println(str(bool(0)));\n    println(str(bool(true)));\n    println(str(bool(\"\")));\n    println(str(bool(\"x\")));\n}\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -150,7 +150,7 @@ fn 自托管整数后端支持upper_lower() {
     let src = dir.join("input.ru");
     let bc = dir.join("input.rubc");
     let elf = dir.join("out.elf");
-    fs::write(&src, "use std::io;\nfn main() {\n    needs { std::io }\n    println(upper(\"abC\"));\n    println(lower(\"AbC\"));\n}\n").unwrap();
+    fs::write(&src, "use std::io;\n#[needs(io)]\nfn main() {\n    println(upper(\"abC\"));\n    println(lower(\"AbC\"));\n}\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -177,7 +177,7 @@ fn 自托管整数后端支持i64转换() {
     let src = dir.join("input.ru");
     let bc = dir.join("input.rubc");
     let elf = dir.join("out.elf");
-    fs::write(&src, "use std::io;\nfn main() {\n    needs { std::io }\n    println(str(i64(42)));\n    println(str(std::core::to_i64(7)));\n}\n").unwrap();
+    fs::write(&src, "use std::io;\n#[needs(io)]\nfn main() {\n    println(str(i64(42)));\n    println(str(std::core::to_i64(7)));\n}\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -204,7 +204,7 @@ fn 自托管整数后端支持sha256() {
     let src = dir.join("input.ru");
     let bc = dir.join("input.rubc");
     let elf = dir.join("out.elf");
-    fs::write(&src, "use std::io;\nuse std::hash;\nfn main() {\n    needs { std::io, std::hash }\n    println(sha256(\"\"));\n    println(sha256(\"abc\"));\n    println(hash::sha256(\"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq\"));\n}\n").unwrap();
+    fs::write(&src, "use std::io;\nuse std::hash;\n#[needs(io, hash)]\nfn main() {\n    println(sha256(\"\"));\n    println(sha256(\"abc\"));\n    println(hash::sha256(\"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq\"));\n}\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -234,7 +234,7 @@ fn 自托管整数后端支持宽度转换() {
     let src = dir.join("input.ru");
     let bc = dir.join("input.rubc");
     let elf = dir.join("out.elf");
-    fs::write(&src, "use std::io;\nfn main() {\n    needs { std::io }\n    println(str(i8(-128)));\n    println(str(u8(255)));\n    println(str(i16(32767)));\n    println(str(u16(65535)));\n    println(str(i32(-2147483648)));\n    println(str(u32(4294967295)));\n    println(str(i64(42)));\n}\n").unwrap();
+    fs::write(&src, "use std::io;\n#[needs(io)]\nfn main() {\n    println(str(i8(-128)));\n    println(str(u8(255)));\n    println(str(i16(32767)));\n    println(str(u16(65535)));\n    println(str(i32(-2147483648)));\n    println(str(u32(4294967295)));\n    println(str(i64(42)));\n}\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -262,7 +262,7 @@ fn 自托管整数后端支持安全随机数() {
     let src = dir.join("input.ru");
     let bc = dir.join("input.rubc");
     let elf = dir.join("out.elf");
-    fs::write(&src, "use std::io;\nuse std::rand;\nuse std::bytes;\nfn main() {\n    needs { std::io, std::rand, std::bytes }\n    var i = 0;\n    var ok = true;\n    while i < 32 {\n        let v = rand::int(-5, 5);\n        if v < -5 || v >= 5 { ok = false; }\n        i = i + 1;\n    }\n    println(str(ok));\n    let b = rand::bytes(8);\n    println(str(len(b)));\n    println(str(bytes::get(b, 0) >= 0));\n}\n").unwrap();
+    fs::write(&src, "use std::io;\nuse std::rand;\nuse std::bytes;\n#[needs(io, rand, bytes)]\nfn main() {\n    var i = 0;\n    var ok = true;\n    while i < 32 {\n        let v = rand::int(-5, 5);\n        if v < -5 || v >= 5 { ok = false; }\n        i = i + 1;\n    }\n    println(str(ok));\n    let b = rand::bytes(8);\n    println(str(len(b)));\n    println(str(bytes::get(b, 0) >= 0));\n}\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -292,7 +292,7 @@ fn 自托管整数后端支持list_dir() {
     let bc = dir.join("input.rubc");
     let elf = dir.join("out.elf");
     fs::write(&src, format!(
-        "use std::io;\nuse std::fs;\nfn main() {{\n    needs {{ std::io, std::fs }}\n    let xs = fs::list_dir(\"{}\");\n    var i = 0;\n    while i < len(xs) {{\n        println(xs[i]);\n        i = i + 1;\n    }}\n    println(\"count=\" + str(len(xs)));\n}}\n", target)).unwrap();
+        "use std::io;\nuse std::fs;\n#[needs(io, fs)]\nfn main() {{\n    let xs = fs::list_dir(\"{}\");\n    var i = 0;\n    while i < len(xs) {{\n        println(xs[i]);\n        i = i + 1;\n    }}\n    println(\"count=\" + str(len(xs)));\n}}\n", target)).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ruc")).current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["build", src.to_str().unwrap(), "-o", bc.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -322,8 +322,8 @@ fn 自托管整数后端支持json() {
     let elf = dir.join("out.elf");
     fs::write(&src, r#"use std::io;
 use std::json;
+#[needs(io, json)]
 fn main() {
-    needs { std::io, std::json }
     println(json::stringify(json::parse("[1, 2, 3]")));
     println(json::stringify(json::parse("{\"xs\": [1, 2], \"m\": {\"k\": \"v\"}}")));
     println(json::stringify(json::parse("\"a\\nb\\t\\\"q\\\"\"")));
@@ -360,8 +360,8 @@ fn 自托管整数后端支持动态any容器() {
     let bc = dir.join("input.rubc");
     let elf = dir.join("out.elf");
     fs::write(&src, r#"use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let xs = [];
     push(xs, 1);
     push(xs, "two");
@@ -408,8 +408,8 @@ fn 自托管整数后端支持动态any算术与比较() {
     let bc = dir.join("input.rubc");
     let elf = dir.join("out.elf");
     fs::write(&src, r#"use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let xs = [];
     push(xs, 9);
     push(xs, 4);
@@ -496,8 +496,8 @@ fn text_len(s: any) -> int {
     return 0;
 }
 
+#[needs(io, json)]
 fn main() {
-    needs { std::io, std::json }
     println(str(first(json::parse("[7, 8, 9]"))));
     println(str(bump(json::parse("41"))));
     println(str(bump(json::parse("\"hi\""))));
@@ -548,8 +548,8 @@ fn joined(words: list) -> str {
     return text;
 }
 
+#[needs(io, json)]
 fn main() {
-    needs { std::io, std::json }
     println(str(total(json::parse("[1, 2, 3, 4]"))));
     println(joined(json::parse("[\"a\", \"b\", \"c\"]")));
     println(str(total(json::parse("[]"))));
@@ -608,8 +608,8 @@ fn pair(b: bool) -> any {
     return 5;
 }
 
+#[needs(io, json)]
 fn main() {
-    needs { std::io, std::json }
     println(str(length(json::parse("\"abc\""))));
     println(str(pick(json::parse("{\"k\": 1}"))));
     println(str(first_of(true)[0]));
@@ -648,8 +648,8 @@ fn 自托管整数后端支持容器显示与多参输出() {
     let bc = dir.join("input.rubc");
     let elf = dir.join("out.elf");
     fs::write(&src, r#"use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str([9, 3, 7]));
     let t = {"乙": 2, "甲": 1};
     println(str(t));
@@ -724,8 +724,8 @@ fn tuple_record(b: bool) -> any {
     return 5;
 }
 
+#[needs(io, bytes, json)]
 fn main() {
-    needs { std::io, std::bytes, std::json }
     let v = nums(true);
     println(str(len(v)) + ":" + str(v[0]) + ":" + str(v[1]));
     let t = table(true);
@@ -783,8 +783,8 @@ fn 自托管整数后端支持网络() {
     let elf = dir.join("out.elf");
     fs::write(&src, format!(r#"use std::io;
 use std::net;
+#[needs(io, net)]
 fn main() {{
-    needs {{ std::io, std::net }}
     println(net::http_get("http://127.0.0.1:{}/x"));
     println(net::http_post("http://127.0.0.1:{}/y", "data"));
     println(net::tcp_connect("127.0.0.1", {}, "ping"));
@@ -825,8 +825,8 @@ use std::net;
 fn serve_handler(req: str) -> str {{
     return "echo:" + req;
 }}
+#[needs(io, net)]
 fn main() {{
-    needs {{ std::io, std::net }}
     let n = net::tcp_serve({}, "serve_handler", 1);
     println("served=" + str(n));
 }}
@@ -848,8 +848,8 @@ fn main() {{
     let client_elf = dir.join("client.elf");
     fs::write(&client_src, format!(r#"use std::io;
 use std::net;
+#[needs(io, net)]
 fn main() {{
-    needs {{ std::io, std::net }}
     println(net::tcp_connect("127.0.0.1", {}, "hi\n"));
 }}
 "#, port)).unwrap();
@@ -904,8 +904,8 @@ fn fib(n: int) -> int {
     }
     return b;
 }
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str(fib(10)));
     let xs = [3, 1, 2];
     var sum = 0;
@@ -945,8 +945,8 @@ fn 原生编译器内嵌解释器容器与option支持() {
     fs::create_dir_all(&dir).unwrap();
     let src = dir.join("input.ru");
     fs::write(&src, r#"use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let m = {"a": 1, "b": 2};
     println(str(m["a"]));
     println(str(len(m)));
@@ -985,8 +985,8 @@ fn pick(xs: list) -> option {
     let v = o?;
     return option::some(v);
 }
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str(option::unwrap(pick([7]))));
 }
 "#).unwrap();
@@ -1007,8 +1007,8 @@ fn 原生种子解释器容器显示与VM一致() {
     fs::create_dir_all(&dir).unwrap();
     let src = dir.join("input.ru");
     fs::write(&src, r#"use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str([1, 2]));
     println(str([true, false]));
     let m = {"a": 1, "b": 2};
@@ -1177,8 +1177,8 @@ fn 原生种子解释器内建覆盖与VM一致() {
 use std::json;
 use std::env;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(trim("  hi  "));
     println(upper("abc"));
     println(lower("ABC"));
@@ -1235,8 +1235,8 @@ fn square(x: int) -> int {
     return x * x;
 }
 
+#[needs(io, fs, task)]
 fn main() {
-    needs { std::io, std::fs, std::task }
     let path = ".ruc/self_fs_task/tmp.txt";
     write_file(path, "hello");
     append_file(path, "-world");
@@ -1301,8 +1301,8 @@ fn 原生种子解释器net内建与VM一致() {
     fs::write(&src, format!(r#"use std::io;
 use std::net;
 
+#[needs(io, net)]
 fn main() {{
-    needs {{ std::io, std::net }}
     println(net::tcp_connect("127.0.0.1", {}, "ping\n"));
     println(net::http_get("http://127.0.0.1:{}/hello"));
     println(net::http_post("http://127.0.0.1:{}/data", "body"));
@@ -1332,8 +1332,8 @@ fn 原生种子解释器atomic与定宽转换与VM一致() {
     fs::write(&src, r#"use std::io;
 use std::atomic;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let a = atomic::new(10);
     println(str(atomic::load(a)));
     atomic::store(a, 20);
@@ -1374,8 +1374,8 @@ fn 自托管整数后端支持option与result() {
 use std::option;
 use std::result;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let a = option::some(42);
     let b = option::none();
     println(str(option::is_some(a)));
@@ -1431,8 +1431,8 @@ fn producer(ch: int, n: int) -> int {
     return n;
 }
 
+#[needs(io, task)]
 fn main() {
-    needs { std::io, std::task }
     let t = task::spawn("square", [7]);
     println(str(task::join(t)));
     let ch = task::chan();
@@ -1485,8 +1485,8 @@ extern "C" {
     fn atoi(s: str) -> int;
 }
 
+#[needs(io, ffi "libc")]
 fn main() {
-    needs { std::io, ffi "libc" }
     unsafe {
         println(str(strlen("hello")));
         println(str(atoi("42")));
@@ -1531,8 +1531,8 @@ fn labeled(x: int) -> str {
     return "n=" + str(x);
 }
 
+#[needs(io, task)]
 fn main() {
-    needs { std::io, std::task }
     let t = task::spawn("square", [7]);
     println(str(task::join(t)));
     let ch = task::chan();
@@ -1574,8 +1574,7 @@ fn nap(x: int) -> int {
     return x;
 }
 
-fn main() {
-    needs { std::io, std::task, std::time }
+#[needs(io, task, time)] fn main() {
     let start = time::now_ms();
     let a = task::spawn("nap", [1]);
     let b = task::spawn("nap", [2]);

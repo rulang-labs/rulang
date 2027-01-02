@@ -1,8 +1,8 @@
 // 基准 t5：map 统计词频（按键有序输出）
 use std::io;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let m = {};
     for w in split("a b a", " ") {
         if has(m, w) {

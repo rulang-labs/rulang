@@ -1,6 +1,6 @@
 // Linux 原生文件操作示例，参数依次为输入文件和输出文件。
+#[needs(io, fs)]
 fn main() {
-    needs { std::io, std::fs }
     let argument = args();
     if len(argument) != 2 {
         println("provide an input file and an output file");

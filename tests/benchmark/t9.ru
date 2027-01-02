@@ -2,13 +2,13 @@
 use std::io;
 use std::task;
 
+#[needs(task)]
 fn worker(n: int) -> int {
-    needs { std::task }
     return n * 2;
 }
 
+#[needs(io, task)]
 fn main() {
-    needs { std::io, std::task }
     let t = task::spawn("worker", [21]);
     println(str(task::join(t)));
 }

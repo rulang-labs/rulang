@@ -8,8 +8,8 @@ var done_a: int = 0;
 var done_b: int = 0;
 
 #[task]
+#[needs(io, mmio)]
 fn task_a() {
-    needs { std::io, std::mmio }
     var i = 0;
     while i < 2000000 {
         i = i + 1;
@@ -21,8 +21,8 @@ fn task_a() {
 }
 
 #[task]
+#[needs(io, mmio)]
 fn task_b() {
-    needs { std::io, std::mmio }
     var i = 0;
     while i < 2000000 {
         i = i + 1;
@@ -33,8 +33,8 @@ fn task_b() {
     }
 }
 
+#[needs(io, mmio)]
 fn main() {
-    needs { std::io, std::mmio }
     println("rulang bare-metal preemptive tasks: starting");
     var guard = 0;
     while (done_a == 0 || done_b == 0) && guard < 2000000000 {

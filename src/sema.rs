@@ -291,7 +291,7 @@ fn walk_expr(prog: &Program, id: u32, externs: &HashSet<String>, uses: &HashSet<
                 } else if !effects.iter().any(|e| e.starts_with("ffi:")) {
                     diags.push(Diag {
                         line, col,
-                        message: format!("FFI call `{}` requires a `needs {{ ffi \"lib\" }}` capability", callee),
+                        message: format!("FFI call `{}` requires a `#[needs(ffi \"lib\")]` capability", callee),
                     });
                 }
             }

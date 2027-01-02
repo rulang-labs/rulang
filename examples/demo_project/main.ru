@@ -11,8 +11,8 @@ fn greet_works() {
     assert(greet("rulang") == "Hello, rulang!");
 }
 
+#[needs(io, json)]
 fn main() {
-    needs { std::io, std::json }
     println(greet("rulang"));
     println(json::stringify({"answer": 42}));
 }

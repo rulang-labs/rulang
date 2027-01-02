@@ -15,7 +15,7 @@ fn test_fixed_width_conversions() {
     assert::eq(i8(-100), -100);
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str(add_u32(20, 22)));
 }

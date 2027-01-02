@@ -6,12 +6,12 @@ use std::mmio;
 let TICKS: int = 0x43F0F000;
 
 #[interrupt]
+#[needs(io, mmio)]
 fn tick_isr() {
-    needs { std::io, std::mmio }
 }
 
+#[needs(io, mmio)]
 fn main() {
-    needs { std::io, std::mmio }
     println("rulang bare-metal ticks: waiting for 5 ticks");
     var guard = 0;
     while mmio::read32(TICKS) < 5 && guard < 100000000 {

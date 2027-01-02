@@ -9,8 +9,8 @@ fn uart_put(byte: int) -> unit {
     }
 }
 
+#[needs(io, mmio)]
 fn main() {
-    needs { std::io, std::mmio }
     uart_put(79);
     uart_put(75);
     uart_put(10);

@@ -7036,8 +7036,8 @@ fn compile_program(program: map) -> bytes {
     return wrap_elf_image(code);
 }
 
+#[needs(io, fs)]
 fn main() {
-    needs { std::io, std::fs }
     let params = args();
     if len(params) != 2 {
         println("usage: native compiler <input.rubc> <output.elf>");

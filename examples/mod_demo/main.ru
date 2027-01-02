@@ -21,8 +21,8 @@ fn module_calls_work() {
     assert(fact(5) == 120);
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(describe(5));
     println(str(calc::factorial(4)));
 }

@@ -2,8 +2,8 @@
 use std::io;
 use std::json;
 
+#[needs(io, json)]
 fn main() {
-    needs { std::io, std::json }
     let v = json::parse("[1, 2, 3]");
     println(str(len(v)) + " " + json::stringify(v));
 }

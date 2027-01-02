@@ -71,8 +71,8 @@ fn sched_finish(state: list, id: int) -> bool {
 // ---- 测试 ----
 
 #[test]
+#[needs(io)]
 fn sched_round_robin_and_finish() {
-    needs { std::io }
     let s = sched_init();
     let a = sched_spawn(s);
     let b = sched_spawn(s);
@@ -100,8 +100,8 @@ fn sched_round_robin_and_finish() {
 }
 
 #[test]
+#[needs(io)]
 fn sched_empty_and_single() {
-    needs { std::io }
     let s = sched_init();
     assert(sched_ready(s) == 0);
     assert(sched_pick(s) == -1);
@@ -112,7 +112,7 @@ fn sched_empty_and_single() {
     assert(sched_pick(s) == -1);
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println("std::kernel::sched: run `ruc test std/kernel/sched.ru`");
 }

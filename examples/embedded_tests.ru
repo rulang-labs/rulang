@@ -4,22 +4,22 @@
 use std::io;
 
 #[test]
+#[needs(io)]
 fn arithmetic() {
-    needs { std::io }
     assert(1 + 1 == 2);
     assert(6 * 7 == 42);
 }
 
 #[test]
+#[needs(io)]
 fn strings() {
-    needs { std::io }
     assert(len("rulang") == 6);
     assert("a" + "b" == "ab");
 }
 
 #[test]
+#[needs(io)]
 fn recursion() {
-    needs { std::io }
     assert(fib(10) == 55);
 }
 
@@ -28,7 +28,7 @@ fn fib(n: int) -> int {
     return fib(n - 1) + fib(n - 2);
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println("rulang bare-metal tests: main is only a placeholder");
 }

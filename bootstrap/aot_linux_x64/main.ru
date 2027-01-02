@@ -46,8 +46,8 @@ fn wrap_image(code: bytes) -> bytes {
     return out;
 }
 
+#[needs(io, fs)]
 fn main() {
-    needs { std::io, std::fs }
     let args = args();
     if len(args) != 2 {
         println("usage: ELF packager <machine-code-file> <output-file>");

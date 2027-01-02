@@ -20,8 +20,8 @@ fn sum_to(n: int) -> int {
     return total;
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(add(3, 4));
     println(mul(6, 7));
     println(sum_to(10));

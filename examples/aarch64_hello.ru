@@ -2,7 +2,7 @@
 // 当前子集支持字符串字面量的 println/print。
 use std::io;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println("Hello from rulang aarch64 backend!");
 }

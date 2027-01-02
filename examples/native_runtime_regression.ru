@@ -9,8 +9,8 @@ fn recursive_label(depth: int) -> str {
     return recursive_label(depth - 1);
 }
 
+#[needs(io, time)]
 fn main() {
-    needs { std::io, std::time }
     println(recursive_label(8));
     println(int("+42"));
     println(int("-9223372036854775808"));

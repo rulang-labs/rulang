@@ -1,6 +1,6 @@
 // 验证原生数学基础函数及有符号边界。
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(std::math::abs(-42));
     println(std::math::min(-9, 4));
     println(std::math::max(-9, 4));

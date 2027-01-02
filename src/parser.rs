@@ -73,8 +73,30 @@ impl<'a> Parser<'a> {
             let mut is_interrupt = false;
             let mut is_task = false;
             let mut is_export = false;
-            if self.at(TokKind::Attr) {
+            let mut effects: Vec<String> = Vec::new();
+            while self.at(TokKind::Attr) {
                 let attr = self.bump().lexeme.clone();
+                if let Some(rest) = attr.strip_prefix("needs") {
+                    let rest = rest.trim();
+                    if !rest.starts_with('(') || !rest.ends_with(')') {
+                        return Err(self.err(format!(
+                            "`needs` attribute needs a capability list: `#[needs(io, fs)]`; got `#[{}]`", attr)));
+                    }
+                    let body = &rest[1..rest.len() - 1];
+                    for part in body.split(',') {
+                        let p = part.trim();
+                        if p.is_empty() { continue; }
+                        if let Some(f) = p.strip_prefix("ffi ") {
+                            let lib = f.trim().trim_matches('"');
+                            effects.push(format!("ffi:{}", lib));
+                        } else if p.contains("::") {
+                            effects.push(p.to_string());
+                        } else {
+                            effects.push(format!("std::{}", p));
+                        }
+                    }
+                    continue;
+                }
                 if attr == "repr(C)" {
                     // FFI 布局属性：语法接受，当前没有 struct 类型故无需附加语义
                 } else if attr == "interrupt" {
@@ -87,7 +109,7 @@ impl<'a> Parser<'a> {
                     // 闭源库导出属性（P6-4）：该函数进入 .rui 接口契约
                     is_export = true;
                 } else if attr != "test" {
-                    return Err(self.err(format!("attribute `#[{}]` is not supported; only `#[test]`, `#[repr(C)]`, `#[interrupt]`, `#[task]` and `#[export]` are supported", attr)));
+                    return Err(self.err(format!("attribute `#[{}]` is not supported; only `#[test]`, `#[needs(...)]`, `#[repr(C)]`, `#[interrupt]`, `#[task]` and `#[export]` are supported", attr)));
                 } else {
                     is_test = true;
                 }
@@ -111,7 +133,7 @@ impl<'a> Parser<'a> {
                     self.prog.top.push(id);
                 }
                 TokKind::Fn => {
-                    let id = self.parse_fn(is_test, is_interrupt, is_task, is_export)?;
+                    let id = self.parse_fn(is_test, is_interrupt, is_task, is_export, effects)?;
                     self.prog.top.push(id);
                 }
                 TokKind::Let | TokKind::Var => {
@@ -219,7 +241,7 @@ impl<'a> Parser<'a> {
         Ok(self.node(Node::Let { name, ty, init, mutable }, line, col))
     }
 
-    fn parse_fn(&mut self, is_test: bool, is_interrupt: bool, is_task: bool, is_export: bool) -> Result<NodeId, ParseError> {
+    fn parse_fn(&mut self, is_test: bool, is_interrupt: bool, is_task: bool, is_export: bool, effects: Vec<String>) -> Result<NodeId, ParseError> {
         let tok = self.expect(TokKind::Fn, "`fn`")?;
         let (line, col) = (tok.line, tok.col);
         // P9-2：模块函数在展开后会带命名空间前缀（如 `std::collections::sort`），所以函数名允许 `::`。
@@ -251,34 +273,11 @@ impl<'a> Parser<'a> {
         };
         self.expect(TokKind::LBrace, "`{`")?;
         let mut body = Vec::new();
-        let mut effects = Vec::new();
         while !self.at(TokKind::RBrace) && !self.at(TokKind::Eof) {
             if self.at(TokKind::Needs) {
-                self.bump();
-                self.expect(TokKind::LBrace, "`{`")?;
-                while !self.at(TokKind::RBrace) {
-                    if self.at(TokKind::Ident) && self.peek().lexeme == "ffi"
-                        && self.tokens.get(self.pos + 1).map(|t| t.kind == TokKind::Str).unwrap_or(false)
-                    {
-                        self.bump();
-                        let lib = self.bump().lexeme.clone();
-                        effects.push(format!("ffi:{}", lib));
-                    } else {
-                        effects.push(self.parse_path_name()?);
-                    }
-                    if self.at(TokKind::Comma) {
-                        self.bump();
-                    } else {
-                        break;
-                    }
-                }
-                self.expect(TokKind::RBrace, "`}`")?;
-                if self.at(TokKind::Semi) {
-                    self.bump();
-                }
-            } else {
-                body.push(self.parse_stmt()?);
+                return Err(self.err("`needs` is an attribute now: write `#[needs(io, fs)]` above the function".to_string()));
             }
+            body.push(self.parse_stmt()?);
         }
         self.expect(TokKind::RBrace, "`}`")?;
         Ok(self.node(

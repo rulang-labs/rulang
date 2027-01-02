@@ -21,8 +21,8 @@ fn sum_to(n: int) -> int {
     return s;
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println("fib(20) = " + str(fib(20)));
     println("sum_to(100000) = " + str(sum_to(100000)));
     println("negative = " + str(-12345));

@@ -8,8 +8,8 @@ fn square(x: int) -> int {
     return x * x;
 }
 
+#[needs(io, task, time)]
 fn main() {
-    needs { std::io, std::task, std::time }
     let start = time::now_ms();
     let t1 = task::spawn("square", [11]);
     let t2 = task::spawn("square", [22]);

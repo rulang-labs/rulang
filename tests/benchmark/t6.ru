@@ -11,7 +11,7 @@ fn pick(xs: list) -> option {
     return option::some(v);
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str(option::unwrap(pick([7]))));
 }

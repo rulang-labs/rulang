@@ -211,9 +211,9 @@ fn normalize_name(name: str) -> str {
     return name;
 }
 
+#[needs(io, fs, rand, testing, time, env, net, json, encoding, hash, bytes, math, str, assert)]
 fn call_builtin(original_name: str, args: list, program_args: list) -> any {
     let name = normalize_name(original_name);
-    needs { std::io, std::fs, std::rand, std::testing, std::time, std::env, std::net, std::json, std::encoding, std::hash, std::bytes, std::math, std::str, std::assert }
     if name == "std::io::args" { return program_args; }
     if name == "std::io::println" { println(join(args, " ")); return unit_value(); }
     if name == "std::io::print" && len(args) == 1 { return std::io::print(get(args, 0)); }
@@ -420,8 +420,8 @@ fn collect_child_task(scheduler: map, current: int) -> unit {
     }
 }
 
+#[needs(time)]
 fn step_instruction(program: map, scheduler: map, id: int) -> bool {
-    needs { std::time }
     let tasks = get(get(scheduler, "tasks"), id);
     let stack = get(tasks, "stack");
     let frames = get(tasks, "frames");
@@ -555,8 +555,8 @@ fn step_instruction(program: map, scheduler: map, id: int) -> bool {
 }
 
 // 每轮给可运行任务一段执行时间，阻塞时立即切换。
+#[needs(time)]
 fn run_function(program: map, id: int, globals: map, program_args: list) -> any {
-    needs { std::time }
     let tasks = [create_task(program, id, [], globals, program_args, -1)];
     let scheduler = {"tasks": tasks, "channels": []};
     while get(get(tasks, 0), "state") != 2 {
@@ -594,8 +594,8 @@ fn run_function(program: map, id: int, globals: map, program_args: list) -> any 
     return get(get(tasks, 0), "result");
 }
 
+#[needs(io, fs)]
 fn main() {
-    needs { std::io, std::fs }
     let args = args();
     if len(args) == 0 { println("usage: VM <file.rubc> [program args...]"); exit(1); }
     let program = decode_bytecode(std::fs::read_bytes(get(args, 0)));

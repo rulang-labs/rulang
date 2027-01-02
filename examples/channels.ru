@@ -4,8 +4,8 @@ use std::io;
 use std::task;
 
 /// 生产者：把 1..=n 的平方逐个发送到通道，返回发送个数
+#[needs(task)]
 fn producer(ch: int, n: int) -> int {
-    needs { std::task }
     var i = 1;
     while i <= n {
         task::send(ch, i * i);
@@ -14,8 +14,8 @@ fn producer(ch: int, n: int) -> int {
     return n;
 }
 
+#[needs(io, task)]
 fn main() {
-    needs { std::io, std::task }
     let ch = task::chan();
     let t = task::spawn("producer", [ch, 5]);
     var total_count = 0;

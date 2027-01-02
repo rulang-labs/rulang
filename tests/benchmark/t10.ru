@@ -2,8 +2,8 @@
 use std::io;
 use std::fs;
 
+#[needs(io, fs)]
 fn main() {
-    needs { std::io, std::fs }
     let p = ".ruc/test/bench_t10.txt";
     fs::write_file(p, "ok");
     println(fs::read_file(p));

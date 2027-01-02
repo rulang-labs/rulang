@@ -1517,7 +1517,7 @@ fn compile_stmt(st: map) -> unit {
         bump(st);
         compile_var_decl(st, true, false, at);
     } else if k == 1 && t == "needs" {
-        skip_needs(st);
+        fail_at(st, get(st, "pos"), "`needs` is an attribute now: write #[needs(io, fs)] above the function");
     } else if k == 1 && t == "if" {
         bump(st);
         let cond_at = get(st, "pos");
@@ -1771,78 +1771,6 @@ fn compile_stmt(st: map) -> unit {
 
 // ─────────────────────────── 函数与顶层 ───────────────────────────
 
-// 预扫描函数体内的 needs 声明：副作用名必须在函数体常量之前入池
-fn scan_needs(st: map) -> list {
-    let toks = get(st, "toks");
-    let out = [];
-    var q = get(st, "pos");
-    var depth = 1;
-    while q < len(toks) && depth > 0 {
-        let tk = get(toks, q);
-        let k = get(tk, "k");
-        let t = get(tk, "t");
-        if k == 27 {
-            depth = depth + 1;
-            q = q + 1;
-        } else if k == 28 {
-            depth = depth - 1;
-            q = q + 1;
-        } else if depth == 1 && k == 1 && t == "needs" {
-            q = q + 1;
-            if q < len(toks) && get(get(toks, q), "k") == 27 { q = q + 1; }
-            while q < len(toks) && get(get(toks, q), "k") != 28 {
-                let kk = get(get(toks, q), "k");
-                let tt = get(get(toks, q), "t");
-                if kk == 1 && tt == "ffi" && q + 1 < len(toks) && get(get(toks, q + 1), "k") == 3 {
-                    let lib = get(get(toks, q + 1), "t");
-                    push(out, "ffi:" + str(lib));
-                    q = q + 2;
-                } else {
-                    var full = tt;
-                    q = q + 1;
-                    while q < len(toks) && get(get(toks, q), "k") == 34 {
-                        q = q + 1;
-                        full = full + "::" + get(get(toks, q), "t");
-                        q = q + 1;
-                    }
-                    push(out, str(full));
-                }
-                if q < len(toks) && get(get(toks, q), "k") == 31 {
-                    q = q + 1;
-                } else {
-                    break;
-                }
-            }
-            if q < len(toks) && get(get(toks, q), "k") == 28 { q = q + 1; }
-            if q < len(toks) && get(get(toks, q), "k") == 32 { q = q + 1; }
-        } else {
-            q = q + 1;
-        }
-    }
-    return out;
-}
-
-fn skip_needs(st: map) -> unit {
-    expect_kw(st, "needs");
-    expect_op(st, "{");
-    while !at_op(st, "}") {
-        if at_kw(st, "ffi") {
-            let toks = get(st, "toks");
-            if get(st, "pos") + 1 < len(toks) && get(get(toks, get(st, "pos") + 1), "k") == 3 {
-                bump(st);
-                bump(st);
-            } else {
-                parse_path_name(st);
-            }
-        } else {
-            parse_path_name(st);
-        }
-        if at_op(st, ",") { bump(st); } else { break; }
-    }
-    expect_op(st, "}");
-    if at_op(st, ";") { bump(st); }
-}
-
 fn parse_fn_name(st: map) -> str {
     var name = expect_ident_as(st, "function name");
     while at_op(st, "::") {
@@ -1852,7 +1780,7 @@ fn parse_fn_name(st: map) -> str {
     return name;
 }
 
-fn compile_fn(st: map) -> unit {
+fn compile_fn(st: map, effects: list) -> unit {
     let at = get(st, "pos");
     if at_kw(st, "pub") { bump(st); }
     expect_kw(st, "fn");
@@ -1886,7 +1814,6 @@ fn compile_fn(st: map) -> unit {
     }
     set(st, "cur_ret", ret_ty);
     expect_op(st, "{");
-    let effects = scan_needs(st);
     var ei = 0;
     while ei < len(effects) {
         intern_str(st, get(effects, ei));
@@ -1894,10 +1821,9 @@ fn compile_fn(st: map) -> unit {
     }
     while !at_op(st, "}") && kind(st) != 99 {
         if at_kw(st, "needs") {
-            skip_needs(st);
-        } else {
-            compile_stmt(st);
+            fail_at(st, get(st, "pos"), "`needs` is an attribute now: write #[needs(io, fs)] above the function");
         }
+        compile_stmt(st);
     }
     expect_op(st, "}");
     if ret_ty != "" && ret_ty != "unit" && !get(st, "has_return") {
@@ -1917,12 +1843,37 @@ fn compile_fn(st: map) -> unit {
 }
 
 // 顶层预扫描：把源码切分为 use / global / fn 三类顶层项（保持源码顺序）
+fn parse_needs_attr(t: str) -> list {
+    let out = [];
+    let lp = find(t, "(");
+    let rp = find(t, ")");
+    if lp < 0 || rp < 0 || rp < lp { return out; }
+    let inner = slice(t, lp + 1, rp);
+    let parts = split(inner, ",");
+    var i = 0;
+    while i < len(parts) {
+        let p = trim(str(get(parts, i)));
+        i = i + 1;
+        if p == "" { continue; }
+        if starts_with(p, "ffi ") {
+            let lib = replace(trim(slice(p, 4, len(p))), "\"", "");
+            push(out, "ffi:" + lib);
+        } else if contains(p, "::") {
+            push(out, p);
+        } else {
+            push(out, "std::" + p);
+        }
+    }
+    return out;
+}
+
 fn scan_top_items(st: map) -> list {
     let toks = get(st, "toks");
     let out = [];
     var q = 0;
     var pending_test = false;
     var pending_attr = "";
+    var pending_effects = [];
     while q < len(toks) {
         let tk = get(toks, q);
         let k = get(tk, "k");
@@ -1932,11 +1883,18 @@ fn scan_top_items(st: map) -> list {
         } else if k == 32 {
             q = q + 1;
         } else if k == 4 {
-            if t != "test" && t != "repr(C)" && t != "interrupt" && t != "task" && t != "export" { fail_at(st, q, "attribute `#[" + t + "]` is not supported; only `#[test]`, `#[repr(C)]`, `#[interrupt]`, `#[task]` and `#[export]` are supported"); }
-            pending_attr = t;
-            pending_test = true;
-            if t == "repr(C)" || t == "interrupt" || t == "task" || t == "export" { pending_test = false; }
-            q = q + 1;
+            if starts_with(t, "needs(") {
+                let ne = parse_needs_attr(t);
+                var ni = 0;
+                while ni < len(ne) { push(pending_effects, get(ne, ni)); ni = ni + 1; }
+                q = q + 1;
+            } else {
+                if t != "test" && t != "repr(C)" && t != "interrupt" && t != "task" && t != "export" { fail_at(st, q, "attribute `#[" + t + "]` is not supported; only `#[test]`, `#[needs(...)]`, `#[repr(C)]`, `#[interrupt]`, `#[task]` and `#[export]` are supported"); }
+                pending_attr = t;
+                pending_test = true;
+                if t == "repr(C)" || t == "interrupt" || t == "task" || t == "export" { pending_test = false; }
+                q = q + 1;
+            }
         } else if k == 1 && t == "use" {
             let start = q;
             q = q + 1;
@@ -1987,9 +1945,10 @@ fn scan_top_items(st: map) -> list {
                     q = q + 1;
                 }
             }
-            push(out, {"kind": "fn", "pos": start, "is_test": pending_test, "attr": pending_attr, "name": fname});
+            push(out, {"kind": "fn", "pos": start, "is_test": pending_test, "attr": pending_attr, "name": fname, "effects": join(pending_effects, "|")});
             pending_test = false;
             pending_attr = "";
+            pending_effects = [];
         } else {
             set(st, "pos", q);
             fail_at(st, q, "only `use`, `fn`, `let`, and `var` are allowed at top level; found " + token_desc(st));
@@ -2057,7 +2016,9 @@ fn collect_symbols(st: map, items: list) -> unit {
                 add_diag(st, at, "function `" + name + "` is already defined");
             }
             expect_op(st, "{");
-            let effs = scan_needs(st);
+            let effs_s = str(get(it, "effects"));
+            var effs = [];
+            if effs_s != "" { effs = split(effs_s, "|"); }
             var ei = 0;
             while ei < len(effs) {
                 let eff = get(effs, ei);
@@ -2140,7 +2101,10 @@ fn compile_program(st: map) -> unit {
         let it = get(items, i);
         if get(it, "kind") == "fn" {
             set(st, "pos", get(it, "pos"));
-            compile_fn(st);
+            let ce_s = str(get(it, "effects"));
+            var ce = [];
+            if ce_s != "" { ce = split(ce_s, "|"); }
+            compile_fn(st, ce);
             // 与 Stage 0 一致：`#[interrupt]` / `#[task]` 函数编译后追加标记常量
             let attr = get(it, "attr");
             if attr == "interrupt" {
@@ -2411,8 +2375,8 @@ fn file_stem_of(path: str) -> str {
     return base;
 }
 
+#[needs(io, fs, hash)]
 fn build_interface(st: map, in_path: str, out_path: str) -> unit {
-    needs { std::io, std::fs, std::hash }
     let items = scan_top_items(st);
     let funcs = get(st, "sema_funcs");
     var sig_text = "";
@@ -2536,8 +2500,8 @@ fn serialize_bytecode(st: map) -> bytes {
 }
 
 // 编译目录下所有 .ru 文件并统计产物字节数与耗时（不递归子目录）。
+#[needs(io, fs, time)]
 fn bench_directory(dir: str) -> unit {
-    needs { std::io, std::fs, std::time }
     let entries = std::fs::list_dir(dir);
     let files = [];
     var i = 0;
@@ -3383,14 +3347,14 @@ fn decode_bytecode(data: bytes) -> map {
 
 // ─────────────────────────── 程序入口 ───────────────────────────
 
+#[needs(io, fs)]
 fn create_project(name: str) -> unit {
-    needs { std::io, std::fs }
     if std::fs::exists(name) {
         println("error: project directory already exists: " + name);
         exit(1);
     }
     std::fs::mkdir(name);
-    let main_src = "use std::io;\n\nfn main() {\n    needs { std::io }\n    println(\"Hello, rulang!\");\n    println(\"1 + 2 = \" + str(1 + 2));\n}\n";
+    let main_src = "use std::io;\n\n#[needs(io)]\nfn main() {\n    println(\"Hello, rulang!\");\n    println(\"1 + 2 = \" + str(1 + 2));\n}\n";
     write_file(name + "/main.ru", main_src);
     let toml = "[package]\nname = \"" + name + "\"\nversion = \"0.1.0\"\nedition = \"ru0.1\"\nentry = \"main.ru\"\n";
     write_file(name + "/ru.toml", toml);
@@ -3398,8 +3362,8 @@ fn create_project(name: str) -> unit {
 }
 
 // 运行单个 .ru 文件或目录内所有 #[test] 函数（内嵌字节码解释器）。
+#[needs(io, fs)]
 fn run_tests(path: str) -> unit {
-    needs { std::io, std::fs }
     let files = [];
     if ends_with(path, ".ru") {
         push(files, path);
@@ -3908,8 +3872,8 @@ fn em_expand(entry: str, src: str) -> str {
     return em_expand_prefixed(entry, src, "");
 }
 
+#[needs(io, fs, time)]
 fn main() {
-    needs { std::io, std::fs, std::time }
     let argv = args();
     if len(argv) == 0 {
         println("usage: stage1 <build|check|ir|new|self-host|bench|run|run-bc|test> <file.ru> ...");

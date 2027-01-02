@@ -71,8 +71,8 @@ fn slab_class_for(n: int) -> int {
 // ---- 测试 ----
 
 #[test]
+#[needs(io)]
 fn slab_alloc_free_cycle() {
-    needs { std::io }
     let s = slab_init(32, 4);
     assert(slab_used(s) == 0);
     // 空闲表按栈弹出：先拿到 3 号块。
@@ -96,8 +96,8 @@ fn slab_alloc_free_cycle() {
 }
 
 #[test]
+#[needs(io)]
 fn slab_size_classes() {
-    needs { std::io }
     assert(slab_class_for(1) == 16);
     assert(slab_class_for(16) == 16);
     assert(slab_class_for(17) == 32);
@@ -111,7 +111,7 @@ fn slab_size_classes() {
     assert(slab_alloc(small) == -1);
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println("std::kernel::slab: run `ruc test std/kernel/slab.ru`");
 }

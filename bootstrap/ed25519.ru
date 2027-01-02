@@ -934,8 +934,8 @@ fn sig_field(text: str, key: str) -> str {
     return "";
 }
 
+#[needs(io, fs, rand)]
 fn cmd_keygen(argv: list) -> unit {
-    needs { std::io, std::fs, std::rand }
     var email = "";
     var out = "";
     var i = 1;
@@ -967,8 +967,8 @@ fn cmd_keygen(argv: list) -> unit {
     println("public_key " + hex_of(pk));
 }
 
+#[needs(io, fs)]
 fn cmd_sign(argv: list) -> unit {
-    needs { std::io, std::fs }
     let paths = [];
     var keypath = "";
     var out = "";
@@ -1036,8 +1036,8 @@ fn cmd_sign(argv: list) -> unit {
     println("signed " + str(len(paths)) + " file(s) -> " + out);
 }
 
+#[needs(io, fs)]
 fn cmd_verify(argv: list) -> unit {
-    needs { std::io, std::fs }
     let paths = [];
     var sigpath = "";
     var expected = "";

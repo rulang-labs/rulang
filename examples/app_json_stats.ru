@@ -14,8 +14,8 @@ fn json_total() {
     assert(total(xs) == 10);
 }
 
+#[needs(io, json)]
 fn main() {
-    needs { std::io, std::json }
     let xs = json::parse("[1, 2, 3, 4]");
     println("sum = " + str(total(xs)));
 }

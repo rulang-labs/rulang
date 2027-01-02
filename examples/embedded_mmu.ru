@@ -4,8 +4,8 @@
 use std::io;
 use std::mmio;
 
+#[needs(io, mmio)]
 fn main() {
-    needs { std::io, std::mmio }
     let identity0 = mmio::read32(0x40000000);
     let alias0 = mmio::read32(0x80000000);
     let identity1 = mmio::read32(0x40000004);

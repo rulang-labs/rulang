@@ -7,8 +7,8 @@ use std::math;
 use std::str;
 use std::time;
 
+#[needs(io, json, hash, encoding, math)]
 fn main() {
-    needs { std::io, std::json, std::hash, std::encoding, std::math }
 
     println("=== JSON ===");
     let data = json::parse("{\"名字\":\"如lang\",\"版本\":1,\"特性\":[\"快\",\"安全\"]}");

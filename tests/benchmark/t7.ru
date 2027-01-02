@@ -9,7 +9,7 @@ fn div(a: int, b: int) -> result {
     return result::ok(a / b);
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str(result::unwrap(div(9, 3))));
 }

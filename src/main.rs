@@ -175,7 +175,7 @@ fn compile_test_harness(path: &str) -> Result<Bytecode, String> {
         return Err(format!("no #[test] functions found in `{}`", path));
     }
     let mut combined = src;
-    combined.push_str("\nfn __ruc_test_runner() {\n    needs { std::io }\n");
+    combined.push_str("\n#[needs(io)]\nfn __ruc_test_runner() {\n");
     for name in &names {
         combined.push_str(&format!("    println(\"test {} ... ok\");\n    {}();\n", name, name));
     }
@@ -1274,7 +1274,7 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
     let dir = PathBuf::from(name);
     fs::create_dir_all(&dir).map_err(|e| format!("failed to create directory: {}", e))?;
     let main = dir.join("main.ru");
-    fs::write(&main, format!(r#"// {} —— rulang 工程入口\nuse std::io;\n\nfn main() {{\n    needs {{ std::io }}\n    println("Hello, rulang!");\n    println("1 + 2 = " + str(1 + 2));\n}}\n"#, name)).map_err(|e| format!("failed to write main.ru: {}", e))?;
+    fs::write(&main, format!(r#"// {} —— rulang 工程入口\nuse std::io;\n\n#[needs(io)]\nfn main() {{\n    println("Hello, rulang!");\n    println("1 + 2 = " + str(1 + 2));\n}}\n"#, name)).map_err(|e| format!("failed to write main.ru: {}", e))?;
     fs::write(dir.join("ru.toml"), format!(r#"# {} 的 rulang 工程清单\n[package]\nname = "{}"\nversion = "0.1.0"\nedition = "ru0.1"\nentry = "main.ru"\n"#, name, name)).map_err(|e| format!("failed to write ru.toml: {}", e))?;
     println!("Created {}; run: ruc run {}", main.display(), main.display());
     Ok(())

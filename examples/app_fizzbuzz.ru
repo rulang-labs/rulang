@@ -15,8 +15,8 @@ fn fizzbuzz_cases() {
     assert(fizzbuzz(7) == "7");
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     for i in 1..16 { print(fizzbuzz(i) + " "); }
     println("");
 }

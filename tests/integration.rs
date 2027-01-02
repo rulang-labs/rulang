@@ -134,8 +134,8 @@ use std::json;
 use std::assert;
 use std::rand;
 
+#[needs(hash, encoding, json, assert, rand)]
 fn main() {
-    needs { std::hash, std::encoding, std::json, std::assert, std::rand }
     let j = json::parse("{\"a\":1,\"b\":[2,3]}");
     assert::eq(json::stringify(j), "{\"a\":1,\"b\":[2,3]}");
     let emoji = json::parse("\"\\ud83d\\ude00\"");
@@ -152,8 +152,8 @@ fn main() {
 
     let p = temp_file("json_bad_surrogate.ru", r#"
 use std::json;
+#[needs(json)]
 fn main() {
-    needs { std::json }
     json::parse("\"\\ud83dX\"");
 }
 "#);
@@ -166,8 +166,8 @@ fn main() {
 fn 能力沙箱与声明检查() {
     let p = temp_file("sandbox.ru", r#"
 use std::rand;
+#[needs(rand)]
 fn main() {
-    needs { std::rand }
     println(str(rand::int(1, 10)));
 }
 "#);
@@ -209,8 +209,8 @@ fn 执行步数预算限制死循环与计算放大() {
     let p4 = temp_file("fuel_task.ru", r#"
 use std::task;
 fn 死循环() -> int { while true { } return 0; }
+#[needs(task)]
 fn main() {
-    needs { std::task }
     let t = task::spawn("死循环", []);
     println(str(task::join(t)));
 }
@@ -236,8 +236,8 @@ use std::assert;
 use std::io;
 
 /// 发送列表后继续修改原列表：已发送内容必须是快照
+#[needs(task)]
 fn 生产者(ch: int, 前缀: str) -> int {
-    needs { std::task }
     let xs = [1, 2, 3];
     task::send(ch, clone(xs));
     push(xs, 4);
@@ -245,14 +245,14 @@ fn 生产者(ch: int, 前缀: str) -> int {
     return 7;
 }
 
+#[needs(task)]
 fn 加法生产者(ch: int, 基数: int) -> int {
-    needs { std::task }
     task::send(ch, 基数 * 10);
     return 0;
 }
 
+#[needs(task, io, assert)]
 fn main() {
-    needs { std::task, std::io, std::assert }
     let ch = task::chan();
     let t = task::spawn("生产者", [ch, "甲"]);
     let xs = task::recv(ch);
@@ -279,14 +279,14 @@ fn main() {
 
     // 沙箱下未授权 std::task 时拒绝使用通道
     let p2 = temp_file("channels_sandbox.ru",
-        "use std::task;\nfn main() { needs { std::task } let ch = task::chan(); }");
+        "use std::task;\n#[needs(task)] fn main() { let ch = task::chan(); }");
     let (ok, _, err) = run_cli(&["run", "--sandbox", p2.to_str().unwrap()]);
     assert!(!ok);
     assert!(err.contains("sandbox did not grant `std::task`"), "{}", err);
 
     // 非法通道号给出中文诊断
     let p3 = temp_file("channels_bad.ru",
-        "use std::task;\nfn main() { needs { std::task } task::send(999, 1); }");
+        "use std::task;\n#[needs(task)] fn main() { task::send(999, 1); }");
     let (ok, _, err) = run_cli(&["run", p3.to_str().unwrap()]);
     assert!(!ok);
     assert!(err.contains("channel #999 does not exist"), "{}", err);
@@ -357,8 +357,8 @@ fn 原生AOT_Linux_ELF确定性与头校验() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生定长数组静态布局与边界检查() {
     let src = temp_file("native_fixed_array.ru", r#"
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let xs: [u8; 3] = [7, 8, 9];
     println(str(len(xs)));
     println(str(xs[1]));
@@ -682,8 +682,8 @@ fn take(p: *int) -> int {
     return 0;
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     unsafe {
         let x = 1 + 1;
         println(str(x));
@@ -732,8 +732,8 @@ typedef struct { int a; } Foo;
 fn null_ptr内建() {
     let src = temp_file("null_ptr.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let p: *int = null_ptr();
     println(str(p));
 }
@@ -756,8 +756,8 @@ extern "C" {
     fn abs(x: int) -> int;
 }
 
+#[needs(io, ffi "libc")]
 fn main() {
-    needs { std::io, ffi "libc" }
     unsafe {
         println(str(abs(-5)));
     }
@@ -780,8 +780,8 @@ extern "C" {
     fn puts(s: str) -> int;
     fn fflush(p: *unit) -> int;
 }
+#[needs(ffi "libc")]
 fn main() {
-    needs { ffi "libc" }
     unsafe {
         puts("hello from libc");
         fflush(null_ptr());
@@ -810,8 +810,8 @@ extern "C" {
     fn strlen(s: str) -> int;
 }
 
+#[needs(io, ffi "libc")]
 fn main() {
-    needs { std::io, ffi "libc" }
     unsafe {
         println(str(strlen("hello")));
     }
@@ -830,8 +830,8 @@ fn main() {
 fn cstr显式转换() {
     let src = temp_file("cstr_basic.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let p = cstr("hi");
     println(str(p));
 }
@@ -851,8 +851,8 @@ extern "C" {
     fn strlen(p: *unit) -> int;
 }
 
+#[needs(io, ffi "libc")]
 fn main() {
-    needs { std::io, ffi "libc" }
     let p = cstr("hello");
     unsafe {
         println(str(strlen(p)));
@@ -888,8 +888,8 @@ extern "C" {
     fn abs(x: int) -> int;
 }
 
+#[needs(ffi "libc")]
 fn main() {
-    needs { ffi "libc" }
     unsafe {
         let x = abs(-1);
     }
@@ -913,11 +913,11 @@ fn main() {
 "#);
     let (ok, _, err) = run_cli(&["check", missing.to_str().unwrap()]);
     assert!(!ok, "extern call without ffi capability should fail");
-    assert!(err.contains("requires a `needs { ffi \"lib\" }` capability"), "{}", err);
+    assert!(err.contains("requires a `#[needs(ffi \"lib\")]` capability"), "{}", err);
 
     let src = temp_file("ffi_sandbox.ru", r#"
+#[needs(ffi "libc")]
 fn main() {
-    needs { ffi "libc" }
     println("ok");
 }
 "#);
@@ -935,8 +935,8 @@ fn free后使用指针报错() {
     let src = temp_file("cmem_use_after_free.ru", r#"
 use std::io;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let p = malloc(8);
     free(p);
     println(str(p));
@@ -949,8 +949,8 @@ fn main() {
     let ok_src = temp_file("cmem_free_ok.ru", r#"
 use std::io;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let p = malloc(8);
     free(p);
     println("ok");
@@ -966,8 +966,8 @@ fn malloc与free原生() {
     let src = temp_file("cmem_malloc_free.ru", r#"
 use std::io;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let p = malloc(8);
     println(str(p != null_ptr()));
     free(p);
@@ -988,7 +988,7 @@ fn 原生编译器所有权与FFI前端() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
 
-    let moved = temp_file("nc_moved.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    let xs = [1, 2];\n    let ys = xs;\n    println(str(len(xs)));\n}\n");
+    let moved = temp_file("nc_moved.ru", "use std::io;\n#[needs(io)]\nfn main() {\n    let xs = [1, 2];\n    let ys = xs;\n    println(str(len(xs)));\n}\n");
     let out = Command::new(&seed).current_dir(root()).args(["check", moved.to_str().unwrap()]).output().unwrap();
     assert!(!out.status.success(), "native compiler should reject use of moved value");
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1010,7 +1010,7 @@ fn 原生编译器所有权与FFI前端() {
 fn 原生编译器支持mmio() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
-    let src = temp_file("nc_mmio.ru", "use std::mmio;\nfn main() {\n    needs { std::mmio }\n    mmio::barrier();\n    println(\"ok\");\n}\n");
+    let src = temp_file("nc_mmio.ru", "use std::mmio;\n#[needs(mmio)]\nfn main() {\n    mmio::barrier();\n    println(\"ok\");\n}\n");
     let elf = root().join(".ruc").join("test").join("nc_mmio.elf");
     let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1210,13 +1210,13 @@ fn wasm文件系统基础() {
 
 #[test]
 fn wasm拒绝网络与任务() {
-    let net = temp_file("wasm_net.ru", "use std::net;\nfn main() { needs { std::net }\n net::http_get(\"http://x\"); }\n");
+    let net = temp_file("wasm_net.ru", "use std::net;\n#[needs(net)] fn main() {\n net::http_get(\"http://x\"); }\n");
     let out = root().join(".ruc").join("test").join("net_should_fail.wasm");
     let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
         net.to_str().unwrap(), "-o", out.to_str().unwrap()]);
     assert!(!ok, "wasm net should be rejected");
     assert!(err.contains("std::net") && err.contains("wasm32-wasi"), "unexpected error: {}", err);
-    let task = temp_file("wasm_task.ru", "use std::task;\nfn work() -> int { return 1; }\nfn main() { needs { std::task }\n let t = task::spawn(\"work\", []); println(str(task::join(t))); }\n");
+    let task = temp_file("wasm_task.ru", "use std::task;\nfn work() -> int { return 1; }\n#[needs(task)] fn main() {\n let t = task::spawn(\"work\", []); println(str(task::join(t))); }\n");
     let (ok, _, err) = run_cli(&["build", "--native", "--target", "wasm32-wasi",
         task.to_str().unwrap(), "-o", out.to_str().unwrap()]);
     assert!(!ok, "wasm task should be rejected");
@@ -1285,7 +1285,7 @@ fn 原生编译器支持宽度转换() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
     let src = temp_file("nc_width.ru",
-        "use std::io;\nfn main() {\n    needs { std::io }\n    println(str(i8(-128)));\n    println(str(u8(255)));\n    println(str(i16(32767)));\n    println(str(u16(65535)));\n    println(str(i32(-2147483648)));\n    println(str(u32(4294967295)));\n    println(str(i64(42)));\n}\n");
+        "use std::io;\n#[needs(io)]\nfn main() {\n    println(str(i8(-128)));\n    println(str(u8(255)));\n    println(str(i16(32767)));\n    println(str(u16(65535)));\n    println(str(i32(-2147483648)));\n    println(str(u32(4294967295)));\n    println(str(i64(42)));\n}\n");
     let elf = root().join(".ruc").join("test").join("nc_width.elf");
     let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1294,7 +1294,7 @@ fn 原生编译器支持宽度转换() {
     assert!(run.status.success());
     assert_eq!(String::from_utf8_lossy(&run.stdout),
         "-128\n255\n32767\n65535\n-2147483648\n4294967295\n42\n");
-    let bad = temp_file("nc_width_bad.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    println(str(u8(256)));\n}\n");
+    let bad = temp_file("nc_width_bad.ru", "use std::io;\n#[needs(io)]\nfn main() {\n    println(str(u8(256)));\n}\n");
     let bad_elf = root().join(".ruc").join("test").join("nc_width_bad.elf");
     let out = Command::new(&seed).current_dir(root()).args(["build", bad.to_str().unwrap(), "-o", bad_elf.to_str().unwrap()]).output().unwrap();
     if out.status.success() {
@@ -1310,7 +1310,7 @@ fn 原生编译器支持安全随机数() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
     let src = temp_file("nc_rand.ru",
-        "use std::io;\nuse std::rand;\nuse std::bytes;\nfn main() {\n    needs { std::io, std::rand, std::bytes }\n    var i = 0;\n    var ok = true;\n    while i < 32 {\n        let v = rand::int(-5, 5);\n        if v < -5 || v >= 5 { ok = false; }\n        i = i + 1;\n    }\n    println(str(ok));\n    let b = rand::bytes(8);\n    println(str(len(b)));\n    println(str(bytes::get(b, 0) >= 0));\n}\n");
+        "use std::io;\nuse std::rand;\nuse std::bytes;\n#[needs(io, rand, bytes)]\nfn main() {\n    var i = 0;\n    var ok = true;\n    while i < 32 {\n        let v = rand::int(-5, 5);\n        if v < -5 || v >= 5 { ok = false; }\n        i = i + 1;\n    }\n    println(str(ok));\n    let b = rand::bytes(8);\n    println(str(len(b)));\n    println(str(bytes::get(b, 0) >= 0));\n}\n");
     let elf = root().join(".ruc").join("test").join("nc_rand.elf");
     let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1326,7 +1326,7 @@ fn 原生编译器支持指针与C内存内建() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
     let src = temp_file("nc_ptr.ru",
-        "use std::io;\nfn main() {\n    needs { std::io }\n    let p = malloc(8);\n    println(str(p != null_ptr()));\n    let c = cstr(\"hi\");\n    println(str(c != null_ptr()));\n    free(p);\n    println(\"ok\");\n}\n");
+        "use std::io;\n#[needs(io)]\nfn main() {\n    let p = malloc(8);\n    println(str(p != null_ptr()));\n    let c = cstr(\"hi\");\n    println(str(c != null_ptr()));\n    free(p);\n    println(\"ok\");\n}\n");
     let elf = root().join(".ruc").join("test").join("nc_ptr.elf");
     let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1342,7 +1342,7 @@ fn 原生编译器支持sha256() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
     let src = temp_file("nc_sha256.ru",
-        "use std::io;\nuse std::hash;\nfn main() {\n    needs { std::io, std::hash }\n    println(hash::sha256(\"\"));\n    println(hash::sha256(\"abc\"));\n    println(hash::sha256(\"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq\"));\n}\n");
+        "use std::io;\nuse std::hash;\n#[needs(io, hash)]\nfn main() {\n    println(hash::sha256(\"\"));\n    println(hash::sha256(\"abc\"));\n    println(hash::sha256(\"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq\"));\n}\n");
     let elf = root().join(".ruc").join("test").join("nc_sha256.elf");
     let out = Command::new(&seed).current_dir(root()).args(["build", src.to_str().unwrap(), "-o", elf.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1477,8 +1477,8 @@ fn 原生列表字面量每次求值独立() {
 use std::io;
 fn pair() -> list { return [1, 2]; }
 fn empty() -> list { return []; }
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let a = pair();
     push(a, 3);
     let b = pair();
@@ -1617,8 +1617,8 @@ fn 数字与字符() -> str {
     return "" + str(十六 + 二进 + 千) + 字 + "\u{4e2d}";
 }
 
+#[needs(io, json)]
 fn main() {
-    needs { std::io, std::json }
     var 未初始化;
     let 数据 = json::parse("[3, 4, 5]");
     let 文本 = json::stringify(数据);
@@ -1701,12 +1701,12 @@ use std::io;
 let 全局 = "你好\n\t\"引号\"\\反斜杠";
 #[test]
 fn 自测() -> unit { }
+#[needs(io)]
 fn 带参(a: int, 文本: str) -> str {
-    needs { std::io }
     return 文本 + str(a);
 }
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(全局 + 带参(7, "值"));
 }
 "#;
@@ -1791,8 +1791,8 @@ fn 原生OptionResult运行时() {
 use std::option;
 use std::result;
 
+#[needs(io, option, result)]
 fn main() {
-    needs { std::io, std::option, std::result }
     let a = option::some(42);
     let b = option::none();
     println(str(option::is_some(a)));
@@ -3106,8 +3106,8 @@ fn main() {
 fn 字节码加载器拒绝非法输入() {
     let src = temp_file("rubc_validate.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     var a = 1;
     if a > 0 { a = a + 1; }
     println(str(a));
@@ -3244,8 +3244,8 @@ fn helper(x: int) -> int {{
     }}
     return s;
 }}
+#[needs(io)]
 fn main() {{
-    needs {{ std::io }}
     let a = {e1};
     let b = {e2};
     println(str(helper(a) + b));
@@ -3318,8 +3318,8 @@ fn x64指令编码与objdump对照() {
 fn 所有权移动检查与显式克隆() {
     let ok_src = temp_file("move_check_ok.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let xs = [1, 2];
     let ys = clone(xs);
     push(ys, 3);
@@ -3332,8 +3332,8 @@ fn main() {
 
     let bad_src = temp_file("move_check_bad.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let xs = [1, 2];
     let ys = xs;
     push(ys, 3);
@@ -3426,8 +3426,8 @@ fn main() { println(build()); }
 fn 循环体区域化与逃逸分析() {
     let isolated = temp_file("region_isolated.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     for i in 0..10 {
         let s = "line " + str(i);
         println(s);
@@ -3441,8 +3441,8 @@ fn main() {
 
     let escaping = temp_file("region_escaping.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     var acc = "";
     for i in 0..10 {
         acc = acc + "x";
@@ -3465,8 +3465,8 @@ fn 原生返回值槽与逃逸循环体() {
     let src = temp_file("native_return_slot.ru", r#"
 use std::io;
 fn greet(n: int) -> str { return "hi " + str(n); }
+#[needs(io)]
 fn main() {
-    needs { std::io }
     var i = 0;
     while i < 5 {
         println(greet(i));
@@ -3495,8 +3495,8 @@ fn 循环内存有界测量() {
     let bounded = temp_file("loop_memory_bounded.ru", r#"
 use std::io;
 use std::testing;
+#[needs(io, testing)]
 fn main() {
-    needs { std::io, std::testing }
     let xs = 0..100000;
     let before = testing::arena_used();
     for x in xs {
@@ -3520,8 +3520,8 @@ fn main() {
     let growing = temp_file("loop_memory_growing.ru", r#"
 use std::io;
 use std::testing;
+#[needs(io, testing)]
 fn main() {
-    needs { std::io, std::testing }
     let xs = 0..1000;
     let before = testing::arena_used();
     var acc = "";
@@ -3548,8 +3548,8 @@ fn 容器分配也受区域回滚() {
     let src = temp_file("loop_memory_containers.ru", r#"
 use std::io;
 use std::testing;
+#[needs(io, testing)]
 fn main() {
-    needs { std::io, std::testing }
     let xs = 0..100000;
     let before = testing::arena_used();
     for x in xs {
@@ -3581,8 +3581,8 @@ fn big(i: int) -> str {
     let tmp = "0123456789012345678901234567890123456789" + str(i) + "0123456789012345678901234567890123456789";
     return "ok" + str(len(tmp));
 }
+#[needs(io, testing)]
 fn main() {
-    needs { std::io, std::testing }
     let before = testing::arena_used();
     let s = big(7);
     let after = testing::arena_used();
@@ -3603,8 +3603,8 @@ fn main() {
 fn 循环体内局部容器不阻止区域化() {
     let src = temp_file("region_local_container.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     for i in 0..5 {
         let tmp = [];
         push(tmp, i);
@@ -3624,8 +3624,8 @@ fn main() {
 fn 外层容器push标量仍区域化() {
     let src = temp_file("region_outer_push_scalar.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     var out = [];
     for i in 0..5 {
         push(out, i);
@@ -3746,7 +3746,7 @@ fn 构建按依赖图合并依赖源码() {
     .unwrap();
     fs::write(
         app.join("main.ru"),
-        "use std::io;\nuse lib;\nfn main() {\n    needs { std::io }\n    println(str(lib::answer()));\n}\n",
+        "use std::io;\nuse lib;\n#[needs(io)]\nfn main() {\n    println(str(lib::answer()));\n}\n",
     )
     .unwrap();
     let out = base.join("app.rubc");
@@ -3789,8 +3789,8 @@ extern "C" {
     fn abs(x: int) -> int;
 }
 
+#[needs(io, ffi "libc")]
 fn main() {
-    needs { std::io, ffi "libc" }
     unsafe {
         println(str(abs(-5)));
     }
@@ -3874,8 +3874,8 @@ extern "C" {
     fn sqlite3_libversion_number() -> int;
 }
 
+#[needs(io, ffi "sqlite3")]
 fn main() {
-    needs { std::io, ffi "sqlite3" }
     unsafe {
         println(str(sqlite3_libversion_number()));
     }
@@ -3902,8 +3902,8 @@ extern "C" {
     fn abs(x: int) -> int;
 }
 
+#[needs(io, ffi "libc")]
 fn main() {
-    needs { std::io, ffi "libc" }
     unsafe {
         println(str(abs(-5)));
     }
@@ -4003,8 +4003,8 @@ extern "C" {
     fn add42(x: int) -> int;
 }
 
+#[needs(io, ffi "add42")]
 fn main() {
-    needs { std::io, ffi "add42" }
     unsafe {
         println(str(add42(8)));
     }
@@ -4030,8 +4030,8 @@ extern "C" {
     fn no_such_symbol(x: int) -> int;
 }
 
+#[needs(io, ffi "x")]
 fn main() {
-    needs { std::io, ffi "x" }
     unsafe {
         println(str(no_such_symbol(1)));
     }
@@ -4055,8 +4055,8 @@ extern "C" {
     fn abs(x: int) -> int;
 }
 
+#[needs(io, ffi "libc")]
 fn main() {
-    needs { std::io, ffi "libc" }
     unsafe {
         println(str(abs(-5)));
     }
@@ -4118,8 +4118,8 @@ fn 原子操作内建() {
 use std::io;
 use std::atomic;
 
+#[needs(io, atomic)]
 fn main() {
-    needs { std::io, std::atomic }
     let h = std::atomic::new(10);
     println(str(std::atomic::fetch_add(h, 5)));
     println(str(std::atomic::load(h)));
@@ -4142,13 +4142,13 @@ fn 中断属性语法接受() {
 use std::io;
 
 #[interrupt]
+#[needs(io)]
 fn timer_irq() {
-    needs { std::io }
     println("irq");
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println("ok");
 }
 "#);
@@ -4213,8 +4213,8 @@ fn git源依赖可拉取() {
 fn 外层容器push新对象逃逸提升() {
     let src = temp_file("region_outer_push_new.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     var out = [];
     for i in 0..3 {
         push(out, [i, i + 1]);
@@ -4236,8 +4236,8 @@ fn main() {
 fn 外层容器新对象提升原生可运行() {
     let src = temp_file("region_outer_push_new_native.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     var out = [];
     for i in 0..3 {
         push(out, "hey");
@@ -4389,13 +4389,13 @@ fn 中断函数绑定向量表入口() {
 use std::io;
 
 #[interrupt]
+#[needs(io)]
 fn timer_irq() {
-    needs { std::io }
     println("irq");
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println("ok");
 }
 "#);
@@ -4512,11 +4512,11 @@ fn 原生编译器aarch64后端子集() {
     let dir = root().join(".ruc").join("test").join("a64_subset");
     fs::create_dir_all(&dir).unwrap();
     let cases: Vec<(&str, &str, &str)> = vec![
-        ("arith", "use std::io;\nfn main() {\n    needs { std::io }\n    println(1 + 2 * 3);\n    println(10 - 3);\n    println(20 / 4);\n    println(17 % 5);\n    println(0 - 7);\n}\n", "7\n7\n5\n2\n-7\n"),
-        ("locals", "use std::io;\nfn main() {\n    needs { std::io }\n    var a = 5;\n    let b = a + 3;\n    a = b * 2;\n    println(a);\n    println(b);\n}\n", "16\n8\n"),
-        ("branch", "use std::io;\nfn main() {\n    needs { std::io }\n    var i = 0;\n    var hits = 0;\n    while i < 10 {\n        if i % 2 == 0 { hits = hits + 1; }\n        i = i + 1;\n    }\n    if hits == 5 { println(\"even-five\"); } else { println(\"other\"); }\n}\n", "even-five\n"),
-        ("calls", "use std::io;\nfn add(a: int, b: int) -> int { return a + b; }\nfn fib(n: int) -> int { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\nfn main() {\n    needs { std::io }\n    println(add(3, 4));\n    println(fib(10));\n}\n", "7\n55\n"),
-        ("strings", "use std::io;\nfn main() {\n    needs { std::io }\n    let a = \"hello\";\n    let b = \" aarch64\";\n    let s = a + b;\n    println(s);\n    println(len(s));\n    println(\"n=\" + str(42));\n    println(str(0 - 7));\n}\n", "hello aarch64\n13\nn=42\n-7\n"),
+        ("arith", "use std::io;\n#[needs(io)]\nfn main() {\n    println(1 + 2 * 3);\n    println(10 - 3);\n    println(20 / 4);\n    println(17 % 5);\n    println(0 - 7);\n}\n", "7\n7\n5\n2\n-7\n"),
+        ("locals", "use std::io;\n#[needs(io)]\nfn main() {\n    var a = 5;\n    let b = a + 3;\n    a = b * 2;\n    println(a);\n    println(b);\n}\n", "16\n8\n"),
+        ("branch", "use std::io;\n#[needs(io)]\nfn main() {\n    var i = 0;\n    var hits = 0;\n    while i < 10 {\n        if i % 2 == 0 { hits = hits + 1; }\n        i = i + 1;\n    }\n    if hits == 5 { println(\"even-five\"); } else { println(\"other\"); }\n}\n", "even-five\n"),
+        ("calls", "use std::io;\nfn add(a: int, b: int) -> int { return a + b; }\nfn fib(n: int) -> int { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\n#[needs(io)]\nfn main() {\n    println(add(3, 4));\n    println(fib(10));\n}\n", "7\n55\n"),
+        ("strings", "use std::io;\n#[needs(io)]\nfn main() {\n    let a = \"hello\";\n    let b = \" aarch64\";\n    let s = a + b;\n    println(s);\n    println(len(s));\n    println(\"n=\" + str(42));\n    println(str(0 - 7));\n}\n", "hello aarch64\n13\nn=42\n-7\n"),
     ];
     let have_qemu = Command::new("qemu-aarch64").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
     for (name, src, expect) in &cases {
@@ -4541,7 +4541,7 @@ fn 原生编译器aarch64后端子集() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn elf节头表含链接段布局() {
-    let src = temp_file("elf_sections.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    println(\"sections\");\n}\n");
+    let src = temp_file("elf_sections.ru", "use std::io;\n#[needs(io)]\nfn main() {\n    println(\"sections\");\n}\n");
     let out = root().join(".ruc").join("test").join("elf_sections.bin");
     let (ok, _, err) = run_cli(&["build", "--native", src.to_str().unwrap(), "-o", out.to_str().unwrap()]);
     assert!(ok, "{}", err);
@@ -4653,8 +4653,8 @@ fn vm的arena占用可自省() {
     let src = temp_file("vm_arena_used.ru", r#"
 use std::io;
 use std::testing;
+#[needs(io, testing)]
 fn main() {
-    needs { std::io, std::testing }
     let before = testing::arena_used();
     let xs = [1, 2, 3];
     let after = testing::arena_used();
@@ -4675,8 +4675,8 @@ fn 闭源库接口契约生成() {
 fn add(a: int, b: int) -> int { return a + b; }
 
 #[export]
+#[needs(fs)]
 fn read_cfg(path: str) -> str {
-    needs { std::fs }
     return path;
 }
 
@@ -4733,8 +4733,8 @@ fn greet(name: str) -> str { return "hi " + name; }
 use binlib;
 use std::io;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str(binlib::add(2, 40)));
     println(binlib::greet("rulang"));
 }
@@ -4845,8 +4845,8 @@ extern "C" {
 
 use std::io;
 
+#[needs(io, ffi "foo")]
 fn main() {
-    needs { std::io, ffi "foo" }
     unsafe {
         println(str(add(1, 2)));
         println(str(fib(10)));
@@ -4927,7 +4927,7 @@ fn 闭源库签名与离线验签() {
     let app = base.join("app");
     fs::create_dir_all(&app).unwrap();
     fs::write(app.join("ru.toml"), "[package]\nname = \"sigapp\"\nversion = \"0.1.0\"\nentry = \"main.ru\"\n\n[dependencies]\nsiglib = { path = \"../pkg\" }\n").unwrap();
-    fs::write(app.join("main.ru"), "use siglib;\nuse std::io;\nfn main() {\n    needs { std::io }\n    println(str(siglib::add(2, 3)));\n}\n").unwrap();
+    fs::write(app.join("main.ru"), "use siglib;\nuse std::io;\n#[needs(io)]\nfn main() {\n    println(str(siglib::add(2, 3)));\n}\n").unwrap();
     let main_ru = app.join("main.ru");
     let (ok, out, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
     assert!(ok, "signed dependency run failed: {}{}", out, err);
@@ -4969,8 +4969,8 @@ fn factorial(n: int) -> int {
 }
 
 #[export]
+#[needs(fs)]
 fn file_exists(path: str) -> bool {
-    needs { std::fs }
     return fs::exists(path);
 }
 "#).unwrap();
@@ -5014,8 +5014,8 @@ fn file_exists(path: str) -> bool {
 use mathlib;
 use std::io;
 
+#[needs(io, fs)]
 fn main() {
-    needs { std::io, std::fs }
     println(str(mathlib::add(20, 22)));
     println(str(mathlib::factorial(6)));
     println(str(mathlib::file_exists("examples/hello.ru")));
@@ -5146,8 +5146,8 @@ fn 原生种子与Stage1支持接口生成() {
 fn add(a: int, b: int) -> int { return a + b; }
 
 #[export]
+#[needs(fs)]
 fn read_cfg(path: str) -> str {
-    needs { std::fs }
     return path;
 }
 
@@ -5201,8 +5201,8 @@ fn parse_positive(n: int) -> result {
     return err("negative");
 }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str(is_some(some(1))));
     println(str(unwrap(some(7))));
     println(str(is_none(none())));
@@ -5223,8 +5223,8 @@ fn main() {
 fn for遍历map得到键() {
     let src = temp_file("for_map.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let m = {"b": 2, "a": 1};
     for k in m { println(k + "=" + str(m[k])); }
 }
@@ -5239,8 +5239,8 @@ fn main() {
 fn let不可重新赋值() {
     let src = temp_file("let_immutable.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let x = 1;
     x = 2;
     println(str(x));
@@ -5258,8 +5258,8 @@ fn main() {
 fn 无类型标注的全局量从初始化推断() {
     let src = temp_file("global_infer.ru", r#"
 let ROUTES = [1, 2, 3];
+#[needs(io)]
 fn main() {
-    needs { std::io }
     var s = 0;
     for r in ROUTES { s = s + r; }
     println(str(s));
@@ -5314,7 +5314,7 @@ fn check与test加载path依赖() {
 fn 原生种子支持target选项生成不同架构可执行文件() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
-    let src = temp_file("nc_target.ru", "use std::io;\nfn main() {\n    needs { std::io }\n    println(\"target ok\");\n}\n");
+    let src = temp_file("nc_target.ru", "use std::io;\n#[needs(io)]\nfn main() {\n    println(\"target ok\");\n}\n");
     let out_x64 = root().join(".ruc").join("test").join("nc_target_x64.elf");
     let out_arm = root().join(".ruc").join("test").join("nc_target_arm64.elf");
     let run = |args: &[&str]| {
@@ -5374,8 +5374,8 @@ extern "C" {
 
 use std::io;
 
+#[needs(io, ffi "foo")]
 fn main() {
-    needs { std::io, ffi "foo" }
     unsafe {
         println(str(add(1, 2)));
         println(str(fib(10)));
@@ -5557,8 +5557,8 @@ fn 原生编译器replace部分匹配() {
     make_executable(&seed);
     let src = temp_file("native_replace_partial.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(replace("size_t", "struct", ""));
     println(replace("abc", "abd", ""));
     println(replace("abcd", "abx", ""));
@@ -5715,7 +5715,7 @@ fn 原生编译器模块展开() {
     fs::write(dir.join("calc.ru"), "pub fn add(a: int, b: int) -> int { return a + b; }\nfn secret() -> int { return 7; }\npub fn with_secret(x: int) -> int { return x + self::secret(); }\n").unwrap();
     fs::write(dir.join("words.ru"), "pub fn shout(s: str) -> str { return std::str::upper(s) + \"!\"; }\n").unwrap();
     let main_ru = dir.join("main.ru");
-    fs::write(&main_ru, "use std::io;\nmod calc;\nmod words;\nmod inner {\n    pub fn thrice(x: int) -> int { return x * 3; }\n}\nuse calc::add as plus;\nuse words::shout;\nfn main() {\n    needs { std::io }\n    println(str(plus(1, 2)));\n    println(str(calc::with_secret(1)));\n    println(str(inner::thrice(4)));\n    println(shout(\"hi\"));\n}\n").unwrap();
+    fs::write(&main_ru, "use std::io;\nmod calc;\nmod words;\nmod inner {\n    pub fn thrice(x: int) -> int { return x * 3; }\n}\nuse calc::add as plus;\nuse words::shout;\n#[needs(io)]\nfn main() {\n    println(str(plus(1, 2)));\n    println(str(calc::with_secret(1)));\n    println(str(inner::thrice(4)));\n    println(shout(\"hi\"));\n}\n").unwrap();
 
     let (ok, expected, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
     assert!(ok, "stage0 run failed: {}{}", expected, err);
@@ -5843,8 +5843,8 @@ fn task_send不影响int变量() {
     let src = temp_file("task_send_int.ru", r#"
 use std::io;
 use std::task;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let ch = task::chan();
     let x = 1;
     task::send(ch, x);
@@ -5877,8 +5877,8 @@ fn wait_all后join仍可取回结果() {
 use std::io;
 use std::task;
 fn square(x: int) -> int { return x * x; }
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let t = task::spawn("square", [7]);
     task::wait_all();
     println(str(task::join(t)));
@@ -5915,8 +5915,8 @@ fn format与eprint与fs扩展() {
 use std::io;
 use std::fs;
 
+#[needs(io, fs)]
 fn main() {{
-    needs {{ std::io, std::fs }}
     println(format("x={{}} y={{}} {{{{literal}}}}", 1, "two"));
     eprintln("to stderr");
     write_file("{}", "hello");
@@ -5942,8 +5942,8 @@ use std::io;
 use std::str;
 use std::path;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str(sort([3, 1, 2])));
     println(str(sort(["b", "a", "c"])));
     println(str(reverse([1, 2, 3])));
@@ -5986,8 +5986,8 @@ use std::fs;
 use std::process;
 use std::time;
 
+#[needs(io, fs, process, time)]
 fn main() {{
-    needs {{ std::io, std::fs, std::process, std::time }}
     let xs = [3, 1, 2];
     println(str(index_of(xs, 2)) + " " + str(index_of(xs, 9)));
     insert(xs, 1, 9);
@@ -6026,8 +6026,8 @@ fn main() {{
     // std::io::read_line 从 stdin 逐行读取
     let stdin_src = temp_file("read_line_stdin.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let a = read_line();
     let b = read_line();
     println("[" + a + "][" + b + "]");
@@ -6054,8 +6054,8 @@ fn main() {
 fn 自引用容器与深嵌套json不爆栈() {
     let cycle = temp_file("cycle_display.ru", r#"
 use std::io;
+#[needs(io)]
 fn main() {
-    needs { std::io }
     let xs = [1];
     push(xs, xs);
     println(str(xs));
@@ -6068,8 +6068,8 @@ fn main() {
     let cycle_json = temp_file("cycle_json.ru", r#"
 use std::io;
 use std::json;
+#[needs(io, json)]
 fn main() {
-    needs { std::io, std::json }
     let xs = [1];
     push(xs, xs);
     println(json::stringify(xs));
@@ -6083,8 +6083,8 @@ fn main() {
     let deep = temp_file("deep_json.ru", r#"
 use std::io;
 use std::json;
+#[needs(io, json)]
 fn main() {
-    needs { std::io, std::json }
     var s = "";
     var i = 0;
     while i < 10000 { s = s + "["; i = i + 1; }
@@ -6109,8 +6109,8 @@ use std::encoding;
 use std::process;
 use std::time;
 
+#[needs(io, encoding, process, time)]
 fn main() {
-    needs { std::io, std::encoding, std::process, std::time }
     let b = utf16_encode("héllo 世界");
     println(str(len(b)));
     println(utf16_decode(b));
@@ -6150,8 +6150,8 @@ fn handler(req: str) -> str {{
     return "len=" + str(len(req));
 }}
 
+#[needs(io, net)]
 fn main() {{
-    needs {{ std::io, std::net }}
     let n = net::tcp_serve({}, "handler", 1, "0.0.0.0");
     println("served=" + str(n));
 }}
@@ -6183,8 +6183,8 @@ fn udp套接字收发() {
 use std::io;
 use std::net;
 
+#[needs(io, net)]
 fn main() {
-    needs { std::io, std::net }
     let srv = net::udp_bind("127.0.0.1", 0);
     let port = net::local_port(srv);
     let cli = net::udp_bind("127.0.0.1", 0);
@@ -6214,8 +6214,8 @@ fn tcp_socket级listen_accept_open() {
 use std::io;
 use std::net;
 
+#[needs(io, net)]
 fn main() {{
-    needs {{ std::io, std::net }}
     let l = net::tcp_listen("127.0.0.1", {});
     let c = net::tcp_accept(l);
     let req = net::tcp_read(c, 1024);
@@ -6243,8 +6243,8 @@ fn http头解析() {
 use std::io;
 use std::net;
 
+#[needs(io, net)]
 fn main() {
-    needs { std::io, std::net }
     let text = "POST /api/todo?id=3 HTTP/1.1\r\nHost: localhost:8080\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello";
     let m = net::parse_http_header(text);
     println(m["method"] + " " + m["path"] + " " + m["version"]);
@@ -6270,8 +6270,8 @@ fn 正则match_replace与find_all() {
 use std::io;
 use std::regex;
 
+#[needs(io, regex)]
 fn main() {
-    needs { std::io, std::regex }
     println(str(regex::is_match("hello world", "^hel+o")));
     println(regex::find("xx 123 yy", "[0-9]+"));
     println(str(regex::find_all("a1b22c333", "\\d+")));
@@ -6305,8 +6305,8 @@ pub fn double(x: int) -> int { return add(x, x); }
 use std::io;
 mod mathutil;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str(mathutil::add(1, 2)));
     println(str(mathutil::double(5)));
 }
@@ -6321,8 +6321,8 @@ fn main() {
 use std::io;
 use std::collections;
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str(collections::sort([3, 1, 2])));
     println(str(collections::unique([1, 2, 2, 3])));
     println(str(collections::reverse([1, 2, 3])));
@@ -6361,8 +6361,8 @@ mod inline1 {
 
 fn root_fn(x: int) -> int { return x + 100; }
 
+#[needs(io)]
 fn main() {
-    needs { std::io }
     println(str(add(1, 2)));
     println(str(m_math::add(3, 4)));
     println(str(m_math::with_helper(5)));
@@ -6394,7 +6394,7 @@ fn use单符号as别名() {
     fs::write(dir.join("m.ru"), "pub fn add(a: int, b: int) -> int { return a + b; }\npub fn sub(a: int, b: int) -> int { return a - b; }\n").unwrap();
     let main_ru = dir.join("main.ru");
     // use foo::bar as baz 写在 mod 之前（pending 路径）与之后都要生效
-    fs::write(&main_ru, "use std::io;\nuse m::add as plus;\nmod m;\nuse m::sub as minus;\nfn main() { needs { std::io } println(str(plus(1, 2))); println(str(minus(5, 1))); }\n").unwrap();
+    fs::write(&main_ru, "use std::io;\nuse m::add as plus;\nmod m;\nuse m::sub as minus;\n#[needs(io)] fn main() { println(str(plus(1, 2))); println(str(minus(5, 1))); }\n").unwrap();
     let (ok, out, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
     assert!(ok, "use as alias run failed: {}{}", out, err);
     assert_eq!(out.lines().filter(|l| l.trim() == "3" || l.trim() == "4").count(), 2, "{}", out);
@@ -6427,7 +6427,7 @@ fn mod嵌套与use顺序与ir与native兼容() {
     fs::write(dir.join("foo.ru"), "pub fn f() -> int { return 1; }\nmod bar;\npub fn g() -> int { return bar::b() + f(); }\n").unwrap();
     let main_ru = dir.join("main.ru");
     // use 写在 mod 之前也应可用
-    fs::write(&main_ru, "use std::io;\nuse foo::f;\nmod foo;\nfn main() { needs { std::io } println(str(foo::g())); println(str(f())); }\n").unwrap();
+    fs::write(&main_ru, "use std::io;\nuse foo::f;\nmod foo;\n#[needs(io)] fn main() { println(str(foo::g())); println(str(f())); }\n").unwrap();
     let (ok, out, err) = run_cli(&["run", main_ru.to_str().unwrap()]);
     assert!(ok, "nested mod run failed: {}{}", out, err);
     assert!(out.starts_with("3\n1"), "{}", out);
