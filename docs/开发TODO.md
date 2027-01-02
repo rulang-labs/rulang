@@ -402,6 +402,23 @@
 
 ---
 
+## P12 编辑器与 AI 集成（LSP / MCP，2027-01-02 调研）
+
+> 已有机器可读入口：`ruc check --json`、`ruc ir --json`、`ruc spec --json`、`ruc doc`、`ruc explain`、`ruc serve`。
+> LSP 给人用、MCP 给 AI 用、CLI+JSON 兜底；三者共用同一份 `--json` 输出。
+> 用 rulang 写的极简 LSP 原型见 `study/projects/rulang-lsp/main.ru`（initialize / didOpen / didChange → publishDiagnostics）。
+
+- [ ] **P12-1 `io::flush`**：`print` 是缓冲的，不换行发不出去；LSP 回写必须能立即 flush。
+- [ ] **P12-2 `io::read_exact(n)`**（或原始字节 stdin 读取）：LSP 的 `Content-Length` 帧后面紧跟下一帧，
+  按行读会把下一帧头读进来（`json::parse: JSON has trailing content`）。
+- [ ] **P12-3 `for` 遍历 `any`**：`let arr = json::parse(...); for d in arr {}` 报
+  `for can only iterate over list/str/bytes/map, got any`，需要 `let arr: list = ...` 绕开。
+- [ ] **P12-4 LSP 补全**：`hover`（`ruc doc`）、`definition`（`ir --symbols`）、`completion`（`spec --json`）。
+- [ ] **P12-5 MCP server**：用同一份 `--json` 输出包一层（`check`/`ir`/`explain`/`spec` 工具）。
+- [ ] **P12-6 tree-sitter 语法 / VS Code 扩展**（纯语法高亮与折叠，可选）。
+
+---
+
 ## P9 工程化：构建缓存 / 模块 / 标准库拆分 / 自升级 / 域名
 
 > `ruc` 已经承担 cargo 的角色：`build`、`check`、`test`、`run`、`bench`、`add`/`remove`、`tree`/`why`、
