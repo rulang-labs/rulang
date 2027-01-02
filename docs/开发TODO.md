@@ -25,8 +25,8 @@
 
 ### 第二档：语言能力与工程化（用户可见收益最大）
 
-1. ✅ **P9-9 函数值 / 闭包**（已完成 2027-01-02，见 P9 节；`--native` 后端尚未支持新操作码）
-2. **P9-1 构建缓存 `target/`**（内容哈希缓存，`ruc clean`）
+1. ✅ **P9-9 函数值 / 闭包**（已完成 2027-01-02，见 P9 节：VM + native 都支持，fn 签名静态检查也有）
+2. ✅ **P9-1 构建缓存 `target/`**（已完成 2027-01-02；LRU 上限待做）
 3. **P9-3 标准库源码拆分到 `std/`**（依赖 P9-2）
 4. ~~P12 剩余~~（LSP / MCP 属其他项目内容，暂时搁置；已完成的 P12-1/2/3 保留）
 5. **P5 剩余** HTTPS/TLS 拉包与 HTTP 包内容下载
@@ -446,8 +446,12 @@
     `argument k of call to \`f\` has type \`T\`, but the function value expects \`U\``。
     裸 `fn` 注解仍按未知签名（不做检查）。测试 `函数值签名检查`（正例 + 错参数个数 + 错类型）。
 
-- [ ] **P9-1** 构建缓存 `target/`：按源文件内容哈希 + 编译器版本哈希缓存 `.rubc` 与原生对象，命中直接复用；`ruc build --cache-dir` 可指定，`ruc clean` 清空。
-  - 验收：二次构建不重编未变文件；改一个文件只重编它；缓存目录有上限（默认 256 MiB，LRU 淘汰）。
+- [x] **P9-1** 构建缓存 `target/`：按源文件内容哈希 + 编译器版本哈希缓存 `.rubc` 与原生对象，命中直接复用；`ruc build --cache-dir` 可指定，`ruc clean` 清空。
+  - 已完成（2027-01-02）：`cmd_build` 以「编译器版本 + native/目标/配置/cpu/依赖库 + 源码摘要」做内容寻址，
+    缓存文件 `<cache-dir>/<key>.rubc|bin`（默认 `.ruc/target`）；命中直接复用并打印 `cache hit`；
+    `--cache-dir <dir>` 指定目录，`--no-cache` 跳过缓存；新增 `ruc clean [--cache-dir <dir>] [--json]`。
+    测试 `构建缓存与ruc_clean`（首次 miss → 第二次 hit → 改源码后 miss → clean 清空）。
+  - 待做：缓存目录上限与 LRU 淘汰（默认 256 MiB）尚未实现；当前按「整文件编译」为粒度，没有做函数级/逐文件增量。
 - [x] **P9-2** 多文件模块：`mod foo;` 加载 `foo.ru`，`use pkg::sub::fn` 路径引用；依赖图与 `ruc tree` 一致。（已提前到第一档第 1 项）
   - 已完成（2027-01-02）：`src/parser.rs` 允许 `::` 函数名；`src/main.rs` 增加 `expand_modules`/`mangle_module_text`（源码级模块展开 + 名称改写）并接入 `compile_with_deps`/`cmd_check`/`cmd_test`；`collect_dependency_bundle` 给 path 依赖按包名加 `std::<包名>::` 前缀（不再扁平）；`sema` 放行 `use 用户模块;`；Stage 1 与 native_compiler 增加 `parse_fn_name`（允许 `::`）。`use std::collections;` 可用；设计见 `docs/模块系统设计.md`；测试 `mod命名空间与std_collections可用`；种子重建（native `6b41c573…`、stage1 `0f2e4935…`）。
   - 已完成（同日，模块系统补全）：`pub` 可见性（私有函数改名 `__p__<名>`）、单符号 `use foo::bar;`、内联 `mod foo { }`、`self::`/`super::`；`resolve_callee` 只对 std 模块短名加 `std::`；path 依赖函数视为导出；`std/collections.ru` 与 `std/bsp/pl011.ru` 导出函数标 `pub`；Rust/Stage1/native_compiler 解析器都接受 `pub`；测试 `mod高级特性pub_use单符号_内联块与super_self`；种子重建（native `d43a4070…`、stage1 `879561f1…`）。

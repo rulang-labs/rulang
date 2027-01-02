@@ -5554,6 +5554,37 @@ fn main() {
 }
 
 #[test]
+fn 构建缓存与ruc_clean() {
+    let src = temp_file("cache_demo.ru", "use std::io;\n#[needs(io)]\nfn main() { println(\"hi\"); }\n");
+    let cache = root().join(".ruc").join("test").join("build_cache_dir");
+    let _ = fs::remove_dir_all(&cache);
+    let cache_arg = cache.to_str().unwrap().to_string();
+    let out_path = root().join(".ruc").join("test").join("cache_demo.rubc");
+
+    let (ok, out, err) = run_cli(&["build", src.to_str().unwrap(), "-o", out_path.to_str().unwrap(), "--cache-dir", &cache_arg]);
+    assert!(ok, "first build failed: {}{}", out, err);
+    assert!(!out.contains("cache hit"), "first build must miss cache: {}", out);
+    let first = fs::read(&out_path).unwrap();
+
+    let (ok, out, err) = run_cli(&["build", src.to_str().unwrap(), "-o", out_path.to_str().unwrap(), "--cache-dir", &cache_arg]);
+    assert!(ok, "second build failed: {}{}", out, err);
+    assert!(out.contains("cache hit"), "second build must hit cache: {}", out);
+    assert_eq!(fs::read(&out_path).unwrap(), first);
+
+    // 源码变化后缓存失效
+    fs::write(&src, "use std::io;\n#[needs(io)]\nfn main() { println(\"hello\"); }\n").unwrap();
+    let (ok, out, err) = run_cli(&["build", src.to_str().unwrap(), "-o", out_path.to_str().unwrap(), "--cache-dir", &cache_arg]);
+    assert!(ok, "third build failed: {}{}", out, err);
+    assert!(!out.contains("cache hit"), "changed source must miss cache: {}", out);
+    assert_ne!(fs::read(&out_path).unwrap(), first);
+
+    let (ok, out, err) = run_cli(&["clean", "--cache-dir", &cache_arg, "--json"]);
+    assert!(ok, "clean failed: {}{}", out, err);
+    assert!(out.contains("\"removed\":true"), "{}", out);
+    assert!(!cache.exists(), "cache dir should be removed");
+}
+
+#[test]
 fn 函数值签名检查() {
     let good = temp_file("fn_sig_ok.ru", r#"
 use std::io;

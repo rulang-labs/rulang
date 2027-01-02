@@ -93,6 +93,8 @@ fn usage() {
     println!("  ruc yank <name>@<version> --registry <dir>                          yank a published version");
     println!("  ruc self-host [--native]                                            verify compiler fixed point");
     println!("  ruc self-update [--check] [--base <url>] [--install-to <path>]      download and replace this compiler");
+    println!("  ruc build ... [--cache-dir <dir>] [--no-cache]                       content-addressed build cache (.ruc/target)");
+    println!("  ruc clean [--cache-dir <dir>] [--json]                              clear the build cache");
 }
 
 fn main() {
@@ -113,6 +115,7 @@ fn dispatch(cmd: &str, args: &[String]) -> Result<(), String> {
     match cmd {
         "run" => cmd_run(args),
         "build" => cmd_build(args),
+        "clean" => cmd_clean(args),
         "run-bc" => cmd_run_bc(args),
         "check" => cmd_check(args),
         "ir" => cmd_ir(args),
@@ -840,6 +843,8 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
     let mut link_libs: Vec<String> = Vec::new();
     let mut static_libs: Vec<Vec<u8>> = Vec::new();
     let mut profile = "dev".to_string();
+    let mut cache_dir: Option<String> = None;
+    let mut no_cache = false;
     let mut i = 0;
     while i < args.len() {
         let x = &args[i];
@@ -873,6 +878,12 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
             i += 2;
             continue;
         }
+        if x == "--cache-dir" {
+            cache_dir = Some(args.get(i + 1).ok_or("--cache-dir requires a path")?.clone());
+            i += 2;
+            continue;
+        }
+        if x == "--no-cache" { no_cache = true; i += 1; continue; }
         rest.push(x.clone());
         i += 1;
     }
@@ -888,18 +899,56 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
         out = rest.get(p + 1).ok_or("-o requires a path")?.clone();
     }
     let t0 = Instant::now();
-    let bc = if tests {
-        compile_test_harness(file)?
-    } else {
-        compile_with_deps(file)?
+    let compile_artifacts = |file: &str| -> Result<(Vec<u8>, usize, usize), String> {
+        let bc = if tests {
+            compile_test_harness(file)?
+        } else {
+            compile_with_deps(file)?
+        };
+        let funcs = bc.funcs.len();
+        let instrs: usize = bc.funcs.iter().map(|f| f.code.len()).sum();
+        let bytes = if native {
+            let externs = collect_externs(file)?;
+            native::compile_target_with_link(&bc, target, &externs, &link_libs, &static_libs)?
+        } else {
+            match entry_export_abi(file) {
+                Some(abi) => bc.encode_with_abi(&abi),
+                None => bc.encode(),
+            }
+        };
+        Ok((bytes, funcs, instrs))
     };
-    let bytes = if native {
-        let externs = collect_externs(file)?;
-        native::compile_target_with_link(&bc, target, &externs, &link_libs, &static_libs)?
+    // P9-1：内容寻址构建缓存（编译器版本 + 目标/配置 + 源码摘要）
+    let mut cache_hit = false;
+    let (bytes, func_count, instr_count) = if no_cache {
+        compile_artifacts(file)?
     } else {
-        match entry_export_abi(file) {
-            Some(abi) => bc.encode_with_abi(&abi),
-            None => bc.encode(),
+        let cache_dir_path = cache_dir.clone().unwrap_or_else(|| ".ruc/target".to_string());
+        let digest = source_digest(file)?;
+        let mut key_src = format!("{}|{}|{}|{}|{}|{}|{}",
+            env!("CARGO_PKG_VERSION"),
+            if native { "native" } else { "bc" },
+            target.name(),
+            profile,
+            cpu_name.clone().unwrap_or_default(),
+            if tests { "tests" } else { "plain" },
+            digest);
+        for l in &link_libs { key_src.push('|'); key_src.push_str(l); }
+        for b in &static_libs {
+            key_src.push('|');
+            key_src.push_str(&crate::ed25519::hex(&crate::ed25519::sha256(b)));
+        }
+        let key = crate::ed25519::hex(&crate::ed25519::sha256(key_src.as_bytes()));
+        let cache_path = format!("{}/{}.{}", cache_dir_path.trim_end_matches('/'), key,
+            if native { "bin" } else { "rubc" });
+        match fs::read(&cache_path) {
+            Ok(cached) => { cache_hit = true; (cached, 0, 0) }
+            Err(_) => {
+                let (b, f, i) = compile_artifacts(file)?;
+                let _ = fs::create_dir_all(&cache_dir_path);
+                let _ = fs::write(&cache_path, &b);
+                (b, f, i)
+            }
         }
     };
     fs::write(&out, &bytes).map_err(|e| format!("failed to write `{}`: {}", out, e))?;
@@ -915,16 +964,74 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
             }
         }
     }
-    println!("built {} ({} bytes, {} functions, {} 16-byte instructions, {} us){}{}",
-        out, bytes.len(), bc.funcs.len(),
-        bc.funcs.iter().map(|f| f.code.len()).sum::<usize>(),
-        t0.elapsed().as_micros(),
-        match (native, cpu) {
-            (true, Some(c)) => format!(" [{} / cpu {}]", target.name(), c.name),
-            (true, None) => format!(" [{}]", target.name()),
-            _ => String::new(),
-        },
-        if profile == "release" { " [release]" } else { "" });
+    if cache_hit {
+        println!("built {} ({} bytes, cache hit, {} us){}{}",
+            out, bytes.len(), t0.elapsed().as_micros(),
+            match (native, cpu) {
+                (true, Some(c)) => format!(" [{} / cpu {}]", target.name(), c.name),
+                (true, None) => format!(" [{}]", target.name()),
+                _ => String::new(),
+            },
+            if profile == "release" { " [release]" } else { "" });
+    } else {
+        println!("built {} ({} bytes, {} functions, {} 16-byte instructions, {} us){}{}",
+            out, bytes.len(), func_count, instr_count,
+            t0.elapsed().as_micros(),
+            match (native, cpu) {
+                (true, Some(c)) => format!(" [{} / cpu {}]", target.name(), c.name),
+                (true, None) => format!(" [{}]", target.name()),
+                _ => String::new(),
+            },
+            if profile == "release" { " [release]" } else { "" });
+    }
+    Ok(())
+}
+
+/// P9-1：编译输入摘要（入口 + 依赖源码展开后的文本 + 闭源库字节码 + extern 签名）。
+fn source_digest(entry: &str) -> Result<String, String> {
+    let bundle = collect_dependency_bundle(entry)?;
+    let combined = match &bundle.source {
+        Some(s) => s.clone(),
+        None => read_src(entry)?,
+    };
+    let expanded = expand_modules(entry, &combined)?;
+    let mut material: Vec<u8> = expanded.into_bytes();
+    for (_pkg, bytes) in &bundle.rubc {
+        material.extend_from_slice(bytes);
+    }
+    for f in &bundle.externs {
+        material.extend_from_slice(f.name.as_bytes());
+    }
+    Ok(crate::ed25519::hex(&crate::ed25519::sha256(&material)))
+}
+
+/// `ruc clean [--cache-dir <dir>]`：清空构建缓存。
+fn cmd_clean(args: &[String]) -> Result<(), String> {
+    let mut dir = ".ruc/target".to_string();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--cache-dir" {
+            dir = args.get(i + 1).ok_or("--cache-dir requires a path")?.clone();
+            i += 2;
+            continue;
+        }
+        if args[i] == "--json" { i += 1; continue; }
+        return Err(format!("unknown clean option `{}`", args[i]));
+    }
+    let path = Path::new(&dir);
+    let removed = if path.exists() {
+        fs::remove_dir_all(path).map_err(|e| format!("failed to remove `{}`: {}", dir, e))?;
+        true
+    } else {
+        false
+    };
+    if args.iter().any(|a| a == "--json") {
+        println!("{{\"dir\":\"{}\",\"removed\":{}}}", dir, removed);
+    } else if removed {
+        println!("cleaned {}", dir);
+    } else {
+        println!("nothing to clean ({})", dir);
+    }
     Ok(())
 }
 
