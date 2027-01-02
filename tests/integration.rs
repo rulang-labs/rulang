@@ -182,7 +182,7 @@ fn main() {
     let p2 = temp_file("sandbox_no_needs.ru", "use std::rand;\nfn main() { println(str(rand::int(1, 10))); }");
     let (ok, _, err) = run_cli(&["run", "--sandbox", "--allow", "std::rand", p2.to_str().unwrap()]);
     assert!(!ok);
-    assert!(err.contains("in needs"), "{}", err);
+    assert!(err.contains("requires capability") || err.contains("in needs"), "{}", err);
 }
 
 #[test]

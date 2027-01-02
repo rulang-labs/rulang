@@ -3,6 +3,7 @@ use std::io;
 use std::task;
 use std::time;
 
+#[needs(time)]
 fn square(x: int) -> int {
     sleep_ms(10);
     return x * x;

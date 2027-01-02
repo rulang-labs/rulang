@@ -2,6 +2,7 @@
 use std::mmio;
 
 // QEMU virt 的 PL011 UART0 数据寄存器 0x09000000、标志寄存器 0x09000018
+#[needs(mmio)]
 fn uart_put(byte: int) -> unit {
     let flags = mmio::read32(0x09000018);
     if flags >= 0 {

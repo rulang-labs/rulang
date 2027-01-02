@@ -7,7 +7,7 @@ use std::math;
 use std::str;
 use std::time;
 
-#[needs(io, json, hash, encoding, math)]
+#[needs(io, json, hash, encoding, math, time)]
 fn main() {
 
     println("=== JSON ===");
