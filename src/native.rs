@@ -2145,6 +2145,7 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                         let target = self.img.data_rva(slot_off);
                         let p = a.call_indirect_data(target, from);
                         a.patch_indirect_data(p, target, from);
+                        a.extern_return();
                         if shadow != 0 || extra != 0 { a.add_sp((shadow + extra) as i32); }
                         a.store_base(FP, ss(sp - argc), RET);
                     } else {
@@ -3384,6 +3385,7 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 let target = self.img.data_rva(slot_off);
                                 let p = a.call_indirect_data(target, from);
                                 a.patch_indirect_data(p, target, from);
+                                a.extern_return();
                                 a.store_base(FP, ss(sp - 1), RET);
                             }
                             Builtin::Free => {

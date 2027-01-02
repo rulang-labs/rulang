@@ -67,6 +67,7 @@ pub fn call_indirect<M: MachineCode, I: Image>(a: &mut M, base: usize, img: &I, 
     let target = img.data_rva(off);
     let patch = a.call_indirect_data(target, from);
     a.patch_indirect_data(patch, target, from);
+    a.extern_return();
 }
 
 /// 计算实际映像基址并批量重定位静态字符串指针表。

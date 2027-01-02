@@ -205,9 +205,11 @@ pub trait MachineCode {
     /// 取 `.data[off]` 的运行时地址（从 `from_rva` 处发出指令），返回回填位置
     fn lea_data(&mut self, dst: u8, target_rva: usize, from_rva: usize) -> usize;
     fn patch_data(&mut self, patch: usize, target_rva: usize, from_rva: usize);
-    /// 通过 `.data[off]` 中的函数指针间接调用（Windows IAT），返回回填位置
+    /// 通过 `.data[off]` 中的函数指针间接调用（Windows IAT / extern "C"），返回回填位置
     fn call_indirect_data(&mut self, target_rva: usize, from_rva: usize) -> usize;
     fn patch_indirect_data(&mut self, patch: usize, target_rva: usize, from_rva: usize);
+    /// extern "C" 调用返回后，把 C 返回值寄存器搬到内部 RET（x64 的 rax 就是 RET；AArch64 是 x0）
+    fn extern_return(&mut self) {}
 
     /// 以原子交换方式写入内存：`dst` 返回旧值
     fn atomic_xchg_mem(&mut self, dst: u8, base: u8, disp: i32);

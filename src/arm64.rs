@@ -519,6 +519,7 @@ impl MachineCode for Arm64Asm {
     /// `SVC #0`，Linux/macOS 的 syscall 号由 ABI 放入 X8
     fn syscall(&mut self) { self.emit(0xD4000001); }
     fn syscall_return(&mut self) { self.mov_rr(RET, A0); }
+    fn extern_return(&mut self) { self.mov_rr(RET, A0); }
 
     fn lea_data(&mut self, dst: u8, target_rva: usize, from_rva: usize) -> usize {
         let p = phys(dst);
