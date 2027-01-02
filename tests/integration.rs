@@ -5667,6 +5667,7 @@ fn 原生种子支持keygen_sign_verify() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生种子支持doc与explain() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
@@ -5738,6 +5739,7 @@ fn t_add() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生种子支持spec子命令() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
@@ -5770,6 +5772,7 @@ fn 原生产物可执行位与profile选项() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生编译器replace部分匹配() {
     // 回归：native_compiler 的 emit_replace 在「首字节相同但整个模式不同」时曾输出垃圾字节
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
@@ -5797,6 +5800,7 @@ fn main() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生种子支持publish_yank() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
@@ -5848,6 +5852,7 @@ fn 原生种子支持publish_yank() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生种子支持fetch_update_vendor() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
@@ -5886,6 +5891,7 @@ fn 原生种子支持fetch_update_vendor() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生种子支持add_remove() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
@@ -5924,6 +5930,7 @@ fn 原生种子支持add_remove() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生编译器模块展开() {
     // native 种子（rulang 版编译器）也要能展开多文件 mod（与 Stage 0 一致）
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
@@ -5955,6 +5962,7 @@ fn 原生编译器模块展开() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生种子支持manifest_tree_why() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
@@ -5990,6 +5998,7 @@ fn 原生种子支持manifest_tree_why() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生种子支持bindgen子命令() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
@@ -6008,6 +6017,7 @@ fn 原生种子支持bindgen子命令() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生种子支持ar子命令() {
     let seed = root().join("bootstrap").join("native_seed").join("linux-x86_64").join("ruc");
     make_executable(&seed);
