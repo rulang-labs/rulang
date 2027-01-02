@@ -1037,9 +1037,23 @@ fn find_local(st: map, name: str) -> int {
 // ─────────────────────────── 表达式与语句编译 ───────────────────────────
 
 fn is_assign_stmt(st: map) -> int {
-    // 若当前是 ident 或 ident[...]，则返回右侧 '=' 的 token 下标；否则 -1
+    // 若当前是 ident、ident[...] 或 `*expr`，则返回右侧 '=' 的 token 下标；否则 -1
     let toks = get(st, "toks");
     var q = get(st, "pos");
+    if get(get(toks, q), "k") == 12 {
+        // G-3：`*p = v` —— 扫描到同层的 '='
+        q = q + 1;
+        var depth = 0;
+        while q < len(toks) {
+            let k = get(get(toks, q), "k");
+            if k == 25 || k == 29 || k == 27 { depth = depth + 1; }
+            else if k == 26 || k == 30 || k == 28 { depth = depth - 1; }
+            else if depth == 0 && k == 15 { return q; }
+            else if depth == 0 && k == 32 { return -1; }
+            q = q + 1;
+        }
+        return -1;
+    }
     if get(get(toks, q), "k") != 1 { return -1; }
     q = q + 1;
     while q < len(toks) && get(get(toks, q), "k") == 29 {
@@ -1176,6 +1190,13 @@ fn compile_prefix(st: map) -> str {
         let t2 = compile_expr(st, 7);
         emit(st, 13, 0, 0, 0);
         if t2 == "" { return ""; }
+        return "int";
+    } else if k == 12 {
+        // G-3：`*p` → ptr_read_u64(p)
+        bump(st);
+        compile_expr(st, 7);
+        let ni = intern_str(st, "std::core::ptr_read_u64");
+        emit(st, 27, 0, ni, 1);
         return "int";
     } else if k == 24 {
         bump(st);
@@ -1757,7 +1778,17 @@ fn compile_stmt(st: map) -> unit {
         let toks = get(st, "toks");
         let q = get(st, "pos");
         let is_plain = get(get(toks, q + 1), "k") == 15;
-        if is_plain {
+        if get(get(toks, q), "k") == 12 {
+            // G-3：`*p = v` → ptr_write_u64(p, v)
+            bump(st);
+            compile_expr(st, 7);
+            expect_op(st, "=");
+            compile_range(st);
+            expect_op(st, ";");
+            let ni = intern_str(st, "std::core::ptr_write_u64");
+            emit(st, 27, 0, ni, 2);
+            emit(st, 6, 0, 0, 0);
+        } else if is_plain {
             let name = expect_ident_as(st, "variable name");
             expect_op(st, "=");
             let tt = tlookup(st, name);
