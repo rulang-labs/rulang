@@ -53,9 +53,13 @@ pub const OP_REGION_ENTER: u8 = 37;
 pub const OP_REGION_EXIT: u8 = 38;
 /// P1：把栈顶的新分配对象提升到当前区域之外（区域退出时不被回收）。
 pub const OP_PROMOTE: u8 = 39;
+/// P9-9：函数值（闭包）：`b` = 函数名常量索引，`c` = 捕获值个数（栈上按捕获顺序）。
+pub const OP_MAKE_FUNC: u8 = 40;
+/// P9-9：通过函数值调用：`c` = 参数个数；栈上是 callee 值 + 参数。
+pub const OP_CALL_VALUE: u8 = 41;
 
 /// 最大操作码编号，用于校验。
-pub const OP_MAX: u8 = 39;
+pub const OP_MAX: u8 = 41;
 
 /// 一条 16 字节定长指令。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -234,6 +234,10 @@ impl<'a> Parser<'a> {
             self.expect(TokKind::RBracket, "`]`")?;
             return Ok(format!("[{};{}]", elem, len));
         }
+        if self.at(TokKind::Fn) {
+            self.bump();
+            return Ok("fn".to_string());
+        }
         Ok(self.expect(TokKind::Ident, "type name")?.lexeme.clone())
     }
 
@@ -544,6 +548,28 @@ impl<'a> Parser<'a> {
         let t = self.peek();
         let (line, col) = (t.line, t.col);
         match self.kind() {
+            TokKind::Fn => {
+                // P9-9：闭包 / 匿名函数表达式 `fn(a: int, b: int) -> int { ... }`
+                self.bump();
+                self.expect(TokKind::LParen, "`(`")?;
+                let mut params = Vec::new();
+                while !self.at(TokKind::RParen) {
+                    let pname = self.expect(TokKind::Ident, "parameter name")?.lexeme.clone();
+                    self.expect(TokKind::Colon, "`:`")?;
+                    let pty = self.parse_type_name()?;
+                    params.push((pname, pty));
+                    if self.at(TokKind::Comma) { self.bump(); } else { break; }
+                }
+                self.expect(TokKind::RParen, "`)`")?;
+                let ret = if self.at(TokKind::Arrow) {
+                    self.bump();
+                    Some(self.parse_type_name()?)
+                } else {
+                    None
+                };
+                let body = self.parse_block()?;
+                Ok(self.node(Node::Lambda { params, ret, body }, line, col))
+            }
             TokKind::Int => {
                 let s = self.bump().lexeme.clone();
                 let v = s.parse::<i64>().map_err(|_| ParseError {

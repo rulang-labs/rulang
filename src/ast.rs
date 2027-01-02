@@ -37,6 +37,8 @@ pub enum Node {
     Binary { op: BinOp, lhs: NodeId, rhs: NodeId },
     Range { start: NodeId, end: NodeId },
     Try { expr: NodeId },
+    /// P9-9：匿名函数 / 闭包表达式 `fn(x: int) -> int { ... }`。
+    Lambda { params: Vec<(String, String)>, ret: Option<String>, body: Vec<NodeId> },
     // ── 语句 ──
     Let {
         name: String,
@@ -70,8 +72,7 @@ pub enum Node {
         is_export: bool,
     },
     /// `extern "C" { fn name(params) -> ret; ... }`：外部函数声明（FFI 语法层）。
-    Extern {
-        abi: String,
+    Extern {        abi: String,
         fns: Vec<(String, Vec<(String, String)>, Option<String>)>,
         /// G-1：`#[link("user32")]` 声明的库名（None 时由后端用默认库）。
         lib: Option<String>,

@@ -5511,6 +5511,40 @@ fn main() {
 }
 
  #[test]
+fn 函数值与闭包() {
+    let src = temp_file("fn_values.ru", r#"
+use std::io;
+
+fn add(a: int, b: int) -> int {
+    return a + b;
+}
+
+fn apply(f: fn, a: int, b: int) -> int {
+    return f(a, b);
+}
+
+fn make_adder(k: int) -> fn {
+    return fn(x: int) -> int { return x + k; };
+}
+
+fn main() {
+    let f = add;
+    println(str(f(2, 3)));
+    println(str(apply(add, 10, 20)));
+    let add5 = make_adder(5);
+    let add10 = make_adder(10);
+    println(str(add5(3)));
+    println(str(add10(3)));
+    println(str(add5(1)));
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "function values failed: {}{}", out, err);
+    let lines: Vec<&str> = out.lines().take(5).collect();
+    assert_eq!(lines, vec!["5", "30", "8", "13", "6"], "{}", out);
+}
+
+#[test]
 fn for可以遍历any容器() {
     // P12-3：json::parse 返回 any，`for x in arr` / `for k in obj` 直接用
     let src = temp_file("for_any.ru", r#"

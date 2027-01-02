@@ -17,7 +17,7 @@ pub struct Diag {
 
 pub const KNOWN_TYPES: &[&str] = &[
     "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
-    "bool", "str", "bytes", "list", "map", "unit", "any", "option", "result",
+    "bool", "str", "bytes", "list", "map", "unit", "any", "option", "result", "fn",
 ];
 
 fn known_type_name(t: &str) -> bool {
@@ -702,6 +702,7 @@ fn infer_type(
             }
             Some("any".to_string())
         }
+        Node::Lambda { .. } => Some("fn".to_string()),
         Node::Bool(_) => Some("bool".to_string()),
         Node::Str(_) => Some("str".to_string()),
         Node::List(_) => Some("list".to_string()),
@@ -716,6 +717,8 @@ fn infer_type(
             match scope.get(name) {
                 Some((t, _)) => Some(t.clone()),
                 None => {
+                    // P9-9：函数名在表达式位置出现时是函数值。
+                    if funcs.contains_key(name) { return Some("fn".to_string()); }
                     diags.push(Diag { line, col, message: format!("undefined variable `{}`", name) });
                     None
                 }
@@ -759,6 +762,12 @@ fn infer_type(
         Node::Call { callee, args } => {
             for a in args {
                 infer_type(prog, *a, scope, builtins, funcs, uses, flow, diags);
+            }
+            // P9-9：通过变量调用函数值（`f(1, 2)`，f 的类型是 fn）。
+            if let Some((t, _)) = scope.get(callee) {
+                if t == "fn" {
+                    return Some("any".to_string());
+                }
             }
             let resolved = resolve_callee(callee, uses);
             if let Some((_, params, ret)) = funcs.get(&resolved) {

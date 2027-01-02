@@ -40,6 +40,17 @@ pub fn generate(prog: &Program) -> Bytecode {
         next_slot: 0,
         loop_stack: Vec::new(),
         is_init: false,
+        fn_names: {
+            let mut s = HashSet::new();
+            for &id in &fn_nodes {
+                if let Node::Fn { name, .. } = prog.get(id) { s.insert(name.clone()); }
+            }
+            s
+        },
+        outer_scopes: Vec::new(),
+        capture_names: Vec::new(),
+        capture_outer: Vec::new(),
+        lambda_counter: 0,
     };
 
     // 全局初始化代码放进隐藏函数 `$init`，在 main 之前执行。
@@ -95,6 +106,16 @@ struct Gen<'a> {
     next_slot: u16,
     loop_stack: Vec<LoopCtx>,
     is_init: bool,
+    /// P9-9：顶层函数名集合（`let f = add;` 里 `add` 是函数值）。
+    fn_names: HashSet<String>,
+    /// 编译闭包时保存的外层作用域（用于查找被捕获的变量）。
+    outer_scopes: Vec<HashMap<String, u16>>,
+    /// 当前闭包捕获的变量名（按捕获槽顺序）。
+    capture_names: Vec<String>,
+    /// 对应外层槽位。
+    capture_outer: Vec<u16>,
+    /// 匿名函数计数器。
+    lambda_counter: u32,
 }
 
 impl<'a> Gen<'a> {
@@ -215,6 +236,32 @@ impl<'a> Gen<'a> {
             }
         }
         None
+    }
+
+    fn find_outer(&self, name: &str) -> Option<u16> {
+        for s in self.outer_scopes.iter().rev() {
+            if let Some(&slot) = s.get(name) {
+                return Some(slot);
+            }
+        }
+        None
+    }
+
+    /// 在正在编译的闭包函数里为捕获变量分配槽位（已有则复用）。
+    fn capture_slot(&mut self, name: &str, outer_slot: u16) -> u16 {
+        if let Some(s) = self.scopes.last() {
+            if let Some(&slot) = s.get(name) {
+                return slot;
+            }
+        }
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        if let Some(s) = self.scopes.last_mut() {
+            s.insert(name.to_string(), slot);
+        }
+        self.capture_names.push(name.to_string());
+        self.capture_outer.push(outer_slot);
+        slot
     }
 
     fn patch(&self, code: &mut [Instr], at: u32, target: u32) {
@@ -589,6 +636,14 @@ impl<'a> Gen<'a> {
             Node::Var(name) => {
                 if let Some(slot) = self.find_local(&name) {
                     code.push(Instr::new(OP_LOAD, slot, 0, 0));
+                } else if let Some(outer_slot) = self.find_outer(&name) {
+                    // 闭包捕获外层局部变量（按值）
+                    let slot = self.capture_slot(&name, outer_slot);
+                    code.push(Instr::new(OP_LOAD, slot, 0, 0));
+                } else if self.fn_names.contains(&name) {
+                    // P9-9：函数名出现在表达式位置 → 函数值
+                    let ci = self.intern_str(&name);
+                    code.push(Instr::new(OP_MAKE_FUNC, 0, ci, 0));
                 } else {
                     let ci = self.intern_str(&name);
                     self.globals.entry(name).or_insert(ci);
@@ -682,6 +737,15 @@ impl<'a> Gen<'a> {
                 code.push(Instr::new(opc, 0, 0, 0));
             }
             Node::Call { callee, args } => {
+                // P9-9：`f(...)`，f 是持有函数值的局部变量 → 动态调用（callee 值先入栈）
+                if let Some(slot) = self.find_local(&callee) {
+                    code.push(Instr::new(OP_LOAD, slot, 0, 0));
+                    for &a in &args {
+                        self.emit_expr(a, code);
+                    }
+                    code.push(Instr::new(OP_CALL_VALUE, 0, 0, args.len() as u32));
+                    return;
+                }
                 let resolved = resolve_callee(&callee, &self.uses);
                 for &a in &args {
                     self.emit_expr(a, code);
@@ -691,6 +755,59 @@ impl<'a> Gen<'a> {
                 }
                 let ni = self.intern_str(&resolved);
                 code.push(Instr::new(OP_CALL, 0, ni, args.len() as u32));
+            }
+            Node::Lambda { params, ret: _, body } => {
+                // P9-9：把闭合函数编译成隐藏函数 `$lambda_N`，再在外层压入捕获值并构造函数值。
+                let fname = format!("$lambda_{}", self.lambda_counter);
+                self.lambda_counter += 1;
+                let saved_scopes = std::mem::take(&mut self.scopes);
+                let saved_drops = std::mem::take(&mut self.scope_drops);
+                let saved_next = self.next_slot;
+                let saved_loops = std::mem::take(&mut self.loop_stack);
+                let saved_outer = std::mem::take(&mut self.outer_scopes);
+                let saved_capture_names = std::mem::take(&mut self.capture_names);
+                let saved_capture_outer = std::mem::take(&mut self.capture_outer);
+                self.outer_scopes = saved_scopes.clone();
+
+                self.next_slot = 0;
+                let mut scope = HashMap::new();
+                for (p, _) in &params {
+                    scope.insert(p.clone(), self.next_slot);
+                    self.next_slot += 1;
+                }
+                self.scopes.push(scope);
+                self.scope_drops.push(Vec::new());
+                let mut lcode: Vec<Instr> = Vec::new();
+                for &sid in &body {
+                    self.emit_stmt(sid, &mut lcode);
+                }
+                self.emit_scope_drops(&mut lcode);
+                lcode.push(Instr::new(OP_PUSH_UNIT, 0, 0, 0));
+                lcode.push(Instr::new(OP_RET, 0, 0, 0));
+                let local_count = self.next_slot;
+                let name_idx = self.intern_str(&fname);
+                self.funcs.push(Func {
+                    name: fname.clone(),
+                    name_const_idx: name_idx,
+                    param_count: params.len() as u16,
+                    local_count,
+                    code: lcode,
+                    effects: Vec::new(),
+                });
+
+                let caps_outer = std::mem::replace(&mut self.capture_outer, saved_capture_outer);
+                let _ = std::mem::replace(&mut self.capture_names, saved_capture_names);
+                self.scopes = saved_scopes;
+                self.scope_drops = saved_drops;
+                self.next_slot = saved_next;
+                self.loop_stack = saved_loops;
+                self.outer_scopes = saved_outer;
+
+                for slot in &caps_outer {
+                    code.push(Instr::new(OP_LOAD, *slot, 0, 0));
+                }
+                let ci = self.intern_str(&fname);
+                code.push(Instr::new(OP_MAKE_FUNC, 0, ci, caps_outer.len() as u32));
             }
             _ => {}
         }

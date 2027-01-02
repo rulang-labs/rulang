@@ -349,6 +349,47 @@ impl Vm {
                 }
                 continue;
             }
+            // P9-9：函数值是一张 list：`[函数名, 捕获值...]`
+            if ins.op == OP_MAKE_FUNC {
+                self.frames.last_mut().unwrap().pc += 1;
+                let name = match bc.consts.get(ins.b as usize) {
+                    Some(Const::Str(s)) => s.clone(),
+                    _ => return Err("MAKE_FUNC operand is not a function name constant".to_string()),
+                };
+                let ncaps = ins.c as usize;
+                if self.stack.len() < ncaps { return Err("MAKE_FUNC stack underflow".to_string()); }
+                let caps = self.stack.split_off(self.stack.len() - ncaps);
+                let mut items = vec![Value::str(name)];
+                items.extend(caps);
+                self.stack.push(Value::list(items));
+                continue;
+            }
+            if ins.op == OP_CALL_VALUE {
+                self.frames.last_mut().unwrap().pc += 1;
+                let argc = ins.c as usize;
+                if self.stack.len() < argc + 1 { return Err("CALL_VALUE stack underflow".to_string()); }
+                let args = self.stack.split_off(self.stack.len() - argc);
+                let callee = self.stack.pop().unwrap();
+                let items = match &callee {
+                    Value::List(id) => crate::arena::with_list(*id, |v| v.clone()),
+                    _ => return Err(format!("CALL_VALUE on non-function value of type `{}`", callee.type_name())),
+                };
+                if items.is_empty() { return Err("CALL_VALUE on malformed function value".to_string()); }
+                let name = match &items[0] {
+                    Value::Str(s) => s.clone(),
+                    _ => return Err("CALL_VALUE: function value has no name".to_string()),
+                };
+                let idx = match self.func_index.get(&name) {
+                    Some(&i) => i,
+                    None => return Err(format!("CALL_VALUE: unknown function `{}`", name)),
+                };
+                let mut full = args;
+                full.extend(items[1..].iter().cloned());
+                let depth = self.stack.len();
+                self.enter_func_with(bc, idx, full)?;
+                self.frames.last_mut().unwrap().stack_depth = depth;
+                continue;
+            }
 
             let frames = &mut self.frames;
             let stack = &mut self.stack;
