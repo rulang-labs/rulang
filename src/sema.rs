@@ -551,7 +551,7 @@ fn check_stmt(
             let it = infer_type(prog, *iter, scope, builtins, funcs, uses, flow, diags);
             let iter_owned = it.as_deref().map(is_owned_type).unwrap_or(false);
             if let Some(t) = &it {
-                if !matches!(t.as_str(), "list" | "str" | "bytes" | "map") && !is_array_type(t) {
+                if !matches!(t.as_str(), "list" | "str" | "bytes" | "map" | "any") && !is_array_type(t) {
                     diags.push(Diag { line, col, message: format!("`for` can only iterate over list/str/bytes/map, got `{}`", t) });
                 }
             }

@@ -28,7 +28,7 @@
 1. **P9-9 函数值 / 闭包**（也是 G-5 回调的前置；现在只能靠函数名字符串 + if 链）
 2. **P9-1 构建缓存 `target/`**（内容哈希缓存，`ruc clean`）
 3. **P9-3 标准库源码拆分到 `std/`**（依赖 P9-2）
-4. **P12 剩余**：P12-3 `for` 遍历 `any`、P12-4 LSP hover/definition/completion、P12-5 MCP server
+4. ~~P12 剩余~~（LSP / MCP 属其他项目内容，暂时搁置；已完成的 P12-1/2/3 保留）
 5. **P5 剩余** HTTPS/TLS 拉包与 HTTP 包内容下载
 6. **P11 语言对比借鉴**（P11-1 增量缓存、P11-3 轻量契约、P11-7 受限泛型、P11-8 daemon 升级等）
 
@@ -398,7 +398,9 @@
 
 > 已有机器可读入口：`ruc check --json`、`ruc ir --json`、`ruc spec --json`、`ruc doc`、`ruc explain`、`ruc serve`。
 > LSP 给人用、MCP 给 AI 用、CLI+JSON 兜底；三者共用同一份 `--json` 输出。
-> 用 rulang 写的极简 LSP 原型见 `study/projects/rulang-lsp/main.ru`（initialize / didOpen / didChange → publishDiagnostics）。
+>
+> **2027-01-02 备注**：LSP / MCP 是其他项目的内容，暂不考虑 —— P12 其余条目搁置（已做的 P12-1/P12-2/P12-3 保留）。
+> `study/` 目录已删除（属于其他电脑上的测试资料）。
 
 - [x] **P12-1 `io::flush`**：`print` 是缓冲的，不换行发不出去；LSP 回写必须能立即 flush。
   - 已完成（2027-01-02）：`std::io::flush`（短别名 `flush`）内建；VM 刷 stdout/stderr，原生后端直接写
@@ -408,10 +410,13 @@
     VM 走 `stdin().read_exact`，原生后端新增运行时 helper `rt_io_read_exact`（.bss 64KB 缓冲 + 逐字节 `OsRead`）。
   - 顺带修复：AArch64 `emit_read_stdin` 里 `clear(SYSV_ARG0)` 会把 `A0`（同一物理寄存器 x0）清掉，导致
     arm64 原生 `input()`/`read_exact` 读不到 stdin（现在先暂存 len 再搬运）。
-  - `study/projects/rulang-lsp/main.ru` 改用标准 LSP 分帧（`read_line` 读头 + `read_exact` 读体 + `flush` 回写），
-    测试 `lsp原型用flush与read_exact做标准分帧`；native_compiler 的 `spec` JSON 已同步（种子 `449eabd6…`）。
-- [ ] **P12-3 `for` 遍历 `any`**：`let arr = json::parse(...); for d in arr {}` 报
+  - native_compiler 的 `spec` JSON 已同步（种子 `449eabd6…`）。
+- [x] **P12-3 `for` 遍历 `any`**：`let arr = json::parse(...); for d in arr {}` 报
   `for can only iterate over list/str/bytes/map, got any`，需要 `let arr: list = ...` 绕开。
+  - 已完成（2027-01-02）：`sema` 的 `for` 迭代类型检查加入 `any`（循环变量类型为 `any`）；
+    VM 侧工作正常（`for x in json::parse(...)`、`for k in json::parse("{...}")`）。测试 `for可以遍历any容器`。
+  - 注：原生后端 `for k in map` 走 `map_get(int)` 时返回 0（原生 map 目前不支持按下标取键），
+    属既有原生运行时缺口，另记。
 - [ ] **P12-4 LSP 补全**：`hover`（`ruc doc`）、`definition`（`ir --symbols`）、`completion`（`spec --json`）。
 - [ ] **P12-5 MCP server**：用同一份 `--json` 输出包一层（`check`/`ir`/`explain`/`spec` 工具）。
 - [ ] **P12-6 tree-sitter 语法 / VS Code 扩展**（纯语法高亮与折叠，可选）。

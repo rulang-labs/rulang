@@ -5510,6 +5510,26 @@ fn main() {
     assert_eq!(lines, vec!["true", "7", "true", "42", "6", "true", "true", "negative"], "{}", out);
 }
 
+ #[test]
+fn for可以遍历any容器() {
+    // P12-3：json::parse 返回 any，`for x in arr` / `for k in obj` 直接用
+    let src = temp_file("for_any.ru", r#"
+use std::io;
+use std::json;
+#[needs(io)]
+fn main() {
+    let arr = json::parse("[1, 2, 3]");
+    for x in arr { println(str(x)); }
+    let obj = json::parse("{\"a\": 1, \"b\": 2}");
+    for k in obj { println(str(k)); }
+}
+"#);
+    let (ok, out, err) = run_cli(&["run", src.to_str().unwrap()]);
+    assert!(ok, "for over any failed: {}{}", out, err);
+    let lines: Vec<&str> = out.lines().take(5).collect();
+    assert_eq!(lines, vec!["1", "2", "3", "a", "b"], "{}", out);
+}
+
 #[test]
 fn for遍历map得到键() {
     let src = temp_file("for_map.ru", r#"
@@ -6354,48 +6374,7 @@ fn main() {
     assert!(text.contains("[hello][world]"), "{}", text);
 }
 
-#[test]
-fn lsp原型用flush与read_exact做标准分帧() {
-    use std::io::Write as _;
-    use std::process::Stdio;
-    let bad = temp_file("lsp_bad.ru", "use std::io;\n\n#[needs(io)]\nfn main() {\n    let x = y;\n}\n");
-    let uri = format!("file://{}", bad.to_str().unwrap().replace('\\', "/"));
-    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string();
-    let did_open = format!(
-        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{}"}}}}}}"#,
-        uri
-    );
-    let mut input = String::new();
-    for m in [init, did_open] {
-        input.push_str(&format!("Content-Length: {}\r\n\r\n{}", m.len(), m));
-    }
-    let bin_path = std::path::Path::new(bin());
-    let dir = bin_path.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let path_env = std::env::join_paths(
-        std::iter::once(dir.to_path_buf())
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
-    ).unwrap();
-    let mut child = Command::new(bin())
-        .current_dir(root())
-        .env("PATH", path_env)
-        .args(["run", "study/projects/rulang-lsp/main.ru"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.as_mut().unwrap().write_all(input.as_bytes()).unwrap();
-    child.stdin.take();
-    let out = child.wait_with_output().unwrap();
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(out.status.success(), "lsp run failed: {}{}", text, String::from_utf8_lossy(&out.stderr));
-    assert!(text.contains("Content-Length:"), "missing LSP frame header: {}", text);
-    assert!(text.contains("capabilities"), "missing initialize result: {}", text);
-    assert!(text.contains("textDocument/publishDiagnostics"), "missing diagnostics notification: {}", text);
-    assert!(text.contains("undefined variable"), "missing diagnostic message: {}", text);
-}
-
-#[test]
+ #[test]
 fn 自引用容器与深嵌套json不爆栈() {
     let cycle = temp_file("cycle_display.ru", r#"
 use std::io;
