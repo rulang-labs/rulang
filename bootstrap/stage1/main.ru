@@ -829,6 +829,17 @@ fn init_builtins() -> map {
 // 与 Stage 0 sema::infer_type 的返回类型分支严格对齐（调用方传 canon 规范名）
 
 #[needs(fs, mmio, task, time)]
+fn is_ptr_builtin(name: str) -> bool {
+    return name == "ptr_read_u8" || name == "std::core::ptr_read_u8"
+        || name == "ptr_read_u16" || name == "std::core::ptr_read_u16"
+        || name == "ptr_read_u32" || name == "std::core::ptr_read_u32"
+        || name == "ptr_read_u64" || name == "std::core::ptr_read_u64"
+        || name == "ptr_write_u8" || name == "std::core::ptr_write_u8"
+        || name == "ptr_write_u16" || name == "std::core::ptr_write_u16"
+        || name == "ptr_write_u32" || name == "std::core::ptr_write_u32"
+        || name == "ptr_write_u64" || name == "std::core::ptr_write_u64";
+}
+
 fn builtin_ret_type(name: str) -> str {
     if name == "std::fs::read_bytes" { return "bytes"; }
     if name == "std::str::split" || name == "std::str::chars" || name == "std::core::keys" {
@@ -1195,6 +1206,9 @@ fn compile_prefix(st: map) -> str {
         // G-3：`*p` → ptr_read_u64(p)
         bump(st);
         compile_expr(st, 7);
+        if get(st, "unsafe_depth") == 0 {
+            add_diag(st, at, "dereference `*p` must be inside an `unsafe` block");
+        }
         let ni = intern_str(st, "std::core::ptr_read_u64");
         emit(st, 27, 0, ni, 1);
         return "int";
@@ -1250,6 +1264,9 @@ fn compile_prefix(st: map) -> str {
             expect_op(st, ")");
             let args_end = get(st, "pos");
             let resolved = resolve_callee(st, name);
+            if is_ptr_builtin(resolved) && get(st, "unsafe_depth") == 0 {
+                add_diag(st, at, "call to `" + name + "` must be inside an `unsafe` block");
+            }
             let funcs = get(st, "sema_funcs");
             if has(funcs, resolved) {
                 let f = get(funcs, resolved);
@@ -1582,6 +1599,19 @@ fn compile_stmt(st: map) -> unit {
         compile_var_decl(st, true, false, at);
     } else if k == 1 && t == "needs" {
         fail_at(st, get(st, "pos"), "`needs` is an attribute now: write #[needs(io, fs)] above the function");
+    } else if k == 1 && t == "unsafe" {
+        bump(st);
+        expect_op(st, "{");
+        push_scope(st);
+        push_tscope(st);
+        set(st, "unsafe_depth", get(st, "unsafe_depth") + 1);
+        while !at_op(st, "}") && kind(st) != 99 {
+            compile_stmt(st);
+        }
+        set(st, "unsafe_depth", get(st, "unsafe_depth") - 1);
+        pop_tscope(st);
+        pop_scope(st);
+        expect_op(st, "}");
     } else if k == 1 && t == "if" {
         bump(st);
         let cond_at = get(st, "pos");
@@ -1782,6 +1812,9 @@ fn compile_stmt(st: map) -> unit {
             // G-3：`*p = v` → ptr_write_u64(p, v)
             bump(st);
             compile_expr(st, 7);
+            if get(st, "unsafe_depth") == 0 {
+                add_diag(st, at, "dereference `*p` must be inside an `unsafe` block");
+            }
             expect_op(st, "=");
             compile_range(st);
             expect_op(st, ";");
@@ -2560,7 +2593,8 @@ fn fresh_stage1_state(src: str, toks: list) -> map {
         "builtins": init_builtins(),
         "tscopes": [],
         "cur_ret": "",
-        "has_return": false
+        "has_return": false,
+        "unsafe_depth": 0
     };
 }
 
