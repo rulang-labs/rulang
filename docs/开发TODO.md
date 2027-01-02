@@ -7,51 +7,44 @@
 
 ---
 
-## 当前优先级总览（2027-01-02 重排）
+## 当前优先级总览（2027-01-02 重排 · 第二轮）
 
-> 已完成：P0–P3、P4-2/4-3、P5、P6（含 P6-4~P6-9 闭源库全链路）、P7、P9-6/9-7、标准库缺口 P0/P1/P2 大部分（见 `docs/标准库缺口分析.md`）。
-> 2027-01-02 连续修了 3 轮实测反馈（VM option/result、`let` 不可变、全局推断、`test` 初始化、`check/test` 依赖、`task` 语义、`clamp`、自引用容器/JSON 深度、native_compiler 两个编译 bug）。
-> 余下按「先让 rulang 编译器独立 → 再让大项目扛得住 → 长线」排序。
+> 已完成：P0–P3、P4-2/4-3、P5、P6（含 P6-4~P6-9 闭源库全链路）、P7、P9-2/9-6/9-7、标准库缺口 P0/P1/P2 大部分、
+> GUI 技术储备 G-1/G-2/G-3、编辑器集成 P12-1/P12-2。
+> 近期新增：`use ... as` 别名、G-3 指针内建 + `*p`（VM/原生/自举）、G-2 Win64 栈传参、G-1 多库导入、
+> `io::flush` / `io::read_exact`、AArch64 `emit_read_stdin` 修复。
+> 排序原则：「先把 rulang 编译器独立（去 Rust）→ 语言能力 / 工程化 → 平台可靠性 → 生态」。
 
-### 第一档：语言地基 + 去 Rust（P9-2 `mod` 提前 + P10 最高优先）
+### 第一档：去 Rust 主线（P10）
 
-> 目标：仓库长期只维护 rulang 源码；冷门平台不靠 Rust 兜底，靠 rulang 编译器自己产出的原生种子。
-> `mod` 提前到本档第一位：它同时是 stdlib 源码可用（`std/collections.ru`）、path 依赖命名空间、
-> 多文件大项目的地基，不依赖去 Rust，做了立刻收益。
+1. **P10-1 剩余**：native_compiler 的 `self-update`（其余 CLI 已对齐）
+2. **P10-2** 新语义对齐：`.rui` 闭源依赖、接口 ABI 哈希、ed25519 在 rulang 编译器里重做
+3. **P10-3** 六平台原生种子（windows/macos/linux × x86_64/aarch64）
+4. **P10-4** 测试搬移 + rulang-only CI job（无 cargo/rustc）
+5. **P10-5** 引导链收敛（Python seed 与原生种子二选一）
+6. **P10-6** Stage 0 退休（`src/*.rs` 归档/删除）
 
-1. ✅ **P9-2 多文件 `mod` 命名空间**（已完成，2027-01-02）：`mod foo;` / `use foo;` / `foo::bar(...)`；
-   `use std::collections;` 可用；path 依赖按包名命名空间化。设计见 `docs/模块系统设计.md`。
-   示例工程 `examples/mod_demo/`（mod/use/pub/as 的真实用法）；顺带修复 sema 对 `upper`/`lower`/`trim`/`replace`
-   的返回类型推断（此前回落 `any`，导致 `upper(s) + "!"` 被误判成 `int`）。
-   native_compiler / Stage 1 也已移植 `expand_modules`（`em_expand`）；测试 `原生编译器模块展开`
-   （多文件 + 内联 mod + as 别名 + 构造原生 ELF 运行）；native 种子重建 `9de9e2bc…`、stage1 种子 `0537c7d7…`。
-2. **P10-1 剩余**：native_compiler CLI 对齐 —— `self-update`（`build --interface/--lib/--target`、`serve/remote`、`keygen/sign/verify`、`doc`/`explain`/`targets`/`ar`/`spec`/`bindgen`/`manifest`/`tree`/`why`/`add`/`remove`/`fetch`/`update`/`vendor`/`publish`/`yank` 已完成）
-3. **P10-2** 新语义对齐：`.rui` 闭源依赖（`.rui` + `.rubc` 链接）、接口 ABI 哈希在 rulang 编译器里重做
-4. **P10-3** 六平台原生种子（windows/macos/linux × x86_64/aarch64）
-5. **P10-4** 测试搬移 + rulang-only CI job（无 cargo/rustc）
-6. **P10-5** 引导链收敛（Python seed 与原生种子二选一）
-7. **P10-6** Stage 0 退休（`src/*.rs` 归档/删除）
+### 第二档：语言能力与工程化（用户可见收益最大）
 
-### 第二档：大项目工程化（P9 + P5 收尾）
+1. **P9-9 函数值 / 闭包**（也是 G-5 回调的前置；现在只能靠函数名字符串 + if 链）
+2. **P9-1 构建缓存 `target/`**（内容哈希缓存，`ruc clean`）
+3. **P9-3 标准库源码拆分到 `std/`**（依赖 P9-2）
+4. **P12 剩余**：P12-3 `for` 遍历 `any`、P12-4 LSP hover/definition/completion、P12-5 MCP server
+5. **P5 剩余** HTTPS/TLS 拉包与 HTTP 包内容下载
+6. **P11 语言对比借鉴**（P11-1 增量缓存、P11-3 轻量契约、P11-7 受限泛型、P11-8 daemon 升级等）
 
-1. **P9-1 构建缓存 `target/`**（内容哈希缓存，`ruc clean`）
-2. **P9-3 标准库源码拆分到 `std/`**（依赖 P9-2，已提前）
-3. **P9-8** 构建配置档 `--profile dev|release`（安全语义不变）
-4. **P5 剩余** HTTPS/TLS 拉包与 HTTP 包内容下载
-5. **P9-9 函数值 / 闭包**（现在只能用函数名字符串 + if 链或 `task::spawn`）
-6. **P11 语言对比借鉴**（`P11-1` 增量缓存、`P11-3` 轻量契约、`P11-8` daemon 升级、`P11-7` 受限泛型等，见 P11 节）
+### 第三档：平台可靠性（近期 CI / 实测暴露的坑）
 
-### 第三档：平台与嵌入式（P4-1 剩余）
-
-1. `windows-x86_64` 纯 rulang 后端 + 固定种子
-2. `macos-x86_64` / `macos-aarch64` 种子
-3. `linux-aarch64` / `windows-aarch64` 种子
-4. P4-4 收尾 → P4-5（Cortex-M / RISC-V）
+1. **原生 extern/指针在 macOS arm64（SIGBUS）与 Windows x64（0xC0000005）崩溃**（G-3 遗留）
+2. **native `option/result` 的 `str()` 输出**与 VM 表示不一致
+3. **native_compiler 展开多个较大 mod 报 `runtime error: invalid argument`**
+4. **GUI 技术储备剩余**：G-4 结构体布局、G-5 函数指针、G-6 UTF-16、G-7 Windows/macOS 静态库
+5. **P4-1 其余五平台后端 + 固定种子**；P4-4 收尾 → P4-5（Cortex-M / RISC-V）
 
 ### 第四档：生态与文档（P6 剩余）
 
-1. **P6-1** 官方包第一梯队：TLS + 增强 HTTP（SQLite 等 C 依赖类靠后，见 `docs/标准库缺口分析.md` §8）
-2. **P6-2** 文档站（已上 `rulanglabs.com` 静态页）与发布验签流程
+1. **P6-1** 官方包第一梯队：TLS + 增强 HTTP（SQLite 等 C 依赖类靠后）
+2. **P6-2** 文档站（已上 `rulanglabs.com`）与发布验签流程
 3. **P6-3** 3 个真实应用发布验收
 
 ### 第五档：长线
