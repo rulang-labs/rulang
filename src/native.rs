@@ -2107,7 +2107,9 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                     } else if self.externs.contains_key(name) {
                         // extern "C" 调用：按 ABI 寄存器传参，经 GOT 槽间接调用（动态链接器回填）。
                         let reg_n = self.abi.reg_arg_count();
-                        if argc > reg_n {
+                        let shadow = self.abi.shadow_space::<M>();
+                        // G-2：Win64 超过 4 个寄存器的参数按 ABI 放到 [rsp + 32 + 8*k]（shadow space 之后）。
+                        if argc > reg_n && shadow == 0 {
                             return Err(format!("extern `{}` has {} arguments (register limit {})", name, argc, reg_n));
                         }
                         let arg_regs = self.abi.arg_regs();
@@ -2120,17 +2122,23 @@ impl<I: Image, A: TargetAbi, M: MachineCode> Gen<I, A, M> {
                                 a.store_base(FP, ss(sp - argc + i), RET);
                             }
                         }
-                        for i in 0..argc {
+                        let reg_used = if argc < reg_n { argc } else { reg_n };
+                        let stack_args = if argc > reg_n { argc - reg_n } else { 0 };
+                        let extra = stack_args * 8;
+                        if shadow != 0 || extra != 0 { a.sub_sp((shadow + extra) as i32); }
+                        for i in reg_n..argc {
+                            a.load_base(T0, FP, ss(sp - argc + i));
+                            a.store_sp((shadow + (i - reg_n) * 8) as i32, T0);
+                        }
+                        for i in 0..reg_used {
                             a.load_base(arg_regs[i], FP, ss(sp - argc + i));
                         }
                         let slot_off = self.img.add_extern_slot(name)?;
                         let from = self.img.text_rva(base);
                         let target = self.img.data_rva(slot_off);
-                        let shadow = self.abi.shadow_space::<M>();
-                        if shadow != 0 { a.sub_sp(shadow as i32); }
                         let p = a.call_indirect_data(target, from);
                         a.patch_indirect_data(p, target, from);
-                        if shadow != 0 { a.add_sp(shadow as i32); }
+                        if shadow != 0 || extra != 0 { a.add_sp((shadow + extra) as i32); }
                         a.store_base(FP, ss(sp - argc), RET);
                     } else {
                         let b = builtin(name)

@@ -352,7 +352,11 @@
 
 - [ ] **G-1 多库导入**：`extern "C"` 按库分组（`#[link("user32")]` 或 `needs { ffi "user32" }`），
   PE 生成多个 `IMAGE_IMPORT_DESCRIPTOR`（目前 `src/pe.rs` 写死单个 `msvcrt.dll`）。
-- [ ] **G-2 extern 栈传参**：Win64 超过 4 个寄存器参数按 ABI 放到 `[rsp+40...]`（shadow space 已有）。
+- [x] **G-2 extern 栈传参**：Win64 超过 4 个寄存器参数按 ABI 放到 `[rsp+32+8k]`（shadow space 之后）。
+  - 已完成（2027-01-02）：`src/native.rs` 的 extern 调用按 ABI 分配 `shadow + 8*溢出参数` 栈空间，前 4 个走
+    `rcx/rdx/r8/r9`，第 5 个起写入 `[rsp+32]`、`[rsp+40]`…；调用后恢复栈。非 shadow ABI（SysV/AArch64）
+    仍保留 register limit 报错。测试 `win64_extern栈传参`（6 参数 extern 编译到 `--target windows` 并校验机器码里
+    的 `mov %r10, 0x20(%rsp)` / `0x28(%rsp)`）。
 - [x] **G-3 指针读写**：`unsafe` 内的 `ptr_read_u32/ptr_write_u32`（或 `*p` 解引用），现在只有 `malloc/free/cstr`。
   - 已完成（2027-01-02）：`std::core::ptr_read_u8/u16/u32/u64`、`std::core::ptr_write_u8/u16/u32/u64`（短别名同名）；
     `sema` 要求它们必须在 `unsafe { ... }` 内调用（否则 `call to ... must be inside an \`unsafe\` block`）。

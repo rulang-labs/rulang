@@ -3982,6 +3982,33 @@ fn Stage1新增new命令() {
 }
 
 #[test]
+fn win64_extern栈传参() {
+    // G-2：Win64 前 4 个参数走寄存器，其余放到 [rsp+32 + 8*k]（shadow space 之后）。
+    let src = temp_file("extern_win6.ru", r#"
+extern "C" {
+    fn msgbox(a: int, b: int, c: int, d: int, e: int, f: int) -> int;
+}
+
+#[needs(ffi "user32")]
+fn main() {
+    unsafe {
+        msgbox(1, 2, 3, 4, 5, 6);
+    }
+}
+"#);
+    let out = root().join(".ruc").join("test").join("extern_win6.exe");
+    let (ok, _, err) = run_cli(&[
+        "build", "--native", "--target", "windows", src.to_str().unwrap(), "-o", out.to_str().unwrap(),
+    ]);
+    assert!(ok, "windows PE build with 6-arg extern failed: {}", err);
+    let bytes = fs::read(&out).unwrap();
+    let has = |pat: &[u8]| bytes.windows(pat.len()).any(|w| w == pat);
+    // mov %r10, 0x20(%rsp) / mov %r10, 0x28(%rsp)
+    assert!(has(&[0x4c, 0x89, 0x54, 0x24, 0x20]), "5th argument is not stored at [rsp+32]");
+    assert!(has(&[0x4c, 0x89, 0x54, 0x24, 0x28]), "6th argument is not stored at [rsp+40]");
+}
+
+#[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn 原生sqlite3链接验收() {
     let candidates = [
